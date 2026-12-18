@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
@@ -27,14 +27,18 @@ import { peekSettings, subscribeSettings } from '../../api/settingsCache'
 import type { Settings } from '../../api/tauri'
 import { i18n, type Lang } from '../../components/i18n'
 import { Button, IconButton } from '../../components/Button'
+import { Select } from '../../settings/public/controls'
 import { isProviderEnabled } from '../../settings/public/providers'
 import { copyToClipboard } from '../../utils/clipboard'
 import { chatApi, type SideAskTurnInput } from '../api'
 import { ChatMarkdown } from '../ChatMarkdown'
 import { MarkdownStreamingContext } from '../markdownStreaming'
 import { insertIntoComposer } from '../composerInsert'
+import { asThinkingLevel, loadLastSideAskModel, saveLastSideAskModel, type SideAskModelPreference } from '../composerPreferences'
 import { ModelSelector } from '../ModelSelector'
 import { isMac } from '../platform'
+import type { ThinkingLevel } from '../types'
+import { useThinkingLevel } from '../useThinkingLevel'
 import {
   applySideAskStreamEvent,
   bindSideAskRequest,
@@ -151,6 +155,7 @@ interface SideAskPanelProps {
   hasConversationContext?: boolean
   defaultProviderId: string
   defaultModel: string
+  defaultThinkingLevel?: ThinkingLevel | null
   request: DockSideAskRequest
   /** 消费完单次划词/快捷键请求后通知宿主清空，防止面板卸载重挂或切会话时重放旧引用。 */
   onRequestHandled?: (nonce: number) => void
@@ -165,6 +170,7 @@ export const SideAskPanel = memo(function SideAskPanel({
   hasConversationContext,
   defaultProviderId,
   defaultModel,
+  defaultThinkingLevel = null,
   draftScope,
   request,
   onRequestHandled,
@@ -186,16 +192,41 @@ export const SideAskPanel = memo(function SideAskPanel({
   const [broughtBack, setBroughtBack] = useState(false)
   const [isScrolled, setIsScrolled] = useState(false)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
-  const [fallbackModel, setFallbackModel] = useState(() => resolveFallbackChatModel(peekSettings()))
+  const settings = useSyncExternalStore(subscribeSettings, peekSettings)
+  const [manualModel, setManualModel] = useState(loadLastSideAskModel)
 
-  useEffect(() => subscribeSettings((settings) => {
-    setFallbackModel(resolveFallbackChatModel(settings))
-  }), [])
+  const mainModel = defaultProviderId && defaultModel
+    ? { providerId: defaultProviderId, model: defaultModel }
+    : resolveFallbackChatModel(settings)
+  const savedProvider = settings?.providers?.find((provider) => provider.id === manualModel?.providerId)
+  const selectedModel = !settings || (savedProvider && isProviderEnabled(savedProvider)) ? manualModel : null
+  const { providerId: effectiveProviderId, model: effectiveModel } = selectedModel ?? mainModel
+  const requestedThinkingLevel = selectedModel ? selectedModel.thinkingLevel : defaultThinkingLevel
+  const thinking = useThinkingLevel({
+    enabled: active && Boolean(effectiveModel),
+    value: requestedThinkingLevel,
+    currentProviderId: effectiveProviderId,
+    currentModel: effectiveModel,
+    coerceUnavailable: true,
+    lang,
+  })
+  const effectiveThinkingLevel = thinking.loaded
+    ? thinking.hidden ? null : thinking.effective
+    : requestedThinkingLevel
 
-  const resolvedDefaultProviderId = defaultProviderId || fallbackModel.providerId
-  const resolvedDefaultModel = defaultModel || fallbackModel.model
-  const effectiveProviderId = session.providerId ?? resolvedDefaultProviderId
-  const effectiveModel = session.model ?? resolvedDefaultModel
+  const rememberModel = useCallback((selection: SideAskModelPreference) => {
+    setManualModel(selection)
+    saveLastSideAskModel(selection)
+  }, [])
+
+  // A model change carries the current effort into the new model's capability check.
+  // Only an explicit Side Ask choice is remembered when that check adjusts the effort.
+  useEffect(() => {
+    if (selectedModel && thinking.loaded && selectedModel.thinkingLevel !== effectiveThinkingLevel) {
+      rememberModel({ ...selectedModel, thinkingLevel: effectiveThinkingLevel })
+    }
+  }, [effectiveThinkingLevel, selectedModel, rememberModel, thinking.loaded])
+
   const isStreaming = session.activeRequestId !== null
   const isCancelling = isStreaming && session.cancellingRequestId === session.activeRequestId
   const canUseConversationContext = Boolean(conversationId) && (hasConversationContext ?? true)
@@ -387,8 +418,9 @@ export const SideAskPanel = memo(function SideAskPanel({
         conversationId,
         includeConversationContext: canUseConversationContext && current.includeContext,
         sourceMessageId: requestSourceMessageId,
-        providerId: current.providerId ?? (resolvedDefaultProviderId || null),
-        model: current.model ?? (resolvedDefaultModel || null),
+        providerId: effectiveProviderId || null,
+        model: effectiveModel || null,
+        thinkingLevel: effectiveThinkingLevel,
         messages: turns,
       })
 
@@ -426,7 +458,7 @@ export const SideAskPanel = memo(function SideAskPanel({
         error: message,
       })
     }
-  }, [canUseConversationContext, conversationId, resolvedDefaultModel, resolvedDefaultProviderId, sessionKey, t.sideAskFailedFallback])
+  }, [canUseConversationContext, conversationId, effectiveModel, effectiveProviderId, effectiveThinkingLevel, sessionKey, t.sideAskFailedFallback])
 
   const handleStop = useCallback(() => {
     const activeId = getOrCreateSideAskSession(sessionKey).activeRequestId
@@ -456,8 +488,6 @@ export const SideAskPanel = memo(function SideAskPanel({
     updateSideAskSession(sessionKey, (prev) => ({
       ...createEmptySideAskSession(),
       includeContext: prev.includeContext,
-      providerId: prev.providerId,
-      model: prev.model,
     }))
   }, [sessionKey])
 
@@ -810,11 +840,24 @@ export const SideAskPanel = memo(function SideAskPanel({
                   size="sm"
                   currentProviderId={effectiveProviderId}
                   currentModel={effectiveModel}
-                  onModelChange={(providerId, model) => {
-                    updateSideAskSession(sessionKey, (prev) => ({ ...prev, providerId, model }))
-                  }}
+                  onModelChange={(providerId, model) => rememberModel({ providerId, model, thinkingLevel: effectiveThinkingLevel })}
                 />
               </div>
+              {thinking.loaded && !thinking.hidden && (
+                <Select
+                  size="sm"
+                  ariaLabel={t.chatThinkingEffort}
+                  title={thinking.notice ?? t.chatThinkingLevel.replace('{level}', thinking.effectiveLabel)}
+                  triggerLabel={thinking.effectiveLabel}
+                  value={thinking.effective}
+                  options={thinking.options}
+                  onChange={(value) => rememberModel({
+                    providerId: effectiveProviderId,
+                    model: effectiveModel,
+                    thinkingLevel: asThinkingLevel(value),
+                  })}
+                />
+              )}
               {canUseConversationContext && (
                 <button
                   type="button"

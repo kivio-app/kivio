@@ -1071,6 +1071,9 @@ const ChatEditor = memo(function ChatEditor({
   const activeModel = currentConversation && !currentConversationIsBlank
     ? currentConversation.model
     : draftModel
+  const activeThinkingLevel = currentConversation?.thinking_level
+    ?? currentConversation?.thinkingLevel
+    ?? draftThinkingLevel
   // 会话级三态联网搜索（任务 07-23）：会话显式模式优先 → 记住的全局默认（上次选择）
   // → 全局 nativeTools.webSearch 开关。这样选一次内置即成为所有新对话的默认。
   const requestedWebSearchMode = useMemo<WebSearchMode>(() => {
@@ -3069,13 +3072,7 @@ const ChatEditor = memo(function ChatEditor({
       usesChatRuntime={usesChatRuntime}
       activeProviderId={activeProviderId}
       activeModel={activeModel}
-      thinkingLevel={
-        currentConversation
-          ? (currentConversation.thinking_level
-              ?? currentConversation.thinkingLevel
-              ?? draftThinkingLevel)
-          : draftThinkingLevel
-      }
+      thinkingLevel={activeThinkingLevel}
       approvalPolicy={approvalPolicy}
       dockOpen={dockOpen}
       uiLang={uiLang}
@@ -3126,10 +3123,10 @@ const ChatEditor = memo(function ChatEditor({
     agentScanStatus,
     activeModel,
     activeProviderId,
+    activeThinkingLevel,
     approvalPolicy,
     currentConversation,
     dockOpen,
-    draftThinkingLevel,
     handleApprovalPolicyChange,
     handleExternalSandboxChange,
     handleExternalModelChange,
@@ -3847,6 +3844,7 @@ const ChatEditor = memo(function ChatEditor({
               onSideAskRequestHandled={dock.onSideAskRequestHandled}
               sideAskProviderId={activeProviderId}
               sideAskModel={activeModel}
+              sideAskThinkingLevel={activeThinkingLevel}
               conversationTitle={currentConversation?.title}
               subagent={dock.subagent.selection}
               onBackFromSubagent={dock.subagent.close}

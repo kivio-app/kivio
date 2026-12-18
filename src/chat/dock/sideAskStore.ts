@@ -28,8 +28,6 @@ export interface SideAskSession {
   sourceMessageId: string | null
   includeContext: boolean
   draft: string
-  providerId?: string
-  model?: string
   activeRequestId: string | null
   cancellingRequestId: string | null
 }

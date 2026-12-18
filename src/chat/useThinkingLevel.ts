@@ -62,13 +62,15 @@ export function useThinkingLevel({
   currentProviderId,
   currentModel,
   onChange,
+  coerceUnavailable = false,
   lang,
 }: {
   enabled: boolean
   value: ThinkingLevel | null
   currentProviderId: string
   currentModel: string
-  onChange: (level: ThinkingLevel) => void
+  onChange?: (level: ThinkingLevel) => void
+  coerceUnavailable?: boolean
   lang: 'zh' | 'en'
 }): ThinkingLevelState {
   const { revision } = useModelDatabase()
@@ -107,15 +109,16 @@ export function useThinkingLevel({
   // 在 gpt-5.6 选了 xhigh 再切回 gpt-5）就地收敛，UI 永远高亮一个真实存在的等级。
   const effective = useMemo<ThinkingLevel>(() => {
     const current = value ?? DEFAULT_LEVEL
-    if (current === 'off' || levels.length === 0 || levels.includes(current)) return current
-    const fixed = levels.includes(DEFAULT_LEVEL) ? DEFAULT_LEVEL : levels[levels.length - 1]
+    const keepOff = current === 'off' && (!coerceUnavailable || offMode !== 'unsupported')
+    if (keepOff || levels.includes(current) || (!coerceUnavailable && levels.length === 0)) return current
+    const fixed = levels.includes(DEFAULT_LEVEL) ? DEFAULT_LEVEL : levels.at(-1) ?? DEFAULT_LEVEL
     return fixed as ThinkingLevel
-  }, [value, levels])
+  }, [value, levels, coerceUnavailable, offMode])
 
   // 收敛结果要落盘，否则按钮显示 High、请求却仍按存着的 xhigh 发出去，直接吃 provider 的 400。
   useEffect(() => {
     if (!enabled || !currentModel || !loaded || session !== environmentReadScope() || version !== hostVersion()) return
-    if (levels.length > 0 && effective !== (value ?? DEFAULT_LEVEL)) onChange(effective)
+    if (levels.length > 0 && effective !== (value ?? DEFAULT_LEVEL)) onChange?.(effective)
   }, [enabled, effective, loaded, value, levels, onChange, session, currentModel, version])
 
   const options = useMemo<ThinkingLevelOption[]>(

@@ -60,6 +60,7 @@ export interface SideAskStreamRequest {
   sourceMessageId?: string | null
   providerId?: string | null
   model?: string | null
+  thinkingLevel?: ThinkingLevel | null
   messages: SideAskTurnInput[]
 }
 

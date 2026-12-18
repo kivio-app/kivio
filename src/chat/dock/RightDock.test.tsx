@@ -56,9 +56,11 @@ vi.mock('./TerminalPanel', () => {
 vi.mock('./api', () => ({ dockApi: { resolveCwd: vi.fn(async () => '/tmp/project') } }))
 vi.mock('../../api/settingsCache', () => ({
   peekSettings: () => null,
+  peekSettingsSnapshot: () => null,
   getSettingsCached: vi.fn(async () => ({ providers: [], favoriteModels: [] })),
   setFavoriteModelsCached: vi.fn(async () => {}),
   subscribeSettings: () => () => {},
+  subscribeSettingsSnapshot: () => () => {},
 }))
 vi.mock('../../api/tauri', () => ({ isTauriRuntime: () => false, api: {
   openLocalFile: vi.fn(async () => {}),

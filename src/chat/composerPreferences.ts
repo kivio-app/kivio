@@ -1,5 +1,6 @@
 import { executionPreferenceKey } from '../api/environmentView'
 import { updateSettingsCached } from '../api/settingsCache'
+import type { ChatModelBinding } from '../data/chatModelPreference'
 import type { ThinkingLevel, WebSearchMode } from './types'
 
 /**
@@ -43,6 +44,31 @@ export function saveLastWebSearchMode(mode: WebSearchMode): void {
 
 export function asThinkingLevel(value?: string | null): ThinkingLevel | null {
   return value && VALID_THINKING_LEVELS.has(value) ? value as ThinkingLevel : null
+}
+
+export type SideAskModelPreference = ChatModelBinding & { thinkingLevel: ThinkingLevel | null }
+
+const LAST_SIDE_ASK_MODEL_KEY = 'kivio.chat.lastSideAskModel'
+
+export function loadLastSideAskModel(): SideAskModelPreference | null {
+  try {
+    const raw = window.localStorage.getItem(executionPreferenceKey(LAST_SIDE_ASK_MODEL_KEY))
+    if (!raw) return null
+    const value = JSON.parse(raw) as Partial<SideAskModelPreference> | null
+    if (typeof value?.providerId !== 'string' || !value.providerId.trim()
+      || typeof value.model !== 'string' || !value.model.trim()) return null
+    return { providerId: value.providerId, model: value.model, thinkingLevel: asThinkingLevel(value.thinkingLevel) }
+  } catch {
+    return null
+  }
+}
+
+export function saveLastSideAskModel(selection: SideAskModelPreference): void {
+  try {
+    window.localStorage.setItem(executionPreferenceKey(LAST_SIDE_ASK_MODEL_KEY), JSON.stringify(selection))
+  } catch {
+    /* ignore */
+  }
 }
 
 export function loadLastThinkingLevel(): ThinkingLevel | null {

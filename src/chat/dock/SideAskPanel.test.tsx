@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chatApi, type SideAskStreamEvent } from '../api'
+import { api } from '../../api/tauri'
+import { chatApi, type SideAskStreamEvent, type SideAskStreamRequest } from '../api'
+import { loadLastSideAskModel, loadLastThinkingLevel, saveLastThinkingLevel } from '../composerPreferences'
 import { onComposerInsert } from '../composerInsert'
 import { SideAskPanel } from './SideAskPanel'
 import {
@@ -31,6 +33,7 @@ vi.mock('../ChatMarkdown', () => ({
 let streamListener: ((event: SideAskStreamEvent) => void) | null = null
 
 beforeEach(() => {
+  localStorage.clear()
   resetSideAskSessionsForTest()
   streamListener = null
   vi.spyOn(chatApi, 'onSideAskStream').mockImplementation(async (cb) => {
@@ -40,6 +43,9 @@ beforeEach(() => {
     }
   })
   vi.spyOn(chatApi, 'cancelSideAsk').mockResolvedValue(true)
+  vi.spyOn(api, 'thinkingCapabilitiesForModel').mockImplementation(async (model) => model === 'plain-model'
+    ? { levels: [], offMode: 'not_applicable' }
+    : { levels: ['low', 'medium', 'high'], offMode: 'supported' })
 })
 
 afterEach(() => {
@@ -48,6 +54,77 @@ afterEach(() => {
 })
 
 describe('SideAskPanel', () => {
+  const panel = (model: string, level: 'low' | 'medium' | 'high' | null, conversationId = 'side-model-test') => (
+    <SideAskPanel
+      active
+      lang="en"
+      conversationId={conversationId}
+      defaultProviderId="main-provider"
+      defaultModel={model}
+      defaultThinkingLevel={level}
+      request={null}
+    />
+  )
+
+  const effort = () => screen.findByRole('button', { name: 'Reasoning effort' })
+
+  async function ask(question: string) {
+    const input = screen.getByLabelText('Side ask input')
+    fireEvent.change(input, { target: { value: question } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await screen.findByText(`Reply to ${question}`)
+  }
+
+  const reply = async ({ requestId, providerId, model, messages }: SideAskStreamRequest) => ({
+    requestId, reason: 'done', reasoning: '', providerId: providerId ?? '', model: model ?? '',
+    content: `Reply to ${messages.at(-1)?.content}`,
+  })
+
+  it('uses the current main model and effective effort for every inherited request', async () => {
+    const stream = vi.spyOn(chatApi, 'sideAskStream').mockImplementation(reply)
+    const view = render(panel('first-model', null))
+    expect(await effort()).toHaveTextContent('High')
+    expect(screen.getByRole('button', { name: 'first-model' })).toBeVisible()
+    await ask('First question')
+    expect(stream.mock.lastCall?.[0]).toMatchObject({ providerId: 'main-provider', model: 'first-model', thinkingLevel: 'high' })
+
+    view.rerender(panel('second-model', 'medium'))
+    expect(await effort()).toHaveTextContent('Medium')
+    expect(screen.getByRole('button', { name: 'second-model' })).toBeVisible()
+    await ask('Second question')
+    expect(stream.mock.lastCall?.[0]).toMatchObject({ providerId: 'main-provider', model: 'second-model', thinkingLevel: 'medium' })
+
+    await act(async () => { view.rerender(panel('plain-model', 'high')) })
+    await ask('Plain model question')
+    expect(screen.queryByRole('button', { name: 'Reasoning effort' })).not.toBeInTheDocument()
+    expect(stream.mock.lastCall?.[0]).toMatchObject({ model: 'plain-model', thinkingLevel: null })
+    expect(loadLastSideAskModel()).toBeNull()
+  })
+
+  it('remembers the effective pair after changing either control and reopening', async () => {
+    saveLastThinkingLevel('high')
+    const stream = vi.spyOn(chatApi, 'sideAskStream').mockImplementation(reply)
+    const view = render(panel('first-model', 'high'))
+    fireEvent.click(await effort())
+    fireEvent.click(await screen.findByRole('option', { name: 'Low' }))
+    expect(loadLastSideAskModel()).toEqual({ providerId: 'main-provider', model: 'first-model', thinkingLevel: 'low' })
+    expect(loadLastThinkingLevel()).toBe('high')
+
+    view.unmount()
+    const reopened = render(panel('second-model', 'medium', 'other-conversation'))
+    expect(await effort()).toHaveTextContent('Low')
+    await ask('Remembered effort')
+    expect(stream.mock.lastCall?.[0]).toMatchObject({ providerId: 'main-provider', model: 'first-model', thinkingLevel: 'low' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'first-model' }))
+    reopened.unmount()
+    render(panel('third-model', 'medium', 'third-conversation'))
+    expect(await effort()).toHaveTextContent('Low')
+    expect(screen.getByRole('button', { name: 'alt-model' })).toBeVisible()
+    await ask('Remembered model')
+    expect(stream.mock.lastCall?.[0]).toMatchObject({ providerId: 'p-alt', model: 'alt-model', thinkingLevel: 'low' })
+  })
+
   it('streams reasoning + text deltas for a quoted selection and supports quoting the reply back to main chat', async () => {
     let resolveStream!: (value: Awaited<ReturnType<typeof chatApi.sideAskStream>>) => void
     const streamSpy = vi.spyOn(chatApi, 'sideAskStream').mockImplementation(
