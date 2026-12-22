@@ -983,7 +983,9 @@ async fn search_sofya(
 #[derive(Debug, Deserialize)]
 struct SearchapiSearchResponse {
     #[serde(default)]
-    organic_results: Vec<SearchapiOrganicResult>,
+    search_metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    organic_results: Option<Vec<SearchapiOrganicResult>>,
     #[serde(default)]
     error: Option<String>,
 }
@@ -1026,34 +1028,41 @@ fn searchapi_web_results(
     parsed: SearchapiSearchResponse,
     max_results: usize,
 ) -> Result<Vec<WebSearchResult>, String> {
-    if let Some(error) = parsed.error.as_deref().map(str::trim) {
-        if !error.is_empty() && error != SEARCHAPI_NO_RESULTS_ERROR {
+    match parsed.error.as_deref().map(str::trim) {
+        Some(SEARCHAPI_NO_RESULTS_ERROR) => {}
+        Some(error) if !error.is_empty() => {
             return Err(format!("SearchApi search Error: {error}"));
         }
+        // 两个字段都没有，说明这不是 SearchApi 的响应（例如 Base URL 填错），不能当作空结果。
+        _ if parsed.organic_results.is_none() && parsed.search_metadata.is_none() => {
+            return Err("SearchApi search returned an unexpected response".to_string());
+        }
+        _ => {}
     }
     Ok(parsed
         .organic_results
+        .unwrap_or_default()
         .into_iter()
         .filter(|result| !result.link.trim().is_empty())
         .take(max_results)
         .map(|result| {
             let url = result.link.trim().to_string();
-            let snippet = result.snippet.trim();
-            // 跳转链接的 host 是 google.com；把 `domain` 写进摘要，让模型知道真正的来源站点。
+            let title = result.title.trim();
+            // 跳转链接的 host 是 google.com；把 `domain` 写进标题，让用户和模型都知道真正的来源站点。
             let domain = result
                 .domain
                 .as_deref()
                 .map(str::trim)
                 .filter(|domain| !domain.is_empty() && searchapi_is_google_redirect(&url));
-            let content = match domain {
-                Some(domain) if snippet.is_empty() => domain.to_string(),
-                Some(domain) => format!("{domain} — {snippet}"),
-                None => snippet.to_string(),
+            let title = match domain {
+                Some(domain) if title.is_empty() => domain.to_string(),
+                Some(domain) => format!("{title} ({domain})"),
+                None => title.to_string(),
             };
             WebSearchResult {
-                title: result.title.trim().to_string(),
+                title,
                 url,
-                content,
+                content: result.snippet.trim().to_string(),
                 published_date: result.date.filter(|d| !d.trim().is_empty()),
                 score: None,
                 image_url: None,
@@ -2716,8 +2725,10 @@ mod tests {
         assert_eq!(results[0].content, "snip a");
         assert_eq!(results[0].published_date.as_deref(), Some("Oct 1, 2026"));
         assert_eq!(results[1].url, "https://www.google.com/goto?url=CAES");
-        assert_eq!(results[1].content, "b.example — snip b");
+        assert_eq!(results[1].title, "B (b.example)");
+        assert_eq!(results[1].content, "snip b");
         assert_eq!(results[1].published_date, None);
+        assert_eq!(results[2].title, "C");
         assert_eq!(results[2].content, "snip c");
 
         let no_results: super::SearchapiSearchResponse = serde_json::from_str(
@@ -2737,6 +2748,9 @@ mod tests {
         assert!(super::searchapi_web_results(failed, 5)
             .unwrap_err()
             .contains("Something went wrong."));
+        let unrelated: super::SearchapiSearchResponse =
+            serde_json::from_str("{}").expect("unrelated json");
+        assert!(super::searchapi_web_results(unrelated, 5).is_err());
         assert_eq!(
             serde_json::to_string(&kivio_host_core::settings::WebSearchProvider::Searchapi)
                 .unwrap(),
