@@ -849,6 +849,9 @@ pub fn web_search_provider_configured(settings: &Settings, provider: WebSearchPr
             .trim()
             .is_empty(),
         WebSearchProvider::Sofya => !settings.lens.web_search.sofya_api_key.trim().is_empty(),
+        WebSearchProvider::Searchapi => {
+            !settings.lens.web_search.searchapi_api_key.trim().is_empty()
+        }
         WebSearchProvider::Unknown => false,
     }
 }

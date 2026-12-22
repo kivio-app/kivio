@@ -2111,6 +2111,7 @@ describe('ToolCallBlock', () => {
       { provider: 'TinyFish', brand: 'tinyfish', src: '/search-icons/tinyfish.png' },
       { provider: 'TinyFish MCP', brand: 'tinyfish', src: '/search-icons/tinyfish.png' },
       { provider: 'Ollama', brand: 'ollama', src: '/search-icons/ollama.png' },
+      { provider: 'SearchApi', brand: 'searchapi', src: '/search-icons/searchapi.svg' },
       { provider: 'SearXNG', brand: 'searxng', src: '/search-icons/searxng.svg' },
       { provider: 'Sofya', brand: 'sofya', src: '/search-icons/sofya.svg' },
       { provider: 'SpecStream', brand: 'specstream', src: '/search-icons/specstream.svg' },
