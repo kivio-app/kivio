@@ -17,7 +17,7 @@ import VercelMono from '@lobehub/icons/es/Vercel/components/Mono'
 import ZapierMono from '@lobehub/icons/es/Zapier/components/Mono'
 
 export type ToolBrandId =
-  // 14 Kivio built-in search providers backed by real assets in public/search-icons/
+  // 15 Kivio built-in search providers backed by real assets in public/search-icons/
   | 'bocha'
   | 'brave'
   | 'deepseek'
@@ -25,6 +25,7 @@ export type ToolBrandId =
   | 'grok'
   | 'kimi'
   | 'ollama'
+  | 'searchapi'
   | 'searxng'
   | 'serper'
   | 'sofya'
@@ -64,6 +65,7 @@ const SEARCH_ICON_ASSETS: Partial<Record<ToolBrandId, string>> = {
   grok: '/search-icons/grok.png',
   kimi: '/search-icons/kimi.svg',
   ollama: '/search-icons/ollama.png',
+  searchapi: '/search-icons/searchapi.svg',
   searxng: '/search-icons/searxng.svg',
   serper: '/search-icons/serper.png',
   sofya: '/search-icons/sofya.svg',
