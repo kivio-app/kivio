@@ -146,11 +146,14 @@ pub fn create_request(
             let mut parameters = json!({"resolution": "720P", "duration": request.duration,
                 "prompt_extend": true, "watermark": false});
             match &request.first_frame {
-                Some(image) if is_wan27(request.model) => {
+                // Wan 2.6 and earlier take the first frame as a flat `img_url`.
+                Some(image) if is_wan26_or_earlier(request.model) => {
+                    input["img_url"] = json!(image);
+                }
+                // Wan 2.7, Wan 3.0 and HappyHorse take it as a `media` entry.
+                Some(image) => {
                     input["media"] = json!([{"type": "first_frame", "url": image}]);
                 }
-                // Wan 2.6 and earlier take the first frame as a flat `img_url`.
-                Some(image) => input["img_url"] = json!(image),
                 // The aspect ratio follows the first frame, so `ratio` is text-to-video only.
                 None => parameters["ratio"] = json!(request.aspect_ratio),
             }
@@ -164,8 +167,12 @@ pub fn create_request(
     }
 }
 
-fn is_wan27(model: &str) -> bool {
-    model.to_ascii_lowercase().contains("wan2.7")
+fn is_wan26_or_earlier(model: &str) -> bool {
+    // Some providers spell the version with a dash: `wan-2.6`.
+    let name = model.to_ascii_lowercase().replace("wan-", "wan");
+    ["wanx", "wan2.1", "wan2.2", "wan2.5", "wan2.6"]
+        .iter()
+        .any(|family| name.contains(family))
 }
 
 /// Task ID in the create response.
@@ -359,23 +366,41 @@ mod tests {
         assert_eq!(body["input"]["prompt"], "Ocean");
         assert_eq!(body["parameters"]["ratio"], "16:9");
 
-        let mut wan27 = request(Some("data:image/png;base64,AA"));
-        wan27.model = "wan2.7-i2v";
-        let (_, _, body) = create_request(
-            VideoApi::DashScope,
-            "https://dashscope.aliyuncs.com/api/v1",
-            &wan27,
-        );
-        assert_eq!(body["input"]["media"][0]["type"], "first_frame");
-        assert!(body["parameters"].get("ratio").is_none());
-        let mut wan26 = request(Some("data:image/png;base64,AA"));
-        wan26.model = "wan2.6-i2v";
-        let (_, _, body) = create_request(
-            VideoApi::DashScope,
-            "https://dashscope.aliyuncs.com",
-            &wan26,
-        );
-        assert_eq!(body["input"]["img_url"], "data:image/png;base64,AA");
+        for model in ["wan2.7-i2v", "wan3.0-video", "happyhorse-1.1-i2v"] {
+            let mut request = request(Some("data:image/png;base64,AA"));
+            request.model = model;
+            let (_, _, body) = create_request(
+                VideoApi::DashScope,
+                "https://dashscope.aliyuncs.com/api/v1",
+                &request,
+            );
+            assert_eq!(
+                body["input"]["media"],
+                json!([{"type": "first_frame", "url": "data:image/png;base64,AA"}]),
+                "{model}"
+            );
+            assert!(body["input"].get("img_url").is_none(), "{model}");
+            assert!(body["parameters"].get("ratio").is_none(), "{model}");
+        }
+        for model in [
+            "wan2.6-i2v-flash",
+            "wan-2.6-i2v",
+            "wan2.5-i2v-preview",
+            "wanx2.1-i2v-plus",
+        ] {
+            let mut request = request(Some("data:image/png;base64,AA"));
+            request.model = model;
+            let (_, _, body) = create_request(
+                VideoApi::DashScope,
+                "https://dashscope.aliyuncs.com",
+                &request,
+            );
+            assert_eq!(
+                body["input"]["img_url"], "data:image/png;base64,AA",
+                "{model}"
+            );
+            assert!(body["input"].get("media").is_none(), "{model}");
+        }
     }
 
     #[test]
