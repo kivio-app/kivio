@@ -206,10 +206,11 @@ export function resolveModelInfo(
 ): ModelInfo {
   const defaults = matchModel(providerModelDatabaseId(modelName, provider))
   const storedOverride = overrides?.[modelName]
-  const override = storedOverride?.advertisedVideoInput != null
+  const override = storedOverride?.advertisedVideoInput != null || storedOverride?.advertisedVideoGeneration != null
     ? { ...storedOverride, capabilities: {
       ...storedOverride.capabilities,
       videoInput: storedOverride.capabilities?.videoInput ?? storedOverride.advertisedVideoInput,
+      videoGeneration: storedOverride.capabilities?.videoGeneration ?? storedOverride.advertisedVideoGeneration,
     } }
     : storedOverride
 

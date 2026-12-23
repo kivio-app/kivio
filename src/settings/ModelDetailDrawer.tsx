@@ -179,6 +179,7 @@ export function ModelDetailDrawer({
         displayName: form.displayName === baseline.displayName ? overrides[modelName].displayName : form.displayName,
       }),
       advertisedVideoInput: overrides?.[modelName]?.advertisedVideoInput,
+      advertisedVideoGeneration: overrides?.[modelName]?.advertisedVideoGeneration,
       capabilities: {
         ...form.capabilities,
         videoInput: videoInputEdited ? form.capabilities?.videoInput : overrides?.[modelName]?.capabilities?.videoInput,

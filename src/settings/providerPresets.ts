@@ -114,7 +114,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     apiKeyUrl: 'https://bailian.console.aliyun.com/?tab=model#/api-key',
   },
   // 媒体站生视频走各家原生异步接口（src-tauri/src/chat/video_generation.rs 按地址识别）：
-  // Doubao → Seedance，Qwen / DashScope Intl → 万相，MiniMax → H3。
+  // Doubao → Seedance，Qwen / DashScope Intl → 万相，MiniMax → H3，loopling → 自家接口。
   {
     name: 'DashScope Intl',
     baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
@@ -260,6 +260,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     name: 'Novita AI',
     baseUrl: 'https://api.novita.ai/openai/v1',
     apiKeyUrl: 'https://novita.ai/settings/key-management',
+  },
+  {
+    name: 'loopling',
+    baseUrl: 'https://loopling.ai/v1',
+    apiKeyUrl: 'https://loopling.ai/developers/keys',
   },
   {
     name: 'Ollama',

@@ -39,6 +39,16 @@ describe('imported model video capabilities', () => {
     expect(resolveModelInfo('known-video', imported.modelOverrides, provider).capabilities?.videoInput).toBe(false)
   })
 
+  it('uses an advertised video generator the catalog does not know, unless the user turned it off', () => {
+    const catalog = { models: ['private-model'], capabilities: { 'private-model': { videoGeneration: true } } }
+    const imported = applyModelCatalog(provider, catalog)
+    expect(resolveModelInfo('private-model', imported.modelOverrides, provider).capabilities?.videoGeneration).toBe(true)
+    const off = applyModelCatalog({ ...provider, modelOverrides: {
+      'private-model': { capabilities: { videoGeneration: false } },
+    } }, catalog)
+    expect(resolveModelInfo('private-model', off.modelOverrides, provider).capabilities?.videoGeneration).toBe(false)
+  })
+
   it('refreshes advertised names without changing explicit labels or model IDs', () => {
     const result = applyModelCatalog({ ...provider, modelOverrides: {
       preferred: { displayName: 'My label' }, renamed: { advertisedDisplayName: 'Old name' },

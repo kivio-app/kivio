@@ -560,6 +560,8 @@ pub struct ModelInfo {
     pub advertised_display_name: Option<String>,
     /// Latest upstream capability; never takes precedence over an explicit override.
     pub advertised_video_input: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advertised_video_generation: Option<bool>,
     pub context_window: Option<u64>,
     pub max_output: Option<u64>,
     /// 模型级采样温度；None 表示请求默认不发送 temperature。

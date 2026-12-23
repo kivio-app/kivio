@@ -5,7 +5,7 @@ export function applyModelCatalog(provider: ModelProvider, catalog: Awaited<Retu
   const modelOverrides = { ...provider.modelOverrides }
   for (const [id, capabilities] of Object.entries(catalog.capabilities)) {
     const existing = modelOverrides[id]
-    modelOverrides[id] = { ...existing, advertisedVideoInput: capabilities.videoInput }
+    modelOverrides[id] = { ...existing, advertisedVideoInput: capabilities.videoInput, advertisedVideoGeneration: capabilities.videoGeneration }
   }
   for (const [id, displayName] of Object.entries(catalog.displayNames ?? {})) {
     modelOverrides[id] = { ...modelOverrides[id], advertisedDisplayName: displayName }

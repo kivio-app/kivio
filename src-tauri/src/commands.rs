@@ -1339,6 +1339,19 @@ async fn fetch_models_with_state(
         .await
         .map_err(|e| format!("Failed to parse models response JSON: {e}"))?;
 
+    if crate::chat::video_generation::is_loopling_endpoint(base) {
+        let models = crate::chat::video_generation::loopling_video_models(&value);
+        return Ok(if include_capabilities == Some(true) {
+            let capabilities: serde_json::Map<_, _> = models
+                .iter()
+                .map(|id| (id.clone(), serde_json::json!({"videoGeneration": true})))
+                .collect();
+            serde_json::json!({"models": models, "capabilities": capabilities})
+        } else {
+            serde_json::json!(models)
+        });
+    }
+
     let required_endpoint = if base == "https://api.commandcode.ai/provider/v1" {
         match api_format {
             ProviderApiFormat::OpenAiChat => Some("/chat/completions"),
@@ -1447,8 +1460,14 @@ async fn test_provider_connection_with_state(
         crate::provider_request::apply(request, &effective, None)
     };
     let client = state.client_for(&effective);
+    // A video model cannot answer the chat request below; loopling's `/me` checks the key itself.
+    let loopling = crate::chat::video_generation::is_loopling_endpoint(base);
 
-    let result = match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+    let result = match model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !loopling)
+    {
         Some(model) => {
             if anonymous && !crate::opencode_free::is_free_model(model) {
                 return Ok(
@@ -1468,7 +1487,7 @@ async fn test_provider_connection_with_state(
         }
         None => {
             // /models 探测（Gemini 原生同样有 GET /models；Anthropic 也提供 /models）。
-            let url = format!("{base}/models");
+            let url = format!("{base}/{}", if loopling { "me" } else { "models" });
             send_with_retry("Provider API", retry_attempts, || {
                 let request = crate::provider_request::apply_api_key_auth(
                     with_request_config(client.get(url.clone())),
