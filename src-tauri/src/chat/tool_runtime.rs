@@ -337,30 +337,122 @@ async fn before_tool_call(
     let policy = bot_policy.as_ref().map_or(ctx.approval_policy, |policy| {
         policy.effective_approval(ctx.approval_policy)
     });
-    let requires_approval =
+    let resolved_workspace = if !settings.chat_tools.permission_rules.is_empty()
+        || (tool.source == "native"
+            && matches!(
+                tool.name.as_str(),
+                "write" | "edit" | "bash" | "run_command" | "read" | "ls" | "grep" | "task"
+            )) {
+        dispatcher.read_workspace(ctx).await
+    } else {
+        None
+    };
+    let explicit_rule = evaluate_permission_rules_in_workspace(
+        &settings.chat_tools.permission_rules,
+        tool,
+        &call.arguments,
+        resolved_workspace.as_ref(),
+    );
+    if explicit_rule == Some(crate::settings::ToolPermissionAction::Deny) {
+        let reason = format!(
+            "Tool call `{}` was denied by configured permission rule.",
+            tool.name
+        );
+        record.status = AgentToolStatus::Skipped;
+        record.duration_ms = Some(0);
+        record.completed_at = Some(chrono::Local::now().timestamp());
+        record.error = Some(reason.clone());
+        return Ok(ToolPreparation::Complete(record, reason, Vec::new()));
+    }
+    let mut requires_approval =
         !bot_allowed && tool_call_requires_approval(policy, tool, &call.arguments);
     let asks_user = tool.source == "native" && ask_user::is_ask_user_tool_name(&tool.name);
     let mut needs_consent = !bot_allowed
         && crate::chat::agent_preparation::tool_requires_session_consent(tool)
         && !matches!(policy, "auto" | "always_confirm");
+    match explicit_rule {
+        Some(crate::settings::ToolPermissionAction::Ask) => {
+            requires_approval = true;
+        }
+        Some(crate::settings::ToolPermissionAction::Allow) if policy != "always_confirm" => {
+            requires_approval = false;
+            needs_consent = false;
+        }
+        _ => {
+            // Safe read-only git inspection commands under readonly_auto_sensitive_confirm
+            // run inside an existing authorized workspace without nagging confirmation popups.
+            if !bot_allowed
+                && policy == "readonly_auto_sensitive_confirm"
+                && tool.source == "native"
+                && matches!(tool.name.as_str(), "bash" | "run_command")
+                && is_safe_readonly_git_command_in_workspace(
+                    &call.arguments,
+                    resolved_workspace.as_ref(),
+                )
+            {
+                requires_approval = false;
+                needs_consent = false;
+            }
+        }
+    }
+    // External-directory write safety ALWAYS applies (even if a broad `Allow` rule matched `write`/`edit`)
+    // unless global/project policy is explicitly `auto`.
+    if !bot_allowed
+        && policy != "auto"
+        && tool.source == "native"
+        && matches!(tool.name.as_str(), "write" | "edit")
+    {
+        if let Some(workspace) = resolved_workspace.as_ref() {
+            if !workspace.contains_write_target(&call.arguments) {
+                requires_approval = true;
+            }
+        }
+    }
     if needs_consent
         && hook_approval_reason.is_none()
         && policy == "readonly_auto_sensitive_confirm"
-        && tool.is_read_only_tool()
     {
         let arguments = &call.arguments;
-        if tool.name == "read" && is_virtual_read_call(arguments) {
-            needs_consent = false;
-        } else if matches!(tool.name.as_str(), "read" | "ls" | "grep") {
-            if let Some(workspace) = dispatcher.read_workspace(ctx).await {
-                needs_consent = !workspace.contains_read_targets(&tool.name, arguments);
+        if tool.is_read_only_tool() {
+            if tool.name == "read" && is_virtual_read_call(arguments) {
+                needs_consent = false;
+            } else if matches!(tool.name.as_str(), "read" | "ls" | "grep") {
+                if let Some(workspace) = resolved_workspace.as_ref() {
+                    needs_consent = !workspace.contains_read_targets(&tool.name, arguments);
+                }
             }
+        } else if tool.source == "native"
+            && tool.name == "task"
+            && arguments
+                .get("runtime")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+            && arguments
+                .get("agent")
+                .or_else(|| arguments.get("subagent_type"))
+                .and_then(Value::as_str)
+                .is_some_and(|a| {
+                    matches!(
+                        a.trim(),
+                        "explore" | "scout" | "reviewer" | "security-reviewer"
+                    )
+                })
+            && resolved_workspace
+                .as_ref()
+                .and_then(|w| w.root_directory())
+                .is_some()
+        {
+            needs_consent = false;
         }
     }
     if !host.supports_interactive_approval()
         && (hook_approval_reason.is_some() || requires_approval || needs_consent || asks_user)
     {
-        let reason = "多答模式无法安全审批；请改用单模型执行，或在设置中显式选择自动授权。Interactive approval is unavailable in parallel answers; use single-model mode or explicitly select automatic authorization.";
+        let reason = if ctx.depth > 0 {
+            "后台子代理无法弹出交互审批；请在前台调用 `task` 或在权限规则中放行该安全操作。Interactive approval is unavailable in background subagents; invoke `task` in the foreground or configure an explicit permission rule."
+        } else {
+            "多答模式无法安全审批；请改用单模型执行，或在设置中显式选择自动授权。Interactive approval is unavailable in parallel answers; use single-model mode or explicitly select automatic authorization."
+        };
         record.status = AgentToolStatus::Skipped;
         record.duration_ms = Some(0);
         record.completed_at = Some(chrono::Local::now().timestamp());
@@ -474,6 +566,465 @@ pub(crate) fn tool_signature(source: &str, server: Option<&str>, name: &str) -> 
         "mcp" => Some(format!("mcp:{}:{name}", server?)),
         _ => None,
     }
+}
+
+pub(crate) fn wildcard_match_case_insensitive(pattern: &str, text: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern.is_empty() || pattern == "*" {
+        return true;
+    }
+    let pat: Vec<char> = pattern.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let txt: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+    while ti < txt.len() {
+        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == txt[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == '*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+fn normalize_lexical_rule_path(raw: &str) -> String {
+    let slashed = raw.trim().replace('\\', "/");
+    let has_leading_slash = slashed.starts_with('/');
+    let drive_prefix = if slashed.len() >= 2 && slashed.as_bytes()[1] == b':' {
+        Some(&slashed[..2])
+    } else {
+        None
+    };
+    let rest = match drive_prefix {
+        Some(prefix) => &slashed[prefix.len()..],
+        None => slashed.as_str(),
+    };
+    let rooted = has_leading_slash || rest.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if parts.last().is_some_and(|last| *last != "..") {
+                parts.pop();
+            } else if !rooted {
+                parts.push("..");
+            }
+            continue;
+        }
+        parts.push(seg);
+    }
+    let joined = parts.join("/");
+    match (drive_prefix, rooted) {
+        (Some(d), true) => format!("{d}/{joined}"),
+        (Some(d), false) => format!("{d}{joined}"),
+        (None, true) => format!("/{joined}"),
+        (None, false) => {
+            if joined.is_empty() {
+                ".".to_string()
+            } else {
+                joined
+            }
+        }
+    }
+}
+
+fn permission_target_texts(
+    tool: &ChatToolDefinition,
+    arguments: &Value,
+    workspace: Option<&crate::native_tools::NativeToolWorkspace>,
+) -> Vec<String> {
+    let canonical = crate::mcp::types::canonical_tool_name(&tool.name);
+    match canonical {
+        "bash" => {
+            if let Some(cmd) = arguments.get("command").and_then(Value::as_str) {
+                return vec![cmd.trim().to_string()];
+            }
+        }
+        "read" | "write" | "edit" | "glob" | "grep" | "ls" => {
+            let mut raw_paths: Vec<String> = Vec::new();
+            if let Some(p) = arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                raw_paths.push(p.to_string());
+            }
+            if let Some(arr) = arguments.get("paths").and_then(Value::as_array) {
+                for item in arr.iter().filter_map(Value::as_str) {
+                    let trimmed = item.trim();
+                    if !trimmed.is_empty() {
+                        raw_paths.push(trimmed.to_string());
+                    }
+                }
+            }
+            if raw_paths.is_empty() && matches!(canonical, "glob" | "grep" | "ls") {
+                raw_paths.push(".".to_string());
+            }
+            if !raw_paths.is_empty() {
+                return raw_paths
+                    .into_iter()
+                    .map(|raw| {
+                        if let Some(ws) = workspace {
+                            if let Ok(resolved) =
+                                crate::native_tools::resolve_tool_read_path(ws, &raw).or_else(
+                                    |_| crate::native_tools::resolve_tool_write_path(ws, &raw),
+                                )
+                            {
+                                if let Some(root) = ws
+                                    .root_directory()
+                                    .and_then(|r| std::fs::canonicalize(r).ok())
+                                {
+                                    if let Ok(rel) = resolved.strip_prefix(&root) {
+                                        let rel_str = rel.to_string_lossy().replace('\\', "/");
+                                        return if rel_str.is_empty() {
+                                            ".".to_string()
+                                        } else {
+                                            rel_str
+                                        };
+                                    }
+                                }
+                                return kivio_agent_sdk::coding::files::strip_windows_verbatim_display(
+                                    &resolved,
+                                )
+                                .replace('\\', "/");
+                            }
+                        }
+                        normalize_lexical_rule_path(&raw)
+                    })
+                    .collect();
+            }
+        }
+        "web_fetch" => {
+            if let Some(u) = arguments.get("url").and_then(Value::as_str) {
+                return vec![u.trim().to_string()];
+            }
+        }
+        "web_search" => {
+            if let Some(q) = arguments.get("query").and_then(Value::as_str) {
+                return vec![q.trim().to_string()];
+            }
+        }
+        _ => {}
+    }
+    vec![arguments.to_string()]
+}
+
+#[cfg(test)]
+pub(crate) fn evaluate_permission_rules(
+    rules: &[crate::settings::ToolPermissionRule],
+    tool: &ChatToolDefinition,
+    arguments: &Value,
+) -> Option<crate::settings::ToolPermissionAction> {
+    evaluate_permission_rules_in_workspace(rules, tool, arguments, None)
+}
+
+pub(crate) fn evaluate_permission_rules_in_workspace(
+    rules: &[crate::settings::ToolPermissionRule],
+    tool: &ChatToolDefinition,
+    arguments: &Value,
+    workspace: Option<&crate::native_tools::NativeToolWorkspace>,
+) -> Option<crate::settings::ToolPermissionAction> {
+    if rules.is_empty() {
+        return None;
+    }
+    let canonical = crate::mcp::types::canonical_tool_name(&tool.name);
+    let targets = permission_target_texts(tool, arguments, workspace);
+    let mut all_allow = true;
+    let mut any_matched = false;
+    let mut any_ask = false;
+
+    for target in &targets {
+        let mut target_decision = None;
+        for rule in rules {
+            let rule_tool = rule.tool.trim();
+            let tool_matches = rule_tool == "*"
+                || rule_tool.eq_ignore_ascii_case(&tool.name)
+                || rule_tool.eq_ignore_ascii_case(canonical)
+                || crate::mcp::types::canonical_tool_name(rule_tool)
+                    .eq_ignore_ascii_case(canonical);
+            if tool_matches && wildcard_match_case_insensitive(&rule.pattern, target) {
+                if rule.action == crate::settings::ToolPermissionAction::Deny {
+                    return Some(crate::settings::ToolPermissionAction::Deny);
+                }
+                target_decision = Some(rule.action);
+            }
+        }
+        match target_decision {
+            Some(crate::settings::ToolPermissionAction::Ask) => {
+                any_matched = true;
+                any_ask = true;
+                all_allow = false;
+            }
+            Some(crate::settings::ToolPermissionAction::Allow) => {
+                any_matched = true;
+            }
+            Some(crate::settings::ToolPermissionAction::Deny) => {
+                return Some(crate::settings::ToolPermissionAction::Deny);
+            }
+            None => {
+                all_allow = false;
+            }
+        }
+    }
+
+    if any_ask {
+        Some(crate::settings::ToolPermissionAction::Ask)
+    } else if any_matched && all_allow {
+        Some(crate::settings::ToolPermissionAction::Allow)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn is_safe_readonly_git_command(arguments: &Value) -> bool {
+    if arguments
+        .get("background")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let Some(cmd) = arguments
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    if cmd.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                ';' | '&'
+                    | '|'
+                    | '>'
+                    | '<'
+                    | '`'
+                    | '$'
+                    | '('
+                    | ')'
+                    | '"'
+                    | '\''
+                    | '\\'
+                    | '%'
+                    | '{'
+                    | '}'
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+            )
+    }) {
+        return false;
+    }
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    if tokens.len() < 2 || !tokens[0].eq_ignore_ascii_case("git") {
+        return false;
+    }
+    is_safe_readonly_git_tokens(&tokens, None)
+}
+
+fn is_safe_readonly_git_tokens(
+    tokens: &[&str],
+    workspace_and_root: Option<(&crate::native_tools::NativeToolWorkspace, &std::path::Path)>,
+) -> bool {
+    let path_ok = |arg: &str| -> bool {
+        if arg.contains("..") {
+            return false;
+        }
+        if let Some((ws, root)) = workspace_and_root {
+            let Ok(resolved) = crate::native_tools::resolve_tool_read_path(ws, arg) else {
+                return false;
+            };
+            resolved.starts_with(root) && !crate::native_tools::credential_path(&resolved)
+        } else {
+            !arg.starts_with('/') && !arg.contains(':')
+        }
+    };
+    match tokens[1] {
+        "branch" => tokens.get(2).copied() == Some("--show-current") && tokens.len() == 3,
+        "status" => {
+            let mut after_dd = false;
+            for &tok in &tokens[2..] {
+                if !after_dd && tok == "--" {
+                    after_dd = true;
+                    continue;
+                }
+                if !after_dd && tok.starts_with('-') {
+                    if !matches!(
+                        tok,
+                        "-s" | "--short"
+                            | "-b"
+                            | "--branch"
+                            | "--porcelain"
+                            | "--porcelain=v1"
+                            | "--porcelain=v2"
+                            | "-u"
+                            | "-uno"
+                            | "-unormal"
+                            | "-uall"
+                            | "--untracked-files"
+                            | "--untracked-files=no"
+                            | "--untracked-files=normal"
+                            | "--untracked-files=all"
+                    ) {
+                        return false;
+                    }
+                } else if !path_ok(tok) {
+                    return false;
+                }
+            }
+            true
+        }
+        "diff" | "log" | "show" => {
+            let mut after_dd = false;
+            for &tok in &tokens[2..] {
+                if !after_dd && tok == "--" {
+                    after_dd = true;
+                    continue;
+                }
+                if !after_dd && tok.starts_with('-') {
+                    let numeric_count =
+                        tok[1..].chars().all(|c| c.is_ascii_digit()) && tok.len() > 1;
+                    let unified_short =
+                        tok.starts_with("-U") && tok[2..].chars().all(|c| c.is_ascii_digit());
+                    let allowed_flag = numeric_count
+                        || unified_short
+                        || tok.starts_with("--max-count=")
+                        || tok.starts_with("--unified=")
+                        || matches!(
+                            tok,
+                            "--stat"
+                                | "--numstat"
+                                | "--shortstat"
+                                | "--name-only"
+                                | "--name-status"
+                                | "--oneline"
+                                | "--graph"
+                                | "--decorate"
+                                | "--no-decorate"
+                                | "--no-color"
+                                | "--color=never"
+                                | "--staged"
+                                | "--cached"
+                                | "-p"
+                                | "--patch"
+                                | "-w"
+                                | "--ignore-all-space"
+                                | "-b"
+                                | "--ignore-space-change"
+                                | "--no-ext-diff"
+                                | "--no-textconv"
+                        );
+                    if !allowed_flag {
+                        return false;
+                    }
+                } else if after_dd && !path_ok(tok) {
+                    return false;
+                } else if !after_dd
+                    && (tok.contains('/') || tok.contains(':'))
+                    && (tok.contains("..") || tok.starts_with('/'))
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_safe_readonly_git_command_in_workspace(
+    arguments: &Value,
+    workspace: Option<&crate::native_tools::NativeToolWorkspace>,
+) -> bool {
+    if arguments
+        .get("background")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let Some(ws) = workspace else {
+        return false;
+    };
+    let Some(root) = ws
+        .root_directory()
+        .and_then(|r| std::fs::canonicalize(r).ok())
+    else {
+        return false;
+    };
+    for cwd_key in ["cwd", "workdir", "working_directory"] {
+        if let Some(raw_cwd) = arguments
+            .get(cwd_key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let Ok(resolved_cwd) = crate::native_tools::resolve_tool_read_path(ws, raw_cwd) else {
+                return false;
+            };
+            if !resolved_cwd.starts_with(&root) {
+                return false;
+            }
+        }
+    }
+    let Some(cmd) = arguments
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    if cmd.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                ';' | '&'
+                    | '|'
+                    | '>'
+                    | '<'
+                    | '`'
+                    | '$'
+                    | '('
+                    | ')'
+                    | '"'
+                    | '\''
+                    | '\\'
+                    | '%'
+                    | '{'
+                    | '}'
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+            )
+    }) {
+        return false;
+    }
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    if tokens.len() < 2 || !tokens[0].eq_ignore_ascii_case("git") {
+        return false;
+    }
+    is_safe_readonly_git_tokens(&tokens, Some((ws, &root)))
 }
 
 fn tool_call_requires_approval(policy: &str, tool: &ChatToolDefinition, arguments: &Value) -> bool {

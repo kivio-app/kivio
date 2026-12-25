@@ -21,6 +21,182 @@ use super::types::AgentRunResult;
 /// Maximum number of eligible tool calls executed concurrently in one batch.
 pub(crate) const MAX_PARALLEL_TOOL_CALLS_PER_ROUND: usize = 12;
 
+const DOOM_LOOP_WARN_STREAK: u32 = 3;
+const DOOM_LOOP_HALT_STREAK: u32 = 4;
+const EDIT_FAIL_WARN_STREAK: u32 = 3;
+const EDIT_FAIL_HALT_STREAK: u32 = 5;
+
+/// Tracks consecutive identical failing/no-op tool calls and same-file edit thrashing.
+#[derive(Debug, Default, Clone)]
+pub struct LoopDetector {
+    last_signature: Option<(String, String)>,
+    identical_error_streak: u32,
+    identical_coding_streak: u32,
+    last_failed_edit_path: Option<String>,
+    failed_edit_streak: u32,
+}
+
+pub(crate) enum DoomCheck {
+    Allow,
+    CircuitBreak(String),
+    Halt,
+}
+
+impl LoopDetector {
+    fn canonical_signature(tool_name: &str, args: &serde_json::Value) -> (String, String) {
+        (
+            tool_name.to_string(),
+            serde_json::to_string(args).unwrap_or_default(),
+        )
+    }
+
+    fn is_coding_tool(name: &str) -> bool {
+        matches!(
+            name,
+            "read"
+                | "read_file"
+                | "write"
+                | "write_file"
+                | "edit"
+                | "edit_file"
+                | "bash"
+                | "run_command"
+                | "grep"
+                | "glob"
+                | "web_fetch"
+                | "web_search"
+        )
+    }
+
+    fn normalize_path_token(raw: &str) -> String {
+        let s = raw.trim().replace('\\', "/");
+        let s = s.strip_prefix("./").unwrap_or(&s);
+        if cfg!(windows) {
+            s.to_ascii_lowercase()
+        } else {
+            s.to_string()
+        }
+    }
+
+    fn target_paths(args: &serde_json::Value) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(p) = args
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push(Self::normalize_path_token(p));
+        }
+        if let Some(arr) = args.get("paths").and_then(serde_json::Value::as_array) {
+            for item in arr.iter().filter_map(serde_json::Value::as_str) {
+                if !item.trim().is_empty() {
+                    out.push(Self::normalize_path_token(item));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn preflight(&self, tool_name: &str, args: &serde_json::Value) -> DoomCheck {
+        let sig = Self::canonical_signature(tool_name, args);
+        if self.last_signature.as_ref() == Some(&sig) {
+            let streak = self
+                .identical_error_streak
+                .max(self.identical_coding_streak)
+                + 1;
+            if streak >= DOOM_LOOP_HALT_STREAK {
+                return DoomCheck::Halt;
+            }
+            if streak == DOOM_LOOP_WARN_STREAK {
+                return DoomCheck::CircuitBreak(format!(
+                    "CIRCUIT BREAKER: Tool `{tool_name}` was called {streak} consecutive times with identical arguments. \
+                     Stop repeating this identical call; inspect previous outputs/errors or try a different approach."
+                ));
+            }
+        }
+        if matches!(tool_name, "edit" | "edit_file") {
+            if let Some(path) = args
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(Self::normalize_path_token)
+            {
+                if self.last_failed_edit_path.as_deref() == Some(path.as_str()) {
+                    let next = self.failed_edit_streak + 1;
+                    if next >= EDIT_FAIL_HALT_STREAK {
+                        return DoomCheck::Halt;
+                    }
+                }
+            }
+        }
+        DoomCheck::Allow
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        tool_name: &str,
+        args: &serde_json::Value,
+        succeeded: bool,
+        error_text: Option<&str>,
+    ) -> Option<String> {
+        let sig = Self::canonical_signature(tool_name, args);
+        if self.last_signature.as_ref() == Some(&sig) {
+            if !succeeded {
+                self.identical_error_streak = self.identical_error_streak.saturating_add(1);
+            } else {
+                self.identical_error_streak = 0;
+            }
+            if Self::is_coding_tool(tool_name) {
+                self.identical_coding_streak = self.identical_coding_streak.saturating_add(1);
+            } else {
+                self.identical_coding_streak = 0;
+            }
+        } else {
+            self.last_signature = Some(sig);
+            self.identical_error_streak = u32::from(!succeeded);
+            self.identical_coding_streak = u32::from(Self::is_coding_tool(tool_name));
+        }
+
+        if matches!(tool_name, "read" | "read_file") && succeeded {
+            let read_paths = Self::target_paths(args);
+            if self
+                .last_failed_edit_path
+                .as_ref()
+                .is_some_and(|failed| read_paths.iter().any(|p| p == failed))
+            {
+                self.last_failed_edit_path = None;
+                self.failed_edit_streak = 0;
+            }
+            return None;
+        }
+        if matches!(tool_name, "edit" | "edit_file") {
+            let raw_path = args.get("path").and_then(serde_json::Value::as_str);
+            let norm_path = raw_path.map(Self::normalize_path_token);
+            if succeeded {
+                if self.last_failed_edit_path == norm_path {
+                    self.last_failed_edit_path = None;
+                    self.failed_edit_streak = 0;
+                }
+            } else if let (Some(raw_p), Some(norm_p)) = (raw_path, norm_path) {
+                if self.last_failed_edit_path.as_deref() == Some(norm_p.as_str()) {
+                    self.failed_edit_streak = self.failed_edit_streak.saturating_add(1);
+                } else {
+                    self.last_failed_edit_path = Some(norm_p);
+                    self.failed_edit_streak = 1;
+                }
+                if self.failed_edit_streak == EDIT_FAIL_WARN_STREAK
+                    && !error_text.unwrap_or("").starts_with("CIRCUIT BREAKER:")
+                {
+                    return Some(format!(
+                        "\n\nCIRCUIT BREAKER: {EDIT_FAIL_WARN_STREAK} consecutive failed edits on `{raw_p}`. \
+                         Call `read` around the target lines of `{raw_p}` before attempting another `edit`."
+                    ));
+                }
+            }
+        }
+        None
+    }
+}
+
 pub(crate) enum ToolRoundOutcome {
     /// The round completed; the skeleton continues to the next planning round.
     Continue,
@@ -89,7 +265,7 @@ pub(crate) async fn run_tool_round(
             ));
         }
     }
-    let round_result = execute_tool_round(
+    let round_result = execute_tool_round_with_detector(
         host,
         env.executor,
         ToolRoundContext {
@@ -103,6 +279,7 @@ pub(crate) async fn run_tool_round(
         &state.tools,
         &state.blocked_tool_calls,
         planned.tool_calls,
+        Some(&mut state.loop_detector),
     )
     .await;
     let round_cancelled = round_result.cancelled;
@@ -202,6 +379,27 @@ pub async fn execute_tool_round(
     blocked_tool_calls: &[ToolDefinition],
     tool_calls: Vec<PendingToolCall>,
 ) -> ToolRoundResult {
+    execute_tool_round_with_detector(
+        host,
+        executor,
+        ctx,
+        tools,
+        blocked_tool_calls,
+        tool_calls,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn execute_tool_round_with_detector(
+    host: &super::context::AgentContext<'_>,
+    executor: &Arc<dyn ToolExecutor>,
+    ctx: ToolRoundContext<'_>,
+    tools: &[ToolDefinition],
+    blocked_tool_calls: &[ToolDefinition],
+    tool_calls: Vec<PendingToolCall>,
+    mut loop_detector: Option<&mut LoopDetector>,
+) -> ToolRoundResult {
     // 对齐 pi `failToolCallsFromTruncatedMessage`：finish_reason=="length" 说明整条响应
     // 在 max_output_tokens 处被拦腰截断——流式工具参数经 salvage 收尾后完全可能「JSON 合法
     // 但语义残缺」（写文件只写了半个 content、编辑少了半条 edit），逐个看解析是否成功不可靠。
@@ -236,6 +434,7 @@ pub async fn execute_tool_round(
                 host,
                 executor,
                 &ctx,
+                loop_detector.as_deref_mut(),
             )
             .await
             {
@@ -278,6 +477,7 @@ pub async fn execute_tool_round(
                 host,
                 executor,
                 &ctx,
+                loop_detector.as_deref_mut(),
             )
             .await
             {
@@ -314,6 +514,147 @@ pub async fn execute_tool_round(
                 Err(_) => (declared_tool.clone(), tool_call),
             };
 
+        // Flush pending parallel calls before running `preflight` if this call duplicates an
+        // in-batch signature so duplicate parallel calls cannot bypass streak circuit breaking.
+        if !parallel_batch.is_empty() {
+            let incoming_sig = LoopDetector::canonical_signature(
+                &resolved_tool.label.name,
+                &resolved_call.arguments,
+            );
+            let duplicates_in_flight = parallel_batch.iter().any(|queued| {
+                LoopDetector::canonical_signature(&queued.tool.label.name, &queued.call.arguments)
+                    == incoming_sig
+            });
+            if duplicates_in_flight
+                && flush_parallel_batch(
+                    &mut parallel_batch,
+                    &mut response_messages,
+                    &mut tool_records,
+                    host,
+                    executor,
+                    &ctx,
+                    loop_detector.as_deref_mut(),
+                )
+                .await
+            {
+                stopped = true;
+                push_cancelled_tool_call(
+                    host,
+                    &ctx,
+                    tools,
+                    resolved_call,
+                    &mut response_messages,
+                    &mut tool_records,
+                );
+                push_cancelled_tool_calls(
+                    host,
+                    &ctx,
+                    tools,
+                    tool_calls,
+                    &mut response_messages,
+                    &mut tool_records,
+                );
+                break;
+            }
+        }
+
+        let preflight = loop_detector
+            .as_deref()
+            .map(|detector| detector.preflight(&resolved_tool.label.name, &resolved_call.arguments))
+            .unwrap_or(DoomCheck::Allow);
+        match preflight {
+            DoomCheck::Allow => {}
+            DoomCheck::CircuitBreak(reason) => {
+                if flush_parallel_batch(
+                    &mut parallel_batch,
+                    &mut response_messages,
+                    &mut tool_records,
+                    host,
+                    executor,
+                    &ctx,
+                    loop_detector.as_deref_mut(),
+                )
+                .await
+                {
+                    stopped = true;
+                    push_cancelled_tool_call(
+                        host,
+                        &ctx,
+                        tools,
+                        resolved_call,
+                        &mut response_messages,
+                        &mut tool_records,
+                    );
+                    push_cancelled_tool_calls(
+                        host,
+                        &ctx,
+                        tools,
+                        tool_calls,
+                        &mut response_messages,
+                        &mut tool_records,
+                    );
+                    break;
+                }
+                if let Some(detector) = loop_detector.as_deref_mut() {
+                    detector.observe(
+                        &resolved_tool.label.name,
+                        &resolved_call.arguments,
+                        false,
+                        Some(&reason),
+                    );
+                }
+                let record =
+                    skipped_tool_record(&ctx, &resolved_call, &resolved_tool, reason.clone());
+                host.tool_updated(&record);
+                let result = ToolExecutionResult {
+                    response_message: tool_error_message(resolved_call.id, &reason),
+                    record: Some(record),
+                    cancelled: false,
+                    follow_up_messages: Vec::new(),
+                    failure: None,
+                };
+                push_tool_execution_result(result, &mut response_messages, &mut tool_records);
+                continue;
+            }
+            DoomCheck::Halt => {
+                let _ = flush_parallel_batch(
+                    &mut parallel_batch,
+                    &mut response_messages,
+                    &mut tool_records,
+                    host,
+                    executor,
+                    &ctx,
+                    loop_detector.as_deref_mut(),
+                )
+                .await;
+                let failure = AgentFailure::LimitExceeded {
+                    limit: super::error::RunLimit::DoomLoop,
+                };
+                response_messages.failure = Some(failure);
+                let first = not_executed_tool_result(
+                    host,
+                    &ctx,
+                    &resolved_call,
+                    Some(&resolved_tool),
+                    response_messages.failure.as_ref(),
+                );
+                push_tool_execution_result(first, &mut response_messages, &mut tool_records);
+                for rest in tool_calls {
+                    let rest_tool = match_tool_call(tools, &rest.function_name);
+                    let item = not_executed_tool_result(
+                        host,
+                        &ctx,
+                        &rest,
+                        rest_tool,
+                        response_messages.failure.as_ref(),
+                    );
+                    push_tool_execution_result(item, &mut response_messages, &mut tool_records);
+                }
+                stopped = true;
+                break;
+            }
+        }
+
         if resolved_tool.parallel_safe {
             parallel_batch.push(ExecutableToolCall {
                 call: resolved_call,
@@ -327,6 +668,7 @@ pub async fn execute_tool_round(
                     host,
                     executor,
                     &ctx,
+                    loop_detector.as_deref_mut(),
                 )
                 .await
                 {
@@ -352,6 +694,7 @@ pub async fn execute_tool_round(
             host,
             executor,
             &ctx,
+            loop_detector.as_deref_mut(),
         )
         .await
         {
@@ -374,8 +717,26 @@ pub async fn execute_tool_round(
             );
             break;
         }
-        let result =
+        let call_args_snapshot = resolved_call.arguments.clone();
+        let call_tool_name = resolved_tool.label.name.clone();
+        let mut result =
             execute_serial_tool_call(host, executor, &ctx, &resolved_tool, resolved_call).await;
+        if let Some(detector) = loop_detector.as_deref_mut() {
+            let succeeded = result
+                .record
+                .as_ref()
+                .is_some_and(|r| matches!(r.status, AgentToolStatus::Success));
+            let err_ref = result.record.as_ref().and_then(|r| r.error.as_deref());
+            if let Some(extra_notice) =
+                detector.observe(&call_tool_name, &call_args_snapshot, succeeded, err_ref)
+            {
+                if let Some(MessagePart::ToolResult { content, .. }) =
+                    result.response_message.content.first_mut()
+                {
+                    content.push_str(&extra_notice);
+                }
+            }
+        }
         if push_tool_execution_result(result, &mut response_messages, &mut tool_records) {
             stopped = true;
             push_cancelled_tool_calls(
@@ -398,6 +759,7 @@ pub async fn execute_tool_round(
             host,
             executor,
             &ctx,
+            loop_detector.as_deref_mut(),
         )
         .await;
     }
@@ -438,6 +800,7 @@ async fn flush_parallel_batch(
     host: &super::context::AgentContext<'_>,
     executor: &Arc<dyn ToolExecutor>,
     ctx: &ToolRoundContext<'_>,
+    mut loop_detector: Option<&mut LoopDetector>,
 ) -> bool {
     if batch.is_empty() {
         return false;
@@ -448,7 +811,26 @@ async fn flush_parallel_batch(
         let limit = batch.len().min(MAX_PARALLEL_TOOL_CALLS_PER_ROUND);
         let mut chunk = batch.drain(..limit).collect::<Vec<_>>();
         let results = execute_parallel_chunk(host, executor, ctx, &mut chunk).await;
-        for result in results {
+        for (item, mut result) in chunk.iter().zip(results) {
+            if let Some(detector) = loop_detector.as_deref_mut() {
+                let succeeded = result
+                    .record
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.status, AgentToolStatus::Success));
+                let err_ref = result.record.as_ref().and_then(|r| r.error.as_deref());
+                if let Some(extra_notice) = detector.observe(
+                    &item.tool.label.name,
+                    &item.call.arguments,
+                    succeeded,
+                    err_ref,
+                ) {
+                    if let Some(MessagePart::ToolResult { content, .. }) =
+                        result.response_message.content.first_mut()
+                    {
+                        content.push_str(&extra_notice);
+                    }
+                }
+            }
             stopped |= push_tool_execution_result(result, response_messages, tool_records);
         }
         if stopped {
@@ -875,5 +1257,54 @@ mod tests {
         assert_eq!(messages[0].text_content(), "first");
         assert_eq!(messages[1].text_content(), "second");
         assert_eq!(messages[2], follow_up);
+    }
+
+    #[test]
+    fn loop_detector_warns_on_third_identical_call_and_halts_on_fourth() {
+        let mut detector = LoopDetector::default();
+        let args = serde_json::json!({"path": "src/lib.rs"});
+        assert!(matches!(
+            detector.preflight("read", &args),
+            DoomCheck::Allow
+        ));
+        detector.observe("read", &args, true, None);
+        assert!(matches!(
+            detector.preflight("read", &args),
+            DoomCheck::Allow
+        ));
+        detector.observe("read", &args, true, None);
+        match detector.preflight("read", &args) {
+            DoomCheck::CircuitBreak(msg) => assert!(msg.contains("CIRCUIT BREAKER")),
+            _ => panic!("expected circuit breaker on 3rd identical coding call"),
+        }
+        detector.observe("read", &args, false, Some("CIRCUIT BREAKER:"));
+        assert!(matches!(detector.preflight("read", &args), DoomCheck::Halt));
+    }
+
+    #[test]
+    fn loop_detector_resets_edit_failure_streak_after_reading_target_file() {
+        let mut detector = LoopDetector::default();
+        let e1 =
+            serde_json::json!({"path": "a.rs", "edits": [{"old_string": "x1", "new_string": "y"}]});
+        let e2 =
+            serde_json::json!({"path": "a.rs", "edits": [{"old_string": "x2", "new_string": "y"}]});
+        let e3 =
+            serde_json::json!({"path": "a.rs", "edits": [{"old_string": "x3", "new_string": "y"}]});
+        assert!(detector
+            .observe("edit", &e1, false, Some("not found"))
+            .is_none());
+        assert!(detector
+            .observe("edit", &e2, false, Some("not found"))
+            .is_none());
+        let notice = detector
+            .observe("edit", &e3, false, Some("not found"))
+            .expect("3rd failed edit on same file emits remediation notice");
+        assert!(notice.contains("3 consecutive failed edits"));
+
+        // Reading the file resets the edit-failure streak.
+        detector.observe("read", &serde_json::json!({"path": "a.rs"}), true, None);
+        let e4 =
+            serde_json::json!({"path": "a.rs", "edits": [{"old_string": "x4", "new_string": "y"}]});
+        assert!(matches!(detector.preflight("edit", &e4), DoomCheck::Allow));
     }
 }

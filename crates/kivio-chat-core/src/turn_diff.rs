@@ -386,6 +386,129 @@ pub fn read_turn_diff_patch_in(attachments_dir: &Path, diff_id: &str) -> Result<
     fs::read_to_string(&path).map_err(|e| format!("读取本轮差异失败: {e}"))
 }
 
+fn run_git_patch(
+    repo_root: &Path,
+    reverse: bool,
+    check_only: bool,
+    patch: &str,
+) -> Result<(), String> {
+    let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.current_dir(repo_root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("apply")
+        .arg("--whitespace=nowarn");
+    if reverse {
+        cmd.arg("--reverse");
+    }
+    if check_only {
+        cmd.arg("--check");
+    }
+    cmd.arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to invoke git apply: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|e| format!("Failed writing patch to git apply: {e}"))?;
+    }
+    let status = match child
+        .wait_timeout(Duration::from_secs(GIT_TIMEOUT_SECS))
+        .map_err(|e| format!("Failed waiting for git apply: {e}"))?
+    {
+        Some(status) => status,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("git apply timed out".to_string());
+        }
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        let mut stderr_buf = String::new();
+        if let Some(mut err_pipe) = child.stderr.take() {
+            let _ = err_pipe.read_to_string(&mut stderr_buf);
+        }
+        let stderr = stderr_buf.trim().to_string();
+        Err(if stderr.is_empty() {
+            format!("git apply exited with {status}")
+        } else {
+            stderr
+        })
+    }
+}
+
+/// Atomically reverse-apply stored `turn_diff` patches (ordered newest-turn-first)
+/// against `repo_workdir` without touching `.git/index` or `.git/HEAD`.
+/// If a patch in a multi-turn chain conflicts, any already-reverted patches in the
+/// batch are forward-reapplied so the working tree is never left half-reverted.
+pub fn revert_turn_diff_patches(
+    repo_workdir: &Path,
+    attachments_dir: &Path,
+    diff_ids_newest_first: &[String],
+) -> Result<usize, String> {
+    if diff_ids_newest_first.is_empty() {
+        return Ok(0);
+    }
+    let mut patches = Vec::new();
+    for diff_id in diff_ids_newest_first {
+        let patch = read_turn_diff_patch_in(attachments_dir, diff_id)?;
+        if !patch.trim().is_empty() {
+            patches.push(patch);
+        }
+    }
+    if patches.is_empty() {
+        return Ok(0);
+    }
+
+    let mut top_cmd = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        top_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let top_out = top_cmd
+        .arg("-C")
+        .arg(repo_workdir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("无法定位 Git 仓库根目录: {e}"))?;
+    if !top_out.status.success() {
+        return Err("当前工作目录不是有效的 Git 仓库，无法回滚文件改动".to_string());
+    }
+    let repo_root = PathBuf::from(String::from_utf8_lossy(&top_out.stdout).trim());
+
+    let mut applied_count = 0usize;
+    for patch in &patches {
+        if let Err(err) = run_git_patch(&repo_root, true, true, patch)
+            .and_then(|()| run_git_patch(&repo_root, true, false, patch))
+        {
+            for reverted in patches[..applied_count].iter().rev() {
+                let _ = run_git_patch(&repo_root, false, false, reverted);
+            }
+            return Err(format!(
+                "工作区文件在该轮之后已被外部修改，无法无冲突回滚（已保持原状）：{err}"
+            ));
+        }
+        applied_count += 1;
+    }
+    Ok(applied_count)
+}
+
 // ---------------------------------------------------------------------------
 // Tool Mutation Attribution
 // ---------------------------------------------------------------------------
@@ -2909,5 +3032,67 @@ mod tests {
             patch.contains("中文说明.md"),
             "patch must not octal-escape UTF-8 path: {patch}"
         );
+    }
+
+    #[test]
+    fn revert_turn_diff_patches_rolls_back_multi_turn_edits_and_restores_on_conflict() {
+        let repo = init_repo();
+        let attach_dir = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("app.rs"), "fn v0() {}\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-m", "v0"]);
+
+        // Turn 1: modify app.rs + add helper.rs
+        let b1 = capture_baseline_sync("conv-r", repo.path(), false).unwrap();
+        fs::write(repo.path().join("app.rs"), "fn v1() {}\n").unwrap();
+        fs::write(repo.path().join("helper.rs"), "pub fn help() {}\n").unwrap();
+        let t1 = vec![
+            make_tool("edit", serde_json::json!({"path": "app.rs"})),
+            make_tool("write", serde_json::json!({"path": "helper.rs"})),
+        ];
+        let c1 = finish_capture_sync(
+            b1,
+            classify_turn_mutation_scope(&t1, repo.path(), repo.path()),
+        )
+        .unwrap();
+        let id1 = c1.summary.diff_id.unwrap_or_else(new_turn_diff_id);
+        write_turn_diff_patch_in(attach_dir.path(), &id1, c1.patch.as_deref().unwrap()).unwrap();
+
+        // Turn 2: modify app.rs again
+        let b2 = capture_baseline_sync("conv-r", repo.path(), false).unwrap();
+        fs::write(repo.path().join("app.rs"), "fn v2() {}\n").unwrap();
+        let t2 = vec![make_tool("edit", serde_json::json!({"path": "app.rs"}))];
+        let c2 = finish_capture_sync(
+            b2,
+            classify_turn_mutation_scope(&t2, repo.path(), repo.path()),
+        )
+        .unwrap();
+        let id2 = c2.summary.diff_id.unwrap_or_else(new_turn_diff_id);
+        write_turn_diff_patch_in(attach_dir.path(), &id2, c2.patch.as_deref().unwrap()).unwrap();
+
+        // Conflict test: user edits app.rs manually to v3 -> atomic rollback fails and preserves v3 + helper.rs!
+        fs::write(repo.path().join("app.rs"), "fn user_v3() {}\n").unwrap();
+        let err =
+            revert_turn_diff_patches(repo.path(), attach_dir.path(), &[id2.clone(), id1.clone()])
+                .unwrap_err();
+        assert!(err.contains("无法无冲突回滚"));
+        assert_eq!(
+            fs::read_to_string(repo.path().join("app.rs")).unwrap(),
+            "fn user_v3() {}\n"
+        );
+        assert!(repo.path().join("helper.rs").exists());
+
+        // Restore v2 state -> clean multi-turn rollback restores v0 and deletes helper.rs!
+        fs::write(repo.path().join("app.rs"), "fn v2() {}\n").unwrap();
+        let reverted =
+            revert_turn_diff_patches(repo.path(), attach_dir.path(), &[id2, id1]).unwrap();
+        assert_eq!(reverted, 2);
+        assert_eq!(
+            fs::read_to_string(repo.path().join("app.rs"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "fn v0() {}\n"
+        );
+        assert!(!repo.path().join("helper.rs").exists());
     }
 }

@@ -114,9 +114,38 @@ export function useMessageActions({
     const conv = currentConversationRef.current
     if (!conv) return
     const t = tRef.current
-    if (!(await confirmDialog({ message: t.chatMessageRewindConfirm, confirmLabel: t.dialogRewind, danger: true }))) return
+    const targetIdx = conv.messages.findIndex((m) => m.id === messageId)
+    const canRevertWorkspace =
+      targetIdx >= 0 &&
+      conv.messages.slice(targetIdx).some((m) => Boolean(m.turn_diff?.diffId) && !m.turn_diff?.truncated)
+    let revertWorkspace = false
+    if (
+      !(await confirmDialog({
+        message: t.chatMessageRewindConfirm,
+        confirmLabel: t.dialogRewind,
+        danger: true,
+        ...(canRevertWorkspace
+          ? {
+              checkboxLabel:
+                t.dialogConfirm === '确认'
+                  ? '同时回滚这些轮次修改的工作区文件'
+                  : 'Also revert workspace file changes from these turns',
+              checkboxDefaultChecked: false,
+              onCheckboxChange: (checked) => {
+                revertWorkspace = checked
+              },
+            }
+          : {}),
+      }))
+    ) {
+      return
+    }
     try {
-      const { conversation, content, attachments } = await chatApi.rewindToMessage(conv.id, messageId)
+      const { conversation, content, attachments } = await chatApi.rewindToMessage(
+        conv.id,
+        messageId,
+        revertWorkspace ? { revertWorkspace: true } : undefined,
+      )
       if (applyConversationIfCurrent(conv.id, conversation)) {
         setAssistantStreamStatsByMessageId({})
         setStreamError('')

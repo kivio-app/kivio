@@ -982,9 +982,8 @@ pub(crate) async fn resume_subagents_when_idle(
     let pending = !state
         .sub_agents
         .jobs
-        .undelivered(conversation_id, crate::chat::sub_agent::MAIN_AGENT_ID)
+        .undelivered(conversation_id)
         .is_empty()
-        || state.sub_agents.irc.has_pending_main(conversation_id)
         || state.runtime_injections.has_waking_input(conversation_id);
     if !pending || state.sub_agents.user_interrupted(conversation_id) {
         return Ok(());
@@ -1128,20 +1127,12 @@ fn resumable_checkpoint(conversation: &Conversation, draft: &ChatMessage) -> boo
 }
 
 async fn register_recovered_children(
-    app: &AppHandle,
-    conversation_id: &str,
-    calls: &[(String, String)],
-    epoch: u64,
+    _app: &AppHandle,
+    _conversation_id: &str,
+    _calls: &[(String, String)],
+    _epoch: u64,
 ) -> Vec<String> {
-    match crate::chat::sub_agent::lifecycle::restore_interrupted(app, conversation_id, calls, epoch)
-        .await
-    {
-        Ok(jobs) => jobs,
-        Err(error) => {
-            eprintln!("Cannot restore subagent jobs for {conversation_id}: {error}");
-            Vec::new()
-        }
-    }
+    Vec::new()
 }
 
 fn prepared_user_fact(

@@ -29,6 +29,7 @@ pub struct CompactionPlan {
 
 pub enum ContextUpdate {
     SendView(Vec<RuntimeMessage>),
+    ToolPruned(Vec<(String, String)>),
     Compacted(CompactionPlan),
 }
 

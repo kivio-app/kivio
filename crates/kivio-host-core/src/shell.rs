@@ -27,6 +27,7 @@ pub const MAX_CHANGED_AGGREGATES: usize = 50;
 pub const NEWEST_SETTLED_PER_GROUP: usize = 25;
 pub const MAX_ARCHIVED_SNAPSHOT_THREADS: usize = 200;
 pub const BOT_GROUP_SEAT_CONV_PREFIX: &str = "conv_bgs_";
+pub const SUBAGENT_CHILD_CONV_PREFIX: &str = "conv_sub_";
 const MAX_STORED_EVENTS: u64 = 5_000;
 const MAX_STORED_RECEIPTS: usize = 10_000;
 
@@ -35,6 +36,17 @@ const MAX_STORED_RECEIPTS: usize = 10_000;
 /// inbox notifications, or cloud activity feeds.
 pub fn is_bot_group_seat_conversation_id(id: &str) -> bool {
     id.trim().starts_with(BOT_GROUP_SEAT_CONV_PREFIX)
+}
+
+/// Persisted child subagent conversations (`conv_sub_*`) created by `task`.
+/// Loadable directly by ID for `session_id` continuation and transcript inspection,
+/// while hidden from top-level sidebar, library, and inbox listings.
+pub fn is_subagent_child_conversation_id(id: &str) -> bool {
+    id.trim().starts_with(SUBAGENT_CHILD_CONV_PREFIX)
+}
+
+pub fn is_internal_hidden_conversation_id(id: &str) -> bool {
+    is_bot_group_seat_conversation_id(id) || is_subagent_child_conversation_id(id)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, TS)]
@@ -487,7 +499,7 @@ pub fn build_trimmed_shell_snapshot(
         Vec<ShellConversationRow>,
     ) = all_threads
         .into_iter()
-        .filter(|row| !is_bot_group_seat_conversation_id(&row.id))
+        .filter(|row| !is_internal_hidden_conversation_id(&row.id))
         .partition(|row| row.archived);
     archived_threads.sort_by(|a, b| {
         b.updated_at

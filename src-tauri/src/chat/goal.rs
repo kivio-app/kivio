@@ -881,10 +881,11 @@ mod tests {
     async fn child_jobs_and_their_background_commands_keep_only_their_root_busy() {
         use crate::native_tools::{BackgroundCommand, BackgroundCommandStatus};
         let state = crate::state::test_app_state();
-        let (job, _) = state
-            .sub_agents
-            .jobs
-            .register_inline("root", "Worker", "Leaf", "work");
+        let (job, _) =
+            state
+                .sub_agents
+                .jobs
+                .register("root", None, "subagent-root-Leaf", "general", "work");
         assert!(workspace_busy(&state, "root"));
         assert!(!workspace_busy(&state, "other"));
         state.sub_agents.jobs.settle(&job, Ok("done".into()));

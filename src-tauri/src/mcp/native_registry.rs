@@ -361,7 +361,7 @@ pub static NATIVE_TOOLS: &[NativeToolEntry] = &[
         call: NativeToolCall::Async(call_save_assistant),
     },
     NativeToolEntry {
-        load_mode: ToolLoadMode::Essential,
+        load_mode: ToolLoadMode::OnDemand,
         name: "present_artifacts",
         def: native_present_artifacts_tool,
         enabled: |_, _, _| true,
@@ -633,34 +633,6 @@ pub static NATIVE_TOOLS: &[NativeToolEntry] = &[
         read_only_actions: &[],
         requires_session_consent: true,
         call: NativeToolCall::SubAgent(crate::chat::sub_agent::task::dispatch),
-    },
-    NativeToolEntry {
-        load_mode: ToolLoadMode::OnDemand,
-        name: "eval",
-        def: crate::chat::sub_agent::eval::definition,
-        enabled: |_, _, _| false,
-        parallel_safe: false,
-        timeout: ToolTimeout::Default,
-        arguments: ArgumentPolicy::Schema,
-        bypasses_approval: false,
-        read_only: false,
-        read_only_actions: &[],
-        requires_session_consent: true,
-        call: NativeToolCall::SubAgent(crate::chat::sub_agent::eval::dispatch),
-    },
-    NativeToolEntry {
-        load_mode: ToolLoadMode::Essential,
-        name: crate::chat::sub_agent::WAIT_TOOL_NAME,
-        def: crate::chat::sub_agent::wait::definition,
-        enabled: |_, _, _| false,
-        parallel_safe: false,
-        timeout: ToolTimeout::Managed,
-        arguments: ArgumentPolicy::Schema,
-        bypasses_approval: true,
-        read_only: true,
-        read_only_actions: &[],
-        requires_session_consent: false,
-        call: NativeToolCall::SubAgent(crate::chat::sub_agent::wait::dispatch),
     },
     NativeToolEntry {
         load_mode: ToolLoadMode::OnDemand,
@@ -962,13 +934,16 @@ fn call_write(ctx: NativeCallCtx<'_>) -> NativeToolFuture<'_> {
         )
         .await
         .map_err(|error| error.to_string())?;
+        let mut content = output.content;
         if let Some(structured) = &output.structured_content {
             let mutation: FileMutationResult = serde_json::from_value(structured.clone())
                 .map_err(|error| format!("Decode write result failed: {error}"))?;
-            notify_lsp_for_mutation(&ctx, &mutation).await;
+            if let Some(inline_diag) = notify_lsp_for_mutation(&ctx, &mutation).await {
+                content.push_str(&inline_diag);
+            }
         }
         Ok(McpToolCallResult {
-            content: output.content,
+            content,
             is_error: output.is_error,
             raw: output.structured_content.clone().unwrap_or(Value::Null),
             artifacts: output.host_data,
@@ -981,36 +956,46 @@ fn call_write(ctx: NativeCallCtx<'_>) -> NativeToolFuture<'_> {
 pub(super) async fn notify_lsp_for_mutation(
     ctx: &NativeCallCtx<'_>,
     mutation: &FileMutationResult,
-) {
+) -> Option<String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
     if !mutation.ok || !mutation.target_touched {
-        return;
+        return None;
     }
-    let Some(native) = ctx.native_ctx else {
-        return;
-    };
-    let Some(root) = ctx
+    let native = ctx.native_ctx?;
+    let root = ctx
         .workspace
         .project
         .as_ref()
         .and_then(|project| project.root_path.as_deref())
-        .or_else(|| ctx.workspace.conversation_directory())
-    else {
-        return;
-    };
+        .or_else(|| ctx.workspace.conversation_directory())?;
     let owner = crate::chat::sub_agent::services::owner_for_run(
         &ctx.state.sub_agents,
         &native.conversation_id,
         &native.run_id,
     );
+    let effective_configs =
+        crate::native_tools::lsp::effective_lsp_configs(&ctx.settings.chat_tools.lsp_servers);
     ctx.state
         .lsp
-        .retain_configurations(&owner, &ctx.settings.chat_tools.lsp_servers);
+        .retain_configurations(&owner, &effective_configs);
+    if effective_configs.is_empty() {
+        return None;
+    }
+
+    let inlining = std::sync::Arc::new(AtomicBool::new(true));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let app = ctx.app.clone();
+    let inlining_cb = inlining.clone();
     let emit: crate::native_tools::lsp::DiagnosticsCallback = std::sync::Arc::new(move |event| {
+        if inlining_cb.load(Ordering::Acquire) && tx.send(event.clone()).is_ok() {
+            return;
+        }
         app.state::<AppState>()
             .runtime_injections
             .diagnostics(event);
     });
+
+    let mut notified_files = 0usize;
     for file in &mutation.files {
         if file.operation == "noop" {
             continue;
@@ -1028,16 +1013,55 @@ pub(super) async fn notify_lsp_for_mutation(
             }
             continue;
         }
-        for config in &ctx.settings.chat_tools.lsp_servers {
-            if let Err(error) = ctx
+        let ext = path.extension().and_then(|v| v.to_str()).unwrap_or("");
+        for config in &effective_configs {
+            if !config
+                .extensions
+                .iter()
+                .any(|item| item.trim_start_matches('.').eq_ignore_ascii_case(ext))
+            {
+                continue;
+            }
+            match ctx
                 .state
                 .lsp
                 .file_changed(&owner, root, &path, config, emit.clone())
                 .await
             {
-                eprintln!("LSP diagnostics unavailable: {error}");
+                Ok(()) => notified_files += 1,
+                Err(error) => eprintln!("LSP diagnostics unavailable: {error}"),
             }
         }
+    }
+
+    if notified_files == 0 {
+        inlining.store(false, Ordering::Release);
+        return None;
+    }
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(350);
+    let mut collected = Vec::new();
+    while collected.len() < notified_files {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(event)) => collected.push(event),
+            _ => break,
+        }
+    }
+    inlining.store(false, Ordering::Release);
+    while let Ok(event) = rx.try_recv() {
+        collected.push(event);
+    }
+
+    if let Some(inline_block) =
+        crate::native_tools::lsp::format_inline_error_diagnostics(&collected)
+    {
+        Some(inline_block)
+    } else {
+        // Non-error diagnostics (warnings) or partial results still forward cleanly.
+        for event in collected {
+            ctx.state.runtime_injections.diagnostics(event);
+        }
+        None
     }
 }
 
@@ -1142,23 +1166,6 @@ fn call_read_file(ctx: NativeCallCtx<'_>) -> NativeToolFuture<'_> {
         } else {
             serde_json::json!({ "path": raw_path })
         };
-        let summarize = ctx.native_ctx.and_then(|native| {
-            crate::chat::sub_agent::lifecycle::read_summarize_for_run(
-                &ctx.state.sub_agents,
-                &native.run_id,
-            )
-        });
-        if summarize == Some(true) {
-            let workspace = ctx.workspace.clone();
-            let arguments = read_args.clone();
-            if let Ok(Some(summary)) = tokio::task::spawn_blocking(move || {
-                crate::native_tools::read_file_summary(&workspace, &arguments)
-            })
-            .await
-            {
-                return Ok(text_tool_result(summary));
-            }
-        }
         let result = crate::native_tools::read_file(ctx.workspace, &read_args)?;
         super::registry::read_file_tool_result(result)
     })

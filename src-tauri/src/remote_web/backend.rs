@@ -57,7 +57,7 @@ async fn shell_conversations(
             .iter()
             .filter(|item| {
                 (include_archived || !item.archived)
-                    && !kivio_host_core::shell::is_bot_group_seat_conversation_id(&item.id)
+                    && !kivio_host_core::shell::is_internal_hidden_conversation_id(&item.id)
             })
             .map(|item| super::build_shell_row_for_item(&app, item, &pins))
             .collect())
@@ -1399,6 +1399,7 @@ async fn dispatch_direct_rust_command(
                     state,
                     req_arg(&args, "conversationId", "conversation_id")?,
                     req_arg(&args, "messageId", "message_id")?,
+                    opt_arg(&args, "revertWorkspace", "revert_workspace")?,
                 )
                 .await,
             )

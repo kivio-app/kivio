@@ -865,6 +865,7 @@ pub(crate) fn test_run_config<'a>(state: &'a AppState, base_url: &str) -> AgentR
             thinking_level: None,
             web_search_mode: crate::chat::types::WebSearchMode::Off,
             max_output_tokens: 1024,
+            max_model_steps: None,
             retry_attempts: 1,
             runtime_context: None,
             bot_turn_context: None,

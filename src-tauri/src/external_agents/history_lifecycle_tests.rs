@@ -758,6 +758,7 @@ fn external_history_publication_and_recovery_on_real_files() {
             app.state(),
             source_id.clone(),
             "user_a".into(),
+            None,
         )
         .await
         .unwrap();

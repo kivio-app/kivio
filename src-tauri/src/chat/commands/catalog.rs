@@ -88,9 +88,8 @@ pub(crate) async fn chat_get_conversations(
         .await
         .map_err(crate::chat::repository::repository_error)?;
     if sidebar || bot_id.is_some() {
-        conversations.retain(|item| {
-            !crate::bots::group_mentions::is_bot_group_seat_conversation_id(&item.id)
-        });
+        conversations
+            .retain(|item| !kivio_host_core::shell::is_internal_hidden_conversation_id(&item.id));
     }
     if let Some(bot_id) = &bot_id {
         conversations.retain(|item| item.bot_id.as_ref() == Some(bot_id));
@@ -1584,7 +1583,7 @@ pub(crate) fn device_pending_interactions(state: State<'_, AppState>) -> Vec<Val
         .filter(|entry| {
             entry["conversationId"]
                 .as_str()
-                .is_none_or(|cid| !kivio_host_core::shell::is_bot_group_seat_conversation_id(cid))
+                .is_none_or(|cid| !kivio_host_core::shell::is_internal_hidden_conversation_id(cid))
         })
         .collect()
 }

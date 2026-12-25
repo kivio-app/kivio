@@ -775,52 +775,6 @@ async fn call_native_tool(
         {
             return Err("tool:// execution requires the run tool executor".into());
         }
-        if let Some(path) = arguments
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|path| path.starts_with("agent://"))
-        {
-            let ctx = native_ctx
-                .as_ref()
-                .ok_or("write agent:// requires an agent context")?;
-            let sender = state.sub_agents.owner_for_run(&ctx.run_id);
-            if ctx.depth > 0 && sender == crate::chat::sub_agent::MAIN_AGENT_ID {
-                return Err("The sending agent is no longer active".into());
-            }
-            let content = arguments
-                .get("content")
-                .and_then(Value::as_str)
-                .ok_or("Agent messages require text content")?;
-            let runtime_conversation = state
-                .sub_agents
-                .registry
-                .find_by_run(&ctx.run_id)
-                .filter(|(root, _)| root == &ctx.conversation_id)
-                .and_then(|(root, id)| state.sub_agents.registry.get(&root, &id))
-                .map_or_else(
-                    || ctx.conversation_id.clone(),
-                    |record| record.child_conversation_id,
-                );
-            if !state
-                .chat_runtime()
-                .is_generation_active(&runtime_conversation, ctx.generation)
-            {
-                return Err("cancelled".into());
-            }
-            let receipt = tokio::select! {
-                biased;
-                _ = state.chat_runtime().wait_for_generation_inactive(&runtime_conversation, ctx.generation) => return Err("cancelled".into()),
-                receipt = crate::chat::sub_agent::irc::send(app, &ctx.conversation_id, &sender, path, content) => receipt?,
-            };
-            return Ok(McpToolCallResult {
-                content: serde_json::to_string(&receipt).map_err(|error| error.to_string())?,
-                structured_content: Some(
-                    serde_json::to_value(&receipt).map_err(|error| error.to_string())?,
-                ),
-                is_error: receipt.status == "failed",
-                ..Default::default()
-            });
-        }
     }
     if tool.name == "read" {
         let single_internal_path = arguments
@@ -872,16 +826,6 @@ async fn call_native_tool(
                     path, content, &arguments,
                 )?);
             }
-            if path.starts_with("agent://") || path.starts_with("history://") {
-                let ctx = native_ctx.as_ref().ok_or_else(|| {
-                    "read requires an agent context for internal URLs".to_string()
-                })?;
-                let content =
-                    crate::chat::sub_agent::urls::read(app, &ctx.conversation_id, path).await?;
-                return read_file_tool_result(crate::native_tools::read_text_content(
-                    path, content, &arguments,
-                )?);
-            }
         } else if let Some(paths) = arguments.get("paths").and_then(Value::as_array) {
             let non_empty: Vec<&str> = paths
                 .iter()
@@ -929,7 +873,7 @@ async fn call_native_tool(
         }
         NativeToolCall::BlockingMutation(call) => {
             let result = run_blocking_file_mutation(&workspace, &arguments, *call).await?;
-            super::native_registry::notify_lsp_for_mutation(
+            let inline_diag = super::native_registry::notify_lsp_for_mutation(
                 &NativeCallCtx {
                     app,
                     state,
@@ -941,7 +885,11 @@ async fn call_native_tool(
                 &result,
             )
             .await;
-            file_mutation_tool_result(result)
+            let mut mcp_res = file_mutation_tool_result(result)?;
+            if let Some(diag) = inline_diag {
+                mcp_res.content.push_str(&diag);
+            }
+            Ok(mcp_res)
         }
         NativeToolCall::Async(call) => {
             call(NativeCallCtx {
@@ -1007,19 +955,30 @@ pub(crate) async fn resolve_native_workspace(
     let Some((conversation_id, run_id)) = run else {
         return Ok(NativeToolWorkspace::standalone());
     };
-    if let Some(directory) =
-        crate::chat::sub_agent::lifecycle::cwd_for_run(&app.state::<AppState>().sub_agents, run_id)
-    {
-        return Ok(NativeToolWorkspace::conversation(directory));
-    }
+    let attach_tracker = |workspace: NativeToolWorkspace| -> NativeToolWorkspace {
+        let state = app.state::<AppState>();
+        let sub_owner = state.sub_agents.owner_for_run(run_id);
+        let tracker_owner = if sub_owner != crate::chat::sub_agent::MAIN_AGENT_ID {
+            sub_owner
+        } else {
+            app.try_state::<crate::chat::orchestration_queue::OrchestrationQueue>()
+                .and_then(|queue| queue.owner(conversation_id))
+                .unwrap_or_else(|| conversation_id.to_owned())
+        };
+        let root_dir = workspace.root_directory();
+        let tracker = state
+            .chat_resources()
+            .file_tracker(&tracker_owner, root_dir);
+        workspace.with_read_tracker(tracker)
+    };
     if let Some((bot_id, _)) = crate::automation::parse_bot_conversation_id(conversation_id) {
         let home = crate::bots::resolve_bot_home(app, bot_id)?;
-        return Ok(NativeToolWorkspace::conversation(home));
+        return Ok(attach_tracker(NativeToolWorkspace::conversation(home)));
     }
     if let Some(workspace) =
         crate::automation::workspace_for_conversation(working_directory, conversation_id)
     {
-        return workspace;
+        return workspace.map(attach_tracker);
     }
     let (owned_app, id) = (app.clone(), conversation_id.to_owned());
     let conversation = tokio::task::spawn_blocking(move || {
@@ -1040,13 +999,13 @@ pub(crate) async fn resolve_native_workspace(
             .prepare_ordinary_workspace(app, &conversation.id, working_directory)
             .await
             .map_err(crate::chat::repository::repository_error)?;
-        return Ok(NativeToolWorkspace::conversation(directory));
+        return Ok(attach_tracker(NativeToolWorkspace::conversation(directory)));
     };
-    Ok(NativeToolWorkspace::project(
+    Ok(attach_tracker(NativeToolWorkspace::project(
         project.id,
         project.name,
         project.root_path,
-    ))
+    )))
 }
 
 #[cfg(test)]

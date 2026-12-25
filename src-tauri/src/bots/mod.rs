@@ -207,6 +207,9 @@ pub(crate) mod routing {
         if super::group_mentions::is_bot_group_seat_conversation_id(&conversation.id) {
             return Err("群聊席位会话仅接收所属群组内的消息".into());
         }
+        if kivio_host_core::shell::is_subagent_child_conversation_id(&conversation.id) {
+            return Err("内部子代理会话不能直接接收 Bot 消息".into());
+        }
         validate_binding(conversation, bot_id)?;
         if app
             .try_state::<OrchestrationQueue>()
@@ -261,7 +264,7 @@ pub(crate) mod routing {
             .into_iter()
             .filter(|entry| {
                 entry.bot_id.as_deref() == Some(&bot.id)
-                    && !super::group_mentions::is_bot_group_seat_conversation_id(&entry.id)
+                    && !kivio_host_core::shell::is_internal_hidden_conversation_id(&entry.id)
                     && !queue
                         .as_ref()
                         .is_some_and(|queue| queue.owner(&entry.id).is_some())

@@ -43,9 +43,9 @@ pub use assistants::{
 pub use conversations::{
     conversation_file_revision, conversation_pins_file_path, conversation_stop_goal,
     conversation_uses_external_runtime, delete_conversation, find_reusable_blank_conversation,
-    get_conversations, load_conversation, load_conversation_pins, read_conversation_file,
-    restart_goal_candidates, set_conversation_pins, write_conversation_file,
-    write_conversation_file_at_path, RestartGoal,
+    get_conversations, list_persisted_subagent_child_ids, load_conversation,
+    load_conversation_pins, read_conversation_file, restart_goal_candidates, set_conversation_pins,
+    write_conversation_file, write_conversation_file_at_path, RestartGoal,
 };
 pub use index::{
     conversation_file_ids_in_dir, conversation_index_needs_persist, index_rows_by_id, load_index,

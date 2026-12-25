@@ -63,6 +63,29 @@ pub(crate) async fn compact_send_view(
             state.last_step_usage = None;
             state.initial_anchor_valid = false;
         }
+        Some(ContextUpdate::ToolPruned(pruned_calls)) => {
+            let mut candidate = state.history.clone();
+            if let Err(error) = candidate.prune_tool_outputs(pruned_calls) {
+                session.context_rejected("failed", env.host);
+                return Err(AgentFailure::hook("prepare_context")(error));
+            }
+            if let Err(error) = env
+                .host
+                .checkpoint_runtime(
+                    &env.config.conversation_id,
+                    &env.config.run_id,
+                    &candidate,
+                    false,
+                )
+                .await
+            {
+                session.context_rejected("failed", env.host);
+                return Err(AgentFailure::host("checkpoint_runtime")(error));
+            }
+            state.history = candidate;
+            state.last_step_usage = None;
+            state.initial_anchor_valid = false;
+        }
         Some(ContextUpdate::Compacted(plan)) => {
             let mut candidate = state.history.clone();
             if let Err(error) = candidate.compact(plan) {

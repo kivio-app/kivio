@@ -1016,6 +1016,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             &subagent_settings,
             &resources.agents,
             chat_mode,
+            plan_mode,
             builder_mode,
             arm.is_some(),
         );
@@ -1156,6 +1157,32 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
         }
         crate::chat::tool_on_demand::update_prompt(&mut prepared_prompt.context, &tools);
         let mut conversation_context = String::new();
+        if !chat_mode && !builder_mode {
+            let mut exclude_dirs = Vec::new();
+            if let Some(bot_id) = conversation
+                .bot_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                if let Ok(bot_home) = crate::bots::resolve_bot_home(app, bot_id) {
+                    exclude_dirs.push(bot_home);
+                }
+            }
+            let global_dir = kivio_host_core::app_data_dir();
+            let instructions = kivio_tools::native_tools::discover_workspace_instructions(
+                global_dir.as_deref(),
+                skill_cwd.as_deref(),
+                &exclude_dirs,
+            );
+            state
+                .chat_resources()
+                .file_tracker(&conversation.id, skill_cwd.clone())
+                .seed_loaded_instructions(instructions.loaded_files.iter().cloned());
+            if let Some(block) = instructions.format_runtime_block() {
+                conversation_context.push_str(&format!("\n\n{block}"));
+            }
+        }
         let has_delegate_task = tools
             .iter()
             .any(|tool| tool.source == "native" && tool.name == "delegate_task");
@@ -1206,6 +1233,14 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
                 " Restored subagent jobs: {}. Use wait for those assignments rather than dispatching them again.",
                 jobs.join(", ")
             ));
+            }
+        }
+
+        if !chat_mode {
+            if let Some(calibration) = agent_prepare::ModelFamilyProfile::for_model(&resolved_model)
+                .execution_calibration_note()
+            {
+                conversation_context.push_str(&format!("\n\n{calibration}"));
             }
         }
 
@@ -1438,6 +1473,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             thinking_level,
             web_search_mode,
             max_output_tokens,
+            max_model_steps: Some(if plan_mode { 60 } else { 100 }),
             retry_attempts,
             provider_tools_fallback_prompt,
             initial_cache_usage: super::context::conversation_cache_usage(conversation, &settings),
@@ -1905,11 +1941,27 @@ fn append_main_subagent_tools(
     settings: &crate::settings::Settings,
     agents: &[crate::agents::AgentDefinition],
     chat_mode: bool,
+    plan_mode: bool,
     builder_mode: bool,
     parallel_answer: bool,
 ) {
     if !chat_mode && !builder_mode {
-        crate::chat::sub_agent::append_tool_definitions(tools, settings, agents);
+        if plan_mode {
+            let mut plan_settings = settings.clone();
+            plan_settings.chat_tools.task_async_enabled = false;
+            let readonly_agents: Vec<crate::agents::AgentDefinition> = agents
+                .iter()
+                .filter(|d| crate::agents::is_read_only_definition(d))
+                .cloned()
+                .collect();
+            crate::chat::sub_agent::append_tool_definitions(
+                tools,
+                &plan_settings,
+                &readonly_agents,
+            );
+        } else {
+            crate::chat::sub_agent::append_tool_definitions(tools, settings, agents);
+        }
         if parallel_answer {
             tools.retain(|tool| {
                 tool.source != "native" || tool.name != crate::chat::sub_agent::TASK_TOOL_NAME
@@ -1963,13 +2015,13 @@ mod tests {
             ..Default::default()
         };
         let mut settings = crate::settings::Settings::default();
-        for (chat_mode, builder_mode, parallel_answer, depth, expected_task, expected_wait) in [
-            (false, false, false, 2, true, true),
-            (false, false, false, 0, false, true),
-            (false, false, false, -1, true, true),
-            (true, false, false, 2, false, false),
-            (false, true, false, 2, false, false),
-            (false, false, true, 2, false, true),
+        for (chat_mode, builder_mode, parallel_answer, depth, expected_task) in [
+            (false, false, false, 2, true),
+            (false, false, false, 0, false),
+            (false, false, false, -1, true),
+            (true, false, false, 2, false),
+            (false, true, false, 2, false),
+            (false, false, true, 2, false),
         ] {
             settings.chat_tools.task_max_recursion_depth = depth;
             let mut tools = Vec::new();
@@ -1978,26 +2030,20 @@ mod tests {
                 &settings,
                 &[],
                 chat_mode,
+                true,
                 builder_mode,
                 parallel_answer,
             );
             let task = tools
                 .iter()
                 .any(|tool| tool.name == crate::chat::sub_agent::TASK_TOOL_NAME);
-            let wait = tools
-                .iter()
-                .any(|tool| tool.name == crate::chat::sub_agent::WAIT_TOOL_NAME);
             assert_eq!(task, expected_task);
-            assert_eq!(wait, expected_wait);
             assert_eq!(
                 crate::chat::sub_agent::task::require_task_tool(&tools).is_ok(),
                 expected_task,
             );
-            if parallel_answer {
-                assert!(tools.iter().any(|tool| tool.name == "eval"));
-            }
             assert_eq!(
-                crate::chat::plan::format_prompt(&plan, task.then_some("# Delegation"))
+                crate::chat::plan::format_prompt(&plan, task.then_some("# Subagents"))
                     .contains("read-only planning investigations"),
                 expected_task,
             );

@@ -63,6 +63,7 @@ pub fn query_conversations(
         (query.full_text && needle.is_some()).then(|| items.iter().map(|c| c.id.clone()).collect());
     items.retain(|c| {
         !c.id.starts_with("conv_bgs_")
+            && !c.id.starts_with("conv_sub_")
             && c.assistant_id.as_deref() != Some(VOICE_ORCHESTRATOR_ASSISTANT_ID)
     });
 
@@ -405,6 +406,7 @@ pub(super) fn rank_conversations_for_search(
     items.retain(|item| {
         !item.archived
             && !item.id.starts_with("conv_bgs_")
+            && !item.id.starts_with("conv_sub_")
             && item.assistant_id.as_deref() != Some(VOICE_ORCHESTRATOR_ASSISTANT_ID)
     });
     items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));

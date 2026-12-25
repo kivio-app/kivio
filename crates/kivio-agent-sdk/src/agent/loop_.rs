@@ -70,6 +70,7 @@ pub(crate) struct RunState {
     /// （planning/synthesis）产出的 `GenerateOutput.images`，run 结束时由 `attach_usage`
     /// 挂到 `AgentRunResult.images` → reply 落成 assistant 消息级 artifacts。
     pub(crate) generated_images: Vec<crate::model::GeneratedImageData>,
+    pub(crate) loop_detector: super::rounds::LoopDetector,
 }
 
 fn apply_inputs(
@@ -209,6 +210,27 @@ pub(crate) async fn prepare_model_request(
     }
     check_model_budget(env, state)?;
     call.history = history;
+    if let Some(max) = env.config.limits.max_model_steps.map(|n| n.get()) {
+        if max >= 12 {
+            let remaining = max.saturating_sub(state.model_steps);
+            if remaining == 1 && !call.tools.is_empty() {
+                call.tools.clear();
+                call.history.push(super::history::RuntimeMessage::text(
+                    crate::model::ModelRole::User,
+                    format!(
+                        "<system-reminder>Step budget notice: Final step ({max}/{max}). Tool calls are disabled for this response — synthesize and return your complete findings from the information gathered so far.</system-reminder>"
+                    ),
+                ));
+            } else if remaining == 2 {
+                call.history.push(super::history::RuntimeMessage::text(
+                    crate::model::ModelRole::User,
+                    format!(
+                        "<system-reminder>Step budget notice: 2 model steps remaining before step limit ({max}). Finish any critical check now and prepare to synthesize your final answer.</system-reminder>"
+                    ),
+                ));
+            }
+        }
+    }
     env.config
         .validate_call(call)
         .map_err(|error| AgentFailure::model("request", error))?;
@@ -843,6 +865,7 @@ async fn run_agent_loop_inner(
         completed_tool_rounds: 0,
         compaction_blocked: false,
         generated_images: Vec::new(),
+        loop_detector: super::rounds::LoopDetector::default(),
     };
     let result: Result<AgentRunResult, AgentFailure> = std::panic::AssertUnwindSafe(async {
         let tool_loop_ran = !state.tools.is_empty();

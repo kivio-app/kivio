@@ -61,11 +61,28 @@ impl Catalog {
 
 type Slot = Arc<tokio::sync::Mutex<Option<Arc<Catalog>>>>;
 
+#[derive(Clone)]
+pub(crate) struct SpeculativeCompactionReady {
+    pub covered_hash: u64,
+    pub plan: kivio_agent_sdk::agent::session::CompactionPlan,
+    pub summary: String,
+    pub provider_id: String,
+    pub model: String,
+}
+
+#[derive(Default)]
+struct SpeculativeCompactionSlot {
+    inflight_snapshot_hash: Option<u64>,
+    ready: Option<SpeculativeCompactionReady>,
+}
+
 /// Process-local catalogs live as long as their conversations, not one model run.
 /// Each slot serializes initialization/reload without blocking other conversations.
 #[derive(Default)]
 pub(crate) struct ResourceSessions {
     slots: Mutex<HashMap<String, Slot>>,
+    file_trackers: Mutex<HashMap<String, Arc<kivio_tools::native_tools::FileReadTracker>>>,
+    speculative_compactions: Mutex<HashMap<String, SpeculativeCompactionSlot>>,
 }
 
 impl ResourceSessions {
@@ -146,6 +163,100 @@ impl ResourceSessions {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(conversation_id);
+        self.file_trackers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(conversation_id);
+        self.speculative_compactions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(conversation_id);
+    }
+
+    pub fn invalidate_history_caches(&self, conversation_id: &str) {
+        self.speculative_compactions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(conversation_id);
+        if let Some(tracker) = self
+            .file_trackers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(conversation_id)
+            .cloned()
+        {
+            tracker.clear_seen_instructions();
+        }
+    }
+
+    pub(crate) fn try_begin_speculative_compaction(
+        &self,
+        conversation_id: &str,
+        snapshot_hash: u64,
+        ready_still_valid: impl FnOnce(&SpeculativeCompactionReady) -> bool,
+    ) -> bool {
+        let mut map = self
+            .speculative_compactions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let slot = map.entry(conversation_id.to_owned()).or_default();
+        if slot.inflight_snapshot_hash.is_some() {
+            return false;
+        }
+        if let Some(existing) = slot.ready.as_ref() {
+            if ready_still_valid(existing) {
+                return false;
+            }
+            slot.ready = None;
+        }
+        slot.inflight_snapshot_hash = Some(snapshot_hash);
+        true
+    }
+
+    pub(crate) fn finish_speculative_compaction(
+        &self,
+        conversation_id: &str,
+        snapshot_hash: u64,
+        ready: Option<SpeculativeCompactionReady>,
+    ) {
+        let mut map = self
+            .speculative_compactions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let slot = map.entry(conversation_id.to_owned()).or_default();
+        if slot.inflight_snapshot_hash == Some(snapshot_hash) {
+            slot.inflight_snapshot_hash = None;
+            if let Some(ready) = ready {
+                slot.ready = Some(ready);
+            }
+        }
+    }
+
+    pub(crate) fn take_speculative_compaction(
+        &self,
+        conversation_id: &str,
+    ) -> Option<SpeculativeCompactionReady> {
+        self.speculative_compactions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(conversation_id)
+            .and_then(|slot| slot.ready.take())
+    }
+
+    pub(crate) fn file_tracker(
+        &self,
+        conversation_id: &str,
+        workspace_root: Option<std::path::PathBuf>,
+    ) -> Arc<kivio_tools::native_tools::FileReadTracker> {
+        let mut map = self.file_trackers.lock().unwrap_or_else(|e| e.into_inner());
+        let tracker = map
+            .entry(conversation_id.to_owned())
+            .or_insert_with(|| {
+                kivio_tools::native_tools::FileReadTracker::new(workspace_root.clone())
+            })
+            .clone();
+        tracker.set_workspace_root(workspace_root);
+        tracker
     }
 }
 

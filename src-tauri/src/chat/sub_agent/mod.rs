@@ -1,45 +1,34 @@
-//! OMP-style subagents (ADR-0007, docs/prd/omp-subagents-plan.md).
-//! Behaviour tracks upstream oh-my-pi (baseline 5dec65e + 2026-12 updates); see ADR-0007.
-//! Identity, run, job, call aggregate and delivery states remain separate.
+//! Unified Child-Session subagents (ADR-0010).
+//!
+//! Subagents run as ordinary persisted child conversations (`conv_sub_<uuid>`),
+//! executing foreground-parallel by default (`background: false`) and optionally
+//! in the background (`background: true`) with reactive parent wake delivery.
 
 use serde_json::Value;
 
 use crate::agents::AgentDefinition;
 use crate::mcp::ChatToolDefinition;
 
-pub(crate) mod awaits;
+pub mod background;
 pub mod commands;
 pub mod delivery;
-pub(crate) mod eval;
-pub mod executor;
-pub mod irc;
-pub(crate) mod isolation;
-pub mod jobs;
-pub mod lifecycle;
-pub mod names;
-pub(crate) mod policies;
 pub(crate) mod progress;
-pub mod prompts;
 pub mod registry;
-pub(crate) mod seance;
+pub(crate) mod runner;
 pub(crate) mod services;
-pub(crate) mod session;
-pub(crate) mod spawn;
-pub(crate) mod speculative;
-pub(crate) mod structured;
 pub mod task;
-pub mod urls;
 pub mod view;
-pub mod wait;
-pub(crate) mod workpool;
 
-pub const TASK_TOOL_NAME: &str = "task";
-pub const WAIT_TOOL_NAME: &str = "wait";
-/// Owner id of a conversation's top-level agent (OMP `MAIN_AGENT_ID`).
+pub const TASK_TOOL_NAME: &str = kivio_agent_sdk::agent::subagent::TASK_TOOL_NAME;
 pub const MAIN_AGENT_ID: &str = "Main";
 
+pub use kivio_host_core::shell::{
+    is_subagent_child_conversation_id as is_subagent_conversation_id,
+    SUBAGENT_CHILD_CONV_PREFIX as SUBAGENT_CONV_PREFIX,
+};
+
 pub fn is_sub_agent_tool_name(name: &str) -> bool {
-    matches!(name, TASK_TOOL_NAME | WAIT_TOOL_NAME)
+    name == TASK_TOOL_NAME
 }
 
 use crate::chat::agent::history::RuntimeMessage;
@@ -69,11 +58,10 @@ pub async fn collect_for_main(
     history: &[RuntimeMessage],
     admission: &mut kivio_agent_sdk::agent::InjectionAdmission,
 ) -> Result<(), String> {
-    delivery::collect_for_main(app, root, run, history, admission).await?;
-    irc::collect_for_main(app, root, run, history, admission).await
+    delivery::collect_for_main(app, root, run, history, admission).await
 }
 
-/// Context handed to `task` / `wait` handlers, dispatched before workspace resolution.
+/// Context handed to the `task` handler, dispatched before workspace resolution.
 pub struct SubAgentCallCtx<'a> {
     pub app: &'a crate::host::AppHandle,
     pub state: &'a crate::state::AppState,
@@ -81,19 +69,13 @@ pub struct SubAgentCallCtx<'a> {
     pub arguments: &'a Value,
 }
 
-/// Process-owned subagent state: agent registry, owner-scoped jobs, spawn admission.
+/// Process-owned subagent state: child session registry, optional background tasks,
+/// concurrency admission, and parent turn stop fencing.
 #[derive(Default)]
 pub struct SubAgentManager {
     pub registry: registry::AgentRegistry,
-    pub jobs: jobs::JobManager,
+    pub jobs: background::BackgroundJobs,
     pub(crate) admission: task::Admission,
-    pub(crate) speculative: speculative::Sessions,
-    pub(crate) sessions: session::Sessions,
-    pub irc: irc::Bus,
-    pub(crate) awaits: awaits::AwaitGraph,
-    pub(crate) waits: wait::WaitState,
-    pub(crate) eval: eval::Kernels,
-    pub(crate) pools: workpool::Pools,
     user_interrupted: std::sync::Mutex<
         std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<Interruption>>>,
     >,
@@ -106,7 +88,7 @@ struct Interruption {
 }
 
 impl SubAgentManager {
-    /// Parent conversation stopped: cancel every job it owns; agents stay registered.
+    /// Parent conversation stopped: cancel any active background tasks it owns.
     pub fn stop_conversation(&self, root: &str) {
         self.jobs.cancel_root(root);
     }
@@ -115,7 +97,7 @@ impl SubAgentManager {
         self.jobs.cancel_jobs(root, Some(reservation_id));
     }
 
-    /// Close spawn admission while retaining child identities for cleanup retries.
+    /// Close spawn admission while returning child conversation IDs for cleanup.
     pub(crate) fn retire_conversation(&self, root: &str) -> Vec<String> {
         self.admission.remove_root(root);
         self.stop_conversation(root);
@@ -126,24 +108,17 @@ impl SubAgentManager {
             .collect()
     }
 
-    /// Conversation deleted: drop all of its agents, jobs and admission state.
+    /// Conversation deleted: drop all of its child session records, jobs, and admission state.
     pub fn forget_conversation(&self, root: &str) {
-        // Admission first: `remove_root` permanently tombstones the root under the
-        // allocation guard, so no in-flight or later `task` dispatch can re-register.
         self.admission.remove_root(root);
-        self.sessions.forget(root);
-        self.eval.forget_root(root);
-        self.pools.forget_root(root);
-        self.irc.forget(root);
-        self.waits.forget(root);
         self.jobs.cancel_root(root);
         self.jobs.remove_root(root);
         self.registry.remove_root(root);
         self.set_user_interrupted(root, false);
     }
 
-    /// OMP exception: after a user interrupt, finished results are not allowed to
-    /// start a parent turn until the user prompts again.
+    /// After a user interrupt, finished background results do not automatically wake
+    /// the parent conversation until the user prompts again.
     pub fn set_user_interrupted(&self, root: &str, interrupted: bool) {
         self.with_interruption(root, |state| {
             if interrupted {
@@ -160,6 +135,11 @@ impl SubAgentManager {
     pub fn interruption_epoch(&self, root: &str) -> u64 {
         self.with_interruption(root, |state| state.epoch)
     }
+
+    pub fn has_running(&self, root: &str) -> bool {
+        self.jobs.has_running_in_root(root)
+            || !self.registry.active_child_conversations(root).is_empty()
+    }
 }
 
 pub(crate) fn is_delegated_child_conversation(
@@ -167,8 +147,10 @@ pub(crate) fn is_delegated_child_conversation(
     conversation_id: &str,
 ) -> bool {
     use crate::host::Manager;
-    app.try_state::<crate::chat::orchestration_queue::OrchestrationQueue>()
-        .is_some_and(|queue| queue.owner(conversation_id).is_some())
+    is_subagent_conversation_id(conversation_id)
+        || app
+            .try_state::<crate::chat::orchestration_queue::OrchestrationQueue>()
+            .is_some_and(|queue| queue.owner(conversation_id).is_some())
 }
 
 impl SubAgentManager {
@@ -230,7 +212,7 @@ impl SubAgentManager {
         action(&mut state)
     }
 
-    /// Agent id that owns `run_id` (a child run), or `MAIN_AGENT_ID` for any other run.
+    /// Child session id that owns `run_id`, or `MAIN_AGENT_ID` for any other run.
     pub fn owner_for_run(&self, run_id: &str) -> String {
         self.registry
             .find_by_run(run_id)
@@ -239,24 +221,21 @@ impl SubAgentManager {
     }
 }
 
-/// Model-facing `task` and `wait` for a top-level run (children get theirs from the executor).
+/// Model-facing `task` tool definition for a top-level run.
 pub fn append_tool_definitions(
     tools: &mut Vec<ChatToolDefinition>,
     settings: &crate::settings::Settings,
     defs: &[AgentDefinition],
 ) {
-    let task = (settings.chat_tools.task_max_recursion_depth != 0)
-        .then(|| task::tool_definition(defs, settings));
-    for tool in task
-        .into_iter()
-        .chain([wait::definition(), eval::definition()])
+    if settings.chat_tools.task_max_recursion_depth == 0 {
+        return;
+    }
+    let tool = task::tool_definition(defs, settings);
+    if !tools
+        .iter()
+        .any(|existing| existing.openai_tool_name() == tool.openai_tool_name())
     {
-        if !tools
-            .iter()
-            .any(|existing| existing.openai_tool_name() == tool.openai_tool_name())
-        {
-            tools.push(tool);
-        }
+        tools.push(tool);
     }
 }
 
@@ -308,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_depth_hides_dispatch_but_preserves_wait() {
+    fn zero_depth_hides_task_dispatch() {
         let mut settings = crate::settings::Settings::default();
         settings.chat_tools.task_max_recursion_depth = 0;
         let mut tools = Vec::new();
@@ -318,7 +297,6 @@ mod tests {
             &crate::agents::builtin_agent_definitions(),
         );
         assert!(!tools.iter().any(|tool| tool.name == TASK_TOOL_NAME));
-        assert!(tools.iter().any(|tool| tool.name == WAIT_TOOL_NAME));
         settings.chat_tools.task_max_recursion_depth = -1;
         append_tool_definitions(
             &mut tools,

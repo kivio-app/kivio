@@ -1,7 +1,9 @@
-use super::{SubAgentManager, MAIN_AGENT_ID};
+use super::SubAgentManager;
+#[cfg(test)]
+use super::MAIN_AGENT_ID;
 use crate::host::{AppHandle, Manager};
-use crate::{native_tools::BackgroundCommandStatus, state::AppState};
-use serde_json::{json, Value};
+use crate::state::AppState;
+use serde_json::json;
 
 pub(crate) fn owner_for_run(manager: &SubAgentManager, root: &str, run: &str) -> String {
     manager
@@ -12,6 +14,7 @@ pub(crate) fn owner_for_run(manager: &SubAgentManager, root: &str, run: &str) ->
         .map_or_else(|| root.to_string(), |record| record.child_conversation_id)
 }
 
+#[cfg(test)]
 fn scope(manager: &SubAgentManager, root: &str, owner: &str) -> Result<String, String> {
     if owner == MAIN_AGENT_ID {
         return Ok(root.into());
@@ -21,43 +24,6 @@ fn scope(manager: &SubAgentManager, root: &str, owner: &str) -> Result<String, S
         .resolve(root, owner)
         .map(|record| record.child_conversation_id)
         .ok_or("Agent not found".into())
-}
-
-pub(crate) fn subscribe(app: &AppHandle) -> tokio::sync::watch::Receiver<u64> {
-    app.state::<AppState>()
-        .background_commands_handle()
-        .subscribe()
-}
-
-pub(crate) fn running(app: &AppHandle, root: &str, owner: &str) -> Result<Vec<String>, String> {
-    let state = app.state::<AppState>();
-    let owner = scope(&state.sub_agents, root, owner)?;
-    Ok(state
-        .background_commands_handle()
-        .snapshots(Some(&owner), false)
-        .into_iter()
-        .filter(|job| matches!(job.status, BackgroundCommandStatus::Running))
-        .map(|job| job.job_id)
-        .collect())
-}
-
-pub(crate) fn completed(
-    app: &AppHandle,
-    root: &str,
-    owner: &str,
-    ids: &[String],
-) -> Result<Vec<Value>, String> {
-    let state = app.state::<AppState>();
-    let owner = scope(&state.sub_agents, root, owner)?;
-    let commands = state.background_commands_handle();
-    Ok(ids.iter().filter_map(|id| {
-        let job = commands.snapshot(id, Some(&owner));
-        if job.as_ref().is_some_and(|job| matches!(job.status, BackgroundCommandStatus::Running)) { return None; }
-        Some(match job {
-            Some(job) => json!({"id":job.job_id,"kind":"service","status":job.status,"command":job.command,"url":format!("proc://{id}")}),
-            None => json!({"id":id,"kind":"service","status":"removed"}),
-        })
-    }).collect())
 }
 
 pub(crate) async fn read(

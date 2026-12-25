@@ -25,6 +25,7 @@ pub enum AgentFailure {
 pub enum RunLimit {
     ModelSteps,
     Timeout,
+    DoomLoop,
 }
 
 impl AgentFailure {
@@ -51,6 +52,9 @@ impl std::fmt::Display for AgentFailure {
             Self::LimitExceeded { limit } => f.write_str(match limit {
                 RunLimit::ModelSteps => "Agent model step limit exceeded",
                 RunLimit::Timeout => "Agent run timeout exceeded",
+                RunLimit::DoomLoop => {
+                    "Agent stopped after repeating identical unproductive tool calls"
+                }
             }),
         }
     }

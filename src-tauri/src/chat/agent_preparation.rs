@@ -88,7 +88,15 @@ pub fn available_builtin_tool_names(tools: &[ChatToolDefinition]) -> Vec<String>
 pub fn disabled_builtin_tool_feedback(function_name: &str) -> Option<String> {
     // Builtin name set = static native registry (17 native + todo/ask_user)
     // plus the non-native builtin sources listed here.
-    const EXTRA_BUILTIN_NAMES: &[&str] = &["mixer_generate_image", "mixer_video_analysis"];
+    const EXTRA_BUILTIN_NAMES: &[&str] = &[
+        "mixer_generate_image",
+        "mixer_video_analysis",
+        "task",
+        "wait",
+        "delegate_task",
+        "task_status",
+        "task_cancel",
+    ];
     // 模型按 wire 名（保留名别名）或改名前的旧名调用——规整到现名再比对注册表。
     let function_name = crate::mcp::types::resolve_reserved_wire_alias(function_name);
     let canonical = crate::mcp::types::canonical_tool_name(function_name);
@@ -141,6 +149,51 @@ pub fn tool_requires_session_consent(tool: &ChatToolDefinition) -> bool {
 pub struct PreparedChatPrompt {
     pub system: String,
     pub context: String,
+}
+
+/// Model-family prompt calibration (inspired by Pi & OpenCode per-family prompt profiles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelFamilyProfile {
+    Anthropic,
+    OpenAiCodex,
+    Gemini,
+    General,
+}
+
+impl ModelFamilyProfile {
+    pub fn for_model(model: &str) -> Self {
+        let lower = model.trim().to_ascii_lowercase();
+        let bare = lower
+            .rsplit_once('/')
+            .map(|(_, right)| right)
+            .unwrap_or(lower.as_str());
+        if bare.starts_with("claude") {
+            Self::Anthropic
+        } else if bare.starts_with("gpt-")
+            || bare.starts_with("o1")
+            || bare.starts_with("o3")
+            || bare.starts_with("o4")
+            || bare.contains("codex")
+        {
+            Self::OpenAiCodex
+        } else if bare.starts_with("gemini") {
+            Self::Gemini
+        } else {
+            Self::General
+        }
+    }
+
+    pub fn execution_calibration_note(self) -> Option<&'static str> {
+        match self {
+            Self::OpenAiCodex => Some(
+                "Execution profile: keep tool sequences high-density and direct; batch independent file reads/searches in one step and verify edits concisely before concluding.",
+            ),
+            Self::Gemini => Some(
+                "Execution profile: verify file contents and command outputs directly before claiming completion; omit conversational filler between tool steps.",
+            ),
+            Self::Anthropic | Self::General => None,
+        }
+    }
 }
 
 /// Host context uses the user role on the wire but is not the user's question.
@@ -1525,7 +1578,7 @@ mod tests {
             &skills::SkillRegistry::default(),
             &crate::settings::ChatToolsConfig::default(),
             true,
-            &["task".to_string(), "wait".to_string(), "read".to_string()],
+            &["task".to_string(), "read".to_string()],
             None,
             None,
             None,
@@ -1542,8 +1595,11 @@ mod tests {
         );
         let prompt = format!("{}\n{}", prompt.system, prompt.context);
         assert!(prompt.contains("Current mode: act."));
-        assert!(prompt.contains("# Delegation\nInline first."));
-        assert!(prompt.contains("## Delegation gates"));
+        assert!(prompt.contains("# Subagents"));
+        assert!(
+            prompt.contains("Handle direct lookups, known files, and single-slice edits inline")
+        );
+        assert!(prompt.contains("<task_result>"));
         assert!(!prompt.contains("fan substantial work to `task`"));
         assert!(!prompt.contains("To add a PERMANENT role"));
         assert!(!prompt.contains("There is no polling or collection tool"));

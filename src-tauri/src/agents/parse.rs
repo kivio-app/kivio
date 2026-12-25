@@ -77,10 +77,16 @@ pub fn parse_agent_markdown(
         .get("blocking")
         .and_then(parse_bool)
         .unwrap_or(false);
+    let steps_val = frontmatter
+        .get("steps")
+        .or_else(|| frontmatter.get("maxSteps"))
+        .or_else(|| frontmatter.get("max_steps"));
+    let max_steps = steps_val.and_then(parse_steps);
     let mut unsupported = Vec::new();
     for (key, value) in &frontmatter {
         let unsupported_value = match key.as_str() {
-            "name" | "description" | "tools" | "spawns" => false,
+            "name" | "description" | "tools" | "spawns" | "mode" => false,
+            "steps" | "maxSteps" | "max_steps" => !value.is_null() && parse_steps(value).is_none(),
             "model" | "autoloadSkills" | "autoload-skills" | "skills" => {
                 !matches!(value, Value::Null | Value::String(_) | Value::Sequence(_))
                     || value
@@ -96,12 +102,7 @@ pub fn parse_agent_markdown(
             "blocking" => !value.is_null() && parse_bool(value).is_none(),
             "readSummarize" | "read-summarize" => !value.is_null() && parse_bool(value).is_none(),
             "structured" => !value.is_null() && parse_bool(value).is_none(),
-            "output" => {
-                !value.is_null()
-                    && serde_json::to_value(value).ok().is_none_or(|schema| {
-                        crate::chat::sub_agent::structured::validate_schema(&schema).is_err()
-                    })
-            }
+            "output" => !value.is_null() && !value.is_mapping(),
             "prewalk" | "advisor" => !value.is_null() && parse_model_policy(value).is_none(),
             "disallowed_tools" | "disallowed-tools" | "disallowedTools" | "serviceTier"
             | "service-tier" | "accountPool" | "account-pool" | "compaction" => !value.is_null(),
@@ -120,6 +121,7 @@ pub fn parse_agent_markdown(
         system_prompt,
         model,
         models,
+        max_steps,
         structured: frontmatter
             .get("structured")
             .and_then(parse_bool)
@@ -181,6 +183,15 @@ fn list(value: Option<&Value>) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+fn parse_steps(value: &Value) -> Option<u32> {
+    let raw = match value {
+        Value::Number(num) => num.as_u64()?,
+        Value::String(s) => s.trim().parse::<u64>().ok()?,
+        _ => return None,
+    };
+    (1..=500).contains(&raw).then_some(raw as u32)
 }
 
 fn parse_bool(value: &Value) -> Option<bool> {

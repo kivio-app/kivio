@@ -19,6 +19,9 @@ export type ConfirmDialogOptions = {
   cancelLabel?: string
   /** 破坏性操作：确认键用危险色，默认焦点落在「取消」上，防止回车误删。 */
   danger?: boolean
+  checkboxLabel?: string
+  checkboxDefaultChecked?: boolean
+  onCheckboxChange?: (checked: boolean) => void
 }
 
 export type AlertDialogOptions = {

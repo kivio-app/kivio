@@ -1005,8 +1005,8 @@ mod tests {
                 "call_task",
                 "task",
                 serde_json::json!({
-                    "context": "shared",
-                    "tasks": [{"task": "work", "solutionSpace": "one fix"}]
+                    "description": "one fix",
+                    "prompt": "work"
                 }),
             );
             let (record, content, _) = execute_tool_call(
@@ -1141,11 +1141,14 @@ mod tests {
     }
 
     #[test]
-    fn native_subagent_wait_owns_its_timeout() {
+    fn native_subagent_task_owns_its_timeout() {
         let mut settings = Settings::default();
         settings.chat_tools.tool_timeout_ms = 1_000;
-        let mut tool = crate::chat::sub_agent::wait::definition();
-        let arguments = serde_json::json!({});
+        let mut tool = crate::chat::sub_agent::task::tool_definition(&[], &settings);
+        let arguments = serde_json::json!({
+            "description": "search codebase",
+            "prompt": "find entrypoints"
+        });
 
         assert_eq!(
             effective_tool_timeout_ms(&settings, &tool, &arguments),
@@ -1189,7 +1192,7 @@ mod tests {
             "blocking",
             "task",
             serde_json::json!({
-                "context": "shared", "tasks": [{"task": "work", "solutionSpace": "one fix"}]
+                "description": "fix issue", "prompt": "apply one fix"
             }),
         );
         let (record, content, _) = execute_tool_call(
@@ -2237,5 +2240,112 @@ mod tests {
             ));
             assert!(!tool_requires_approval_for_policy("auto", tool));
         }
+    }
+
+    #[test]
+    fn declarative_permission_rules_apply_last_match_wins_and_safe_git_detection() {
+        use crate::settings::{ToolPermissionAction, ToolPermissionRule};
+        let bash_tool = named_test_tool("bash");
+        let rules = vec![
+            ToolPermissionRule {
+                tool: "bash".into(),
+                pattern: "cargo test*".into(),
+                action: ToolPermissionAction::Allow,
+            },
+            ToolPermissionRule {
+                tool: "bash".into(),
+                pattern: "*--ignored*".into(),
+                action: ToolPermissionAction::Ask,
+            },
+            ToolPermissionRule {
+                tool: "*".into(),
+                pattern: "*rm -rf /*".into(),
+                action: ToolPermissionAction::Deny,
+            },
+        ];
+        assert_eq!(
+            evaluate_permission_rules(
+                &rules,
+                &bash_tool,
+                &serde_json::json!({"command": "cargo test --lib"})
+            ),
+            Some(ToolPermissionAction::Allow)
+        );
+        assert_eq!(
+            evaluate_permission_rules(
+                &rules,
+                &bash_tool,
+                &serde_json::json!({"command": "cargo test -- --ignored"})
+            ),
+            Some(ToolPermissionAction::Ask)
+        );
+        assert_eq!(
+            evaluate_permission_rules(
+                &rules,
+                &bash_tool,
+                &serde_json::json!({"command": "sudo rm -rf /"})
+            ),
+            Some(ToolPermissionAction::Deny)
+        );
+
+        assert!(is_safe_readonly_git_command(&serde_json::json!({"command": "git status --short"})));
+        assert!(is_safe_readonly_git_command(&serde_json::json!({"command": "git diff HEAD~1"})));
+        assert!(!is_safe_readonly_git_command(&serde_json::json!({"command": "git status; rm foo"})));
+        assert!(!is_safe_readonly_git_command(&serde_json::json!({"command": "git -c core.pager=evil log"})));
+        assert!(!is_safe_readonly_git_command(&serde_json::json!({"command": "git reset --hard"})));
+        assert!(!is_safe_readonly_git_command(&serde_json::json!({"command": "git diff \"--output=/tmp/pwn\""})));
+        assert!(!is_safe_readonly_git_command(&serde_json::json!({"command": "git diff --no-index a b"})));
+        assert!(!is_safe_readonly_git_command(&serde_json::json!({"command": "git diff -o out.patch"})));
+
+        // Deny always overrides later Allow, multi-path `paths` aggregates conservatively,
+        // and `..` path traversal cannot escape or bypass path rules.
+        let read_tool = named_test_tool("read");
+        let path_rules = vec![
+            ToolPermissionRule {
+                tool: "read".into(),
+                pattern: "*.env*".into(),
+                action: ToolPermissionAction::Deny,
+            },
+            ToolPermissionRule {
+                tool: "read".into(),
+                pattern: "src/*".into(),
+                action: ToolPermissionAction::Allow,
+            },
+            ToolPermissionRule {
+                tool: "read".into(),
+                pattern: "*".into(),
+                action: ToolPermissionAction::Allow,
+            },
+        ];
+        assert_eq!(
+            evaluate_permission_rules(
+                &path_rules,
+                &read_tool,
+                &serde_json::json!({"path": "./.env.local"})
+            ),
+            Some(ToolPermissionAction::Deny)
+        );
+        assert_eq!(
+            evaluate_permission_rules(
+                &path_rules,
+                &read_tool,
+                &serde_json::json!({"paths": ["src/main.rs", ".env"]})
+            ),
+            Some(ToolPermissionAction::Deny)
+        );
+        let strict_src_allow = vec![ToolPermissionRule {
+            tool: "write".into(),
+            pattern: "src/*".into(),
+            action: ToolPermissionAction::Allow,
+        }];
+        let write_tool = named_test_tool("write");
+        assert_eq!(
+            evaluate_permission_rules(
+                &strict_src_allow,
+                &write_tool,
+                &serde_json::json!({"path": "src/../../outside.txt"})
+            ),
+            None
+        );
     }
 }

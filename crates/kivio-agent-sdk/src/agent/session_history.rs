@@ -60,6 +60,9 @@ pub enum SessionEntryKind {
     ContextReset {
         replacement: Vec<RuntimeMessage>,
     },
+    ToolPrune {
+        pruned_calls: Vec<(String, String)>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -328,6 +331,7 @@ impl SessionHistory {
                 SessionEntryKind::Message(message) => std::slice::from_ref(message),
                 SessionEntryKind::Compaction { replacement, .. }
                 | SessionEntryKind::ContextReset { replacement } => replacement.as_slice(),
+                SessionEntryKind::ToolPrune { .. } => &[],
             };
             for message in messages.iter().filter_map(RuntimeMessage::model_message) {
                 for part in &message.content {
@@ -499,6 +503,23 @@ impl SessionHistory {
         Ok(())
     }
 
+    /// Appends a cache-friendly batch tool-output prune boundary without mutating stored facts.
+    pub fn prune_tool_outputs(
+        &mut self,
+        pruned_calls: Vec<(String, String)>,
+    ) -> Result<usize, String> {
+        if pruned_calls.is_empty() {
+            return Err("ToolPrune requires at least one pruned tool call".into());
+        }
+        let applied = apply_tool_prunes(&mut self.context.clone(), &pruned_calls);
+        if applied == 0 {
+            return Err("ToolPrune did not match any tool results in current context".into());
+        }
+        self.record(SessionEntryKind::ToolPrune { pruned_calls });
+        self.rebuild_context();
+        Ok(applied)
+    }
+
     /// Overrides the first projected system message without changing stored facts.
     /// Histories without a system message are unchanged.
     pub fn set_system_prompt(&mut self, prompt: &str) {
@@ -523,19 +544,11 @@ impl SessionHistory {
     }
 
     fn rebuild_context(&mut self) {
-        self.context = self
-            .origins
-            .iter()
-            .map(
-                |origin| match &self.entries[self.entry_indices[&origin.entry_id]].kind {
-                    SessionEntryKind::Message(message) => message.clone(),
-                    SessionEntryKind::Compaction { replacement, .. }
-                    | SessionEntryKind::ContextReset { replacement } => {
-                        replacement[origin.index].clone()
-                    }
-                },
-            )
-            .collect();
+        let (context, origins) = self
+            .project(self.active_leaf)
+            .expect("Active session path remains valid");
+        self.context = context;
+        self.origins = origins;
         self.apply_system_override();
     }
 
@@ -621,6 +634,9 @@ impl SessionHistory {
                         }),
                     );
                 }
+                SessionEntryKind::ToolPrune { pruned_calls } => {
+                    apply_tool_prunes(&mut context, pruned_calls);
+                }
             }
         }
         if !valid_tool_rounds(&context, true) {
@@ -632,6 +648,38 @@ impl SessionHistory {
 
 pub(crate) fn complete_tool_rounds(history: &[RuntimeMessage]) -> bool {
     valid_tool_rounds(history, false)
+}
+
+fn apply_tool_prunes(context: &mut [RuntimeMessage], pruned_calls: &[(String, String)]) -> usize {
+    let replacements: HashMap<&str, &str> = pruned_calls
+        .iter()
+        .map(|(id, text)| (id.as_str(), text.as_str()))
+        .collect();
+    let mut updated = 0usize;
+    for message in context {
+        let Some(model) = message.model_message_mut() else {
+            continue;
+        };
+        if model.role != ModelRole::Tool {
+            continue;
+        }
+        for part in &mut model.content {
+            if let MessagePart::ToolResult {
+                tool_call_id,
+                content,
+                ..
+            } = part
+            {
+                if let Some(placeholder) = replacements.get(tool_call_id.as_str()) {
+                    if content != placeholder {
+                        *content = (*placeholder).to_string();
+                        updated += 1;
+                    }
+                }
+            }
+        }
+    }
+    updated
 }
 
 fn valid_tool_rounds(history: &[RuntimeMessage], allow_pending: bool) -> bool {
@@ -683,6 +731,37 @@ mod tests {
             json!({"role":"assistant", "content":"", "tool_calls":[{"id":"call", "type":"function", "function":{"name":"echo", "arguments":"{}"}}]}),
             json!({"role":"tool", "tool_call_id":"call", "content":"result"}),
         ])
+    }
+
+    #[test]
+    fn tool_prune_freezes_projected_outputs_and_rewind_restores_original_facts() {
+        let mut history = SessionHistory::from(vec![RuntimeMessage::system("system")]);
+        history.push(message("user 1"));
+        let before_tool_leaf = history.active_leaf().unwrap();
+        history.extend(tool_round());
+        let after_tool_leaf = history.active_leaf().unwrap();
+        assert_eq!(history.context()[3].text_content(), "result");
+
+        let count = history
+            .prune_tool_outputs(vec![("call".into(), "[Earlier echo pruned]".into())])
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(history.context()[3].text_content(), "[Earlier echo pruned]");
+
+        // Snapshot round-trip preserves frozen ToolPrune projection
+        let snap = history.snapshot().unwrap();
+        let reloaded = snap.into_history();
+        assert_eq!(
+            reloaded.context()[3].text_content(),
+            "[Earlier echo pruned]"
+        );
+
+        // Switching back to the leaf before ToolPrune restores the unpruned raw fact!
+        let mut rewound = reloaded;
+        rewound.switch_branch(Some(after_tool_leaf)).unwrap();
+        assert_eq!(rewound.context()[3].text_content(), "result");
+        rewound.switch_branch(Some(before_tool_leaf)).unwrap();
+        assert_eq!(rewound.context().len(), 2);
     }
 
     #[test]

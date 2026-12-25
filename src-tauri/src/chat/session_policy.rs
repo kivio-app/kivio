@@ -46,6 +46,7 @@ pub struct ApplicationRunConfig<'a> {
     /// 决定本 run 是否暴露 `search_web`（ThirdParty）或请求内置搜索（Builtin，且模型支持）。
     pub web_search_mode: crate::chat::types::WebSearchMode,
     pub max_output_tokens: u32,
+    pub max_model_steps: Option<u32>,
     pub retry_attempts: usize,
     pub provider_tools_fallback_prompt: crate::chat::agent_preparation::PreparedChatPrompt,
     /// Completed selected-branch main requests: (normalized input, cache-read tokens).
@@ -518,7 +519,14 @@ pub(crate) async fn run_session(
         ),
         initial_cache_usage: config.initial_cache_usage,
         report_context: config.depth == 0,
-        limits: Default::default(),
+        limits: kivio_agent_sdk::agent::types::RunLimits {
+            max_model_steps: std::num::NonZeroU32::new(
+                config
+                    .max_model_steps
+                    .unwrap_or(if config.depth == 0 { 100 } else { 40 }),
+            ),
+            timeout: None,
+        },
     };
     let snapshot = std::sync::Arc::new(RunToolSnapshot {
         settings: config.settings.clone(),

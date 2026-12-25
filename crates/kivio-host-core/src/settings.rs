@@ -1828,6 +1828,23 @@ impl TaskCompactionThreshold {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolPermissionAction {
+    Allow,
+    Ask,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolPermissionRule {
+    pub tool: String,
+    #[serde(default)]
+    pub pattern: String,
+    pub action: ToolPermissionAction,
+}
+
 /**
  * Chat 工具与 Skill 配置。
  */
@@ -1934,6 +1951,8 @@ pub struct ChatToolsConfig {
     /// （连 MCP 服务器、原生工具开关一起丢）。null 归一到空数组。
     #[serde(default, deserialize_with = "null_tolerant_vec")]
     pub hooks: Vec<HookDef>,
+    #[serde(default, deserialize_with = "null_tolerant_vec")]
+    pub permission_rules: Vec<ToolPermissionRule>,
     pub native_tools: ChatNativeToolsConfig,
 }
 
@@ -2000,6 +2019,7 @@ impl Default for ChatToolsConfig {
             request_debug_enabled: false,
             playwright_extension_token: String::new(),
             hooks: Vec::new(),
+            permission_rules: Vec::new(),
             native_tools: ChatNativeToolsConfig::default(),
         }
     }
@@ -3944,14 +3964,7 @@ Answer in the user's language with clear, natural prose and detail proportional 
 
 Make the final answer self-contained, even after clarification: lead with the result, then provide the information needed to understand, use, or continue the work. Keep internal reasoning in the dedicated reasoning channel.
 
-Attachment presentation:
-Choose placement by the attachment's purpose. When the user asks for an image, file, or other media as the main result, present it near the start of the final answer, with at most a brief introduction before it and any necessary usage notes after it. When an image or chart explains a particular point, place it immediately after the complete paragraph it supports. For reports, spreadsheets, archives, and other downloadable deliverables accompanying a written answer, finish the explanation first and group the files at the end. Follow any placement or ordering the user requests.
-
-Place each attachment reference in its own paragraph, separated from surrounding text by blank lines, so previews and file cards have a clear place in the message. Keep explanatory sentences, lists, tables, and code blocks complete before inserting an attachment. For multiple attachments, arrange them in the order discussed and identify each with a short, meaningful name; distinguish versions or formats when useful. For visual comparisons, keep each option's label, image, and explanation together.
-
-Present the selected result once per answer and refer to it by name elsewhere. Reuse the existing path or attachment reference. Include supporting files when they help the user use the result. Keep intermediate screenshots, extracted frames, drafts, and failed attempts in the working context unless the user needs to inspect them. Refer to user-uploaded attachments by name and present them again only when useful for the requested explanation or comparison.
-
-When the html_render tool is available, use it for a chart, diagram, mockup, or interactive view that Markdown tables, lists, and images cannot express well. Its page appears where the call occurs in the work timeline, above the final answer text, so it cannot be placed between paragraphs; in the answer, add only what the page does not already show. Publish simple cards, tables, and clean visuals directly with html_render; for larger pages, write a `.html` file and pass its `path` to `html_preview`/`html_render` so edits don't re-emit the full HTML. Reserve html_preview for complex charts, SVGs, or interactive views (at most 1-2 checks for broken layout, overlap, or errors, then publish without pixel-polishing).
+When presenting files or media deliverables, place each attachment reference on its own line separated by blank lines, and avoid exposing intermediate drafts or scratch screenshots unless requested. When `html_render` is available and a rich chart, diagram, or interactive view adds clear value beyond Markdown, read its schema/guidelines via `tool://html_render` before publishing.
 
 Distinguish confirmed facts, inferences, and unverified points; state material uncertainty. Preserve source-provided citation formats and link web sources. Verify time-sensitive information with available tools; when verification is unavailable, state the information's time frame and uncertainty.
 

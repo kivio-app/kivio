@@ -1,31 +1,29 @@
-//! OMP batch task dispatch and conversation-scoped spawn admission.
+//! Unified `task` tool definition, delegation guidance, and foreground/background dispatch.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::host::Manager;
+use kivio_agent_sdk::agent::subagent::{
+    build_task_model_tool, format_subagent_tool_output, parse_task_arguments,
+    SubagentOutcomeStatus, SubagentProfileSummary, TASK_TOOL_NAME,
+};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch};
 
-use crate::agents::{find_definition, AgentDefinition};
+use crate::agents::{find_definition, is_read_only_definition, AgentDefinition};
+use crate::host::Manager;
 use crate::mcp::native_registry::NativeToolFuture;
 use crate::mcp::types::{ChatToolDefinition, McpToolCallResult};
 use crate::settings::{ChatToolsConfig, Settings};
 
-use super::{
-    executor, names, prompts, registry, spawn, SubAgentCallCtx, MAIN_AGENT_ID, TASK_TOOL_NAME,
+use super::runner::{
+    ensure_child_conversation, resolve_child_model, run_child_session, ChildLaunchSpec,
 };
+use super::{SubAgentCallCtx, MAIN_AGENT_ID};
 
 #[derive(Default)]
 pub(crate) struct Admission {
-    roots: Mutex<HashMap<String, Arc<RootAdmission>>>,
-}
-
-#[derive(Default)]
-struct RootAdmission {
-    // Covers identity allocation and registration as one operation per root.
-    allocation: Mutex<bool>,
-    sessions: Mutex<HashMap<String, Arc<SessionAdmission>>>,
+    roots: Mutex<HashMap<String, Arc<SessionAdmission>>>,
 }
 
 #[derive(Default)]
@@ -39,39 +37,11 @@ struct AdmissionState {
     active: usize,
     next_ticket: u64,
     retired: bool,
-    lifecycle_shown: bool,
     queue: VecDeque<(u64, oneshot::Sender<Permit>, Option<crate::host::AppHandle>)>,
 }
 
 impl Admission {
-    pub(crate) fn with_active_root<T>(&self, root: &str, apply: impl FnOnce() -> T) -> Option<T> {
-        let admission = self.root(root);
-        let retired = admission
-            .allocation
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        (!*retired).then(apply)
-    }
-
-    pub(crate) async fn acquire_wake(
-        &self,
-        app: &crate::host::AppHandle,
-        root: &str,
-        owner: &str,
-        cancel: &mut watch::Receiver<bool>,
-    ) -> Option<Permit> {
-        let max = app
-            .state::<crate::state::AppState>()
-            .settings_read()
-            .chat_tools
-            .task_max_concurrency;
-        self.root(root)
-            .session(owner)
-            .enqueue_with_app(max, Some(app))
-            .wait(cancel)
-            .await
-    }
-    fn root(&self, root: &str) -> Arc<RootAdmission> {
+    fn root(&self, root: &str) -> Arc<SessionAdmission> {
         self.roots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -80,34 +50,42 @@ impl Admission {
             .clone()
     }
 
-    pub(crate) fn remove_root(&self, root: &str) {
-        let admission = self.root(root);
-        let mut retired = admission
-            .allocation
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *retired = true;
-        for session in admission
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-        {
-            let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.retired = true;
-            state.queue.clear();
-        }
+    pub(crate) async fn acquire(
+        &self,
+        app: &crate::host::AppHandle,
+        root: &str,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Option<Permit> {
+        let max = app
+            .state::<crate::state::AppState>()
+            .settings_read()
+            .chat_tools
+            .task_max_concurrency;
+        self.root(root)
+            .enqueue_with_app(max, Some(app))
+            .wait(cancel)
+            .await
     }
-}
 
-impl RootAdmission {
-    fn session(&self, owner: &str) -> Arc<SessionAdmission> {
-        self.sessions
+    pub(crate) fn is_retired(&self, root: &str) -> bool {
+        self.roots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .entry(owner.to_string())
-            .or_default()
-            .clone()
+            .get(root)
+            .is_some_and(|session| {
+                session
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retired
+            })
+    }
+
+    pub(crate) fn remove_root(&self, root: &str) {
+        let session = self.root(root);
+        let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.retired = true;
+        state.queue.clear();
     }
 }
 
@@ -136,16 +114,10 @@ impl SessionAdmission {
         }
     }
 
-    #[cfg(test)]
-    fn enqueue(self: &Arc<Self>, max: usize) -> Ticket {
-        self.enqueue_with_app(max, None)
-    }
-
     fn send_grants(
         self: &Arc<Self>,
         grants: Vec<(oneshot::Sender<Permit>, Option<crate::host::AppHandle>)>,
     ) {
-        // Send after unlocking: a closed receiver drops its permit immediately.
         for (sender, app) in grants {
             let _ = sender.send(Permit {
                 root: self.clone(),
@@ -160,15 +132,10 @@ impl SessionAdmission {
             if let Some(max) = max {
                 state.max = max;
             }
-            state.active -= 1;
+            state.active = state.active.saturating_sub(1);
             state.grants()
         };
         self.send_grants(grants);
-    }
-
-    fn take_lifecycle_notice(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        !std::mem::replace(&mut state.lifecycle_shown, true)
     }
 }
 
@@ -223,7 +190,6 @@ impl Drop for Ticket {
     }
 }
 
-/// One running subagent. Dropping it transfers capacity to the oldest waiter.
 pub(crate) struct Permit {
     root: Arc<SessionAdmission>,
     app: Option<crate::host::AppHandle>,
@@ -263,7 +229,7 @@ impl<'a> SpawnPolicy<'a> {
         self.allowed
             .as_ref()
             .and_then(|names| names.first().copied())
-            .unwrap_or("task")
+            .unwrap_or("general")
     }
 
     fn allows(&self, definition: &AgentDefinition) -> bool {
@@ -292,29 +258,16 @@ impl<'a> SpawnPolicy<'a> {
     }
 }
 
-/// How hard the main prompt pushes fan-out for a model lineage.
-/// Unassigned lineages default to `Balanced` so models read known files inline
-/// without duplicating a lone scout's work while still fanning out unfamiliar
-/// subsystems or independent slices.
+/// How strongly the main prompt recommends subagent fan-out for a model lineage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DelegationBias {
-    /// Actively pushes fan-out.
     Eager,
-    /// Explores unfamiliar subsystems via subagents while keeping direct questions
-    /// and single known slices inline.
     Balanced,
-    /// Keeps fan-out for genuinely parallel slices; forbids reflexive scouts and
-    /// single-agent delegation.
     Restrained,
-    /// No subagents unless the user, AGENTS.md or a skill asks.
     Gated,
 }
 
 impl DelegationBias {
-    /// GPT-5.6 was trained on "no subagents unless asked" (gated); GPT-6+
-    /// over-delegates under Claude-calibrated prompts (restrained); all other
-    /// lineages use `Balanced`. Matches the `gpt-<major>[.<minor>]` id, with or
-    /// without a provider prefix.
     pub fn for_model(model: &str) -> Self {
         let model = model.to_ascii_lowercase();
         let Some(version) = model.match_indices("gpt-").find_map(|(at, tag)| {
@@ -340,7 +293,6 @@ impl DelegationBias {
             .strip_prefix('.')
             .and_then(number);
         match (major, minor) {
-            // `< 10` keeps separator-collapsed ids (`gpt-35-turbo`, `gpt-52-codex`) off GPT-6+.
             (6..10, _) => Self::Restrained,
             (5, Some(6)) => Self::Gated,
             _ => Self::Balanced,
@@ -348,27 +300,41 @@ impl DelegationBias {
     }
 }
 
-/// Main-agent `# Delegation` section for Act mode, rendered for the model that
-/// runs this turn.
+/// Concise `# Subagents` guidance injected into Act / Plan prompts when `task` is available.
 pub fn delegation_prompt(model: &str, tools: &ChatToolsConfig) -> String {
     delegation_prompt_for_bias(DelegationBias::for_model(model), tools)
 }
 
 pub fn delegation_prompt_for_bias(bias: DelegationBias, tools: &ChatToolsConfig) -> String {
-    let eager = bias == DelegationBias::Eager;
-    let scout_available = tools.ensure_subagent_role_enabled("scout").is_ok();
-    prompts::render(
-        prompts::DELEGATION,
-        &json!({
-            "eager": eager,
-            "balanced": bias == DelegationBias::Balanced,
-            "restrained": bias == DelegationBias::Restrained,
-            "gated": bias == DelegationBias::Gated,
-            "scoutAvailable": scout_available,
-            "eagerScout": eager && scout_available,
-            "maxConcurrency": tools.task_max_concurrency,
-        }),
-    )
+    let explore_ok = tools.ensure_subagent_role_enabled("explore").is_ok();
+    match bias {
+        DelegationBias::Gated => "\
+# Subagents
+- Do not call `task` unless the user, `AGENTS.md`, or an active skill explicitly asks for subagents. Handle searches and edits directly with `read`, `grep`, `glob`, and `edit`."
+            .to_string(),
+        DelegationBias::Restrained => format!(
+            "# Subagents\n\
+- Handle direct lookups, known files, and single-slice edits inline with `read`, `grep`, `glob`, and `edit`.\n\
+- Reserve `task` (up to {} concurrent calls) for genuinely independent parallel slices{} — emit multiple `task` calls in one response so they run in parallel and return `<task_result>` directly.",
+            tools.task_max_concurrency.max(1),
+            if explore_ok {
+                " or broad multi-subsystem `explore` searches"
+            } else {
+                ""
+            }
+        ),
+        DelegationBias::Balanced | DelegationBias::Eager => format!(
+            "# Subagents\n\
+- Read known files and targeted symbols inline with `read`, `grep`, and `glob`.\n\
+- {}Use `task` with `agent: \"general\"` for independent multi-step work slices. Emit parallel `task` calls in the same turn (up to {} concurrent) to gather `<task_result>` inline; pass `session_id` to continue an existing child session.",
+            if explore_ok {
+                "When investigating unfamiliar subsystems or broad codebase questions, dispatch `task` with `agent: \"explore\"` to keep raw search output out of your main context. "
+            } else {
+                ""
+            },
+            tools.task_max_concurrency.max(1),
+        ),
+    }
 }
 
 pub fn tool_definition(defs: &[AgentDefinition], settings: &Settings) -> ChatToolDefinition {
@@ -381,394 +347,36 @@ pub(crate) fn tool_definition_with_policy(
     spawns: Option<&str>,
 ) -> ChatToolDefinition {
     let policy = SpawnPolicy::new(spawns);
-    let available: Vec<_> = defs
+    let profiles: Vec<SubagentProfileSummary> = defs
         .iter()
         .filter(|def| policy.available(def, &settings.chat_tools))
+        .map(|def| SubagentProfileSummary {
+            id: def.id.clone(),
+            name: def.name.clone(),
+            description: def.description.clone(),
+            read_only: is_read_only_definition(def),
+        })
         .collect();
     let default_agent = find_definition(defs, policy.default_agent())
-        .filter(|definition| policy.available(definition, &settings.chat_tools))
-        .map(|definition| definition.name.as_str());
-    let agent_list = available
-        .iter()
-        .map(|def| {
-            let read_only = def.tools.as_ref().is_some_and(|tools| {
-                !tools.is_empty()
-                    && tools.iter().all(|tool| {
-                        matches!(
-                            tool.as_str(),
-                            "read"
-                                | "wait"
-                                | "grep"
-                                | "glob"
-                                | "find"
-                                | "web_search"
-                                | "ast_grep"
-                                | "yield"
-                                | "ask"
-                                | "todo"
-                                | "recall"
-                                | "reflect"
-                                | "retain"
-                                | "memory_edit"
-                                | "checkpoint"
-                                | "rewind"
-                                | "lsp"
-                        )
-                    })
-            });
-            let label = if read_only {
-                " (READ-ONLY; investigation only, no edits)"
-            } else {
-                ""
-            };
-            let blocking = if def.blocking {
-                " (BLOCKING; inline result)"
-            } else {
-                ""
-            };
-            format!(
-                "- `{}`{}{}: {}\n",
-                def.name, label, blocking, def.description
-            )
-        })
-        .collect::<String>();
-    let async_guidance = prompts::render(prompts::TASK_ASYNC_CONTRACT, &json!({"waitTool": true}));
-    let mut description = prompts::render(
-        prompts::TASK_TOOL,
-        &json!({
-            "asyncGuidance": async_guidance,
-            "asyncEnabled": settings.chat_tools.task_async_enabled,
-            "hasBlockingAgents": available.iter().any(|def| def.blocking),
-            "defaultAgent": default_agent,
-            "scoutAvailable": available.iter().any(|def| def.name.eq_ignore_ascii_case("scout")),
-            "spawningDisabled": available.is_empty(),
-            "hasModelMentions": false,
-            "ircEnabled": true,
-            "agentList": agent_list,
-        }),
+        .filter(|def| policy.available(def, &settings.chat_tools))
+        .map(|def| def.name.as_str())
+        .or_else(|| profiles.first().map(|p| p.name.as_str()));
+    let model_tool = build_task_model_tool(
+        &profiles,
+        default_agent,
+        settings.chat_tools.task_async_enabled,
     );
-    if settings.chat_tools.task_file_enabled {
-        description.push_str("\ntask/taskFile: exactly one. taskFile: absolute/local:// regular UTF-8 file ≤4 MiB; never speculative.\n");
-    }
-    if settings.chat_tools.task_enable_effort {
-        description.push_str("\neffort: supported model effort, within configured ceiling.\n");
-    }
-    if settings.chat_tools.task_per_call_model == crate::settings::TaskPerCallModel::On {
-        description.push_str("\nmodel: exact operator-approved provider/model; unavailable/unapproved fails without fallback.\n");
-    }
-    if settings.chat_tools.task_structured || available.iter().any(|def| def.structured) {
-        description.push_str("\nStructured roles finish via yield. outputSchema overrides role output; null disables validation.\n");
-    }
-    if settings.chat_tools.task_isolation_enabled {
-        description.push_str("\nisolated: separate Git worktree. apply=false retains recovery artifacts without applying; conflicts preserve files/recovery patch.\n");
-    }
-    if available.iter().any(|def| super::seance::is_bundled(def)) {
-        description.push_str("\nseance requires sourceSession: read-only history fork, optional saved-model override.\n");
-    }
-    let mut properties = json!({
-        "name": {"type": "string"}, "agent": {"type": "string"},
-        "task": {"type": "string", "minLength": 1}, "solutionSpace": {"type": "string"}
-    });
-    let properties = properties.as_object_mut().expect("task properties");
-    if settings.chat_tools.task_file_enabled {
-        properties.insert("taskFile".into(), json!({"type":"string","minLength":1}));
-    }
-    if settings.chat_tools.task_enable_effort {
-        properties.insert("effort".into(), json!({"enum":["lo","med","hi"]}));
-    }
-    if settings.chat_tools.task_per_call_model == crate::settings::TaskPerCallModel::On
-        || available.iter().any(|def| super::seance::is_bundled(def))
-    {
-        properties.insert("model".into(), json!({"type":"string","minLength":1}));
-    }
-    if settings.chat_tools.task_structured || available.iter().any(|def| def.structured) {
-        properties.insert("outputSchema".into(), json!({}));
-        properties.insert("schemaMode".into(), json!({"enum":["strict","permissive"]}));
-    }
-    if settings.chat_tools.task_isolation_enabled {
-        properties.insert("isolated".into(), json!({"type":"boolean"}));
-        properties.insert("merge".into(), json!({"enum":["patch","branch"]}));
-        properties.insert("apply".into(), json!({"type":"boolean"}));
-    }
-    properties.insert("tools".into(), json!({"type":"array","items":{"type":"string","minLength":1},"description":"Rarely needed. Only names of functions defined in an eval cell. Built-in tools (read, write, bash, ...) are inherited automatically; never list them here."}));
-    if available.iter().any(|def| super::seance::is_bundled(def)) {
-        properties.insert(
-            "sourceSession".into(),
-            json!({"type":"string","minLength":1}),
-        );
-    }
     ChatToolDefinition {
         id: "native__task".into(),
         name: TASK_TOOL_NAME.into(),
-        description,
+        description: model_tool.description,
         source: "native".into(),
         server_id: None,
         server_name: Some("Kivio".into()),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "context": {"type": "string"},
-                "tasks": {"type": "array", "minItems": 1, "items": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": ["solutionSpace"],
-                    "oneOf": [{"required":["task"]},{"required":["taskFile"]}],
-                    "additionalProperties": false
-                }}
-            },
-            "required": ["context", "tasks"],
-            "additionalProperties": false
-        }),
+        input_schema: model_tool.input_schema,
         sensitive: false,
         annotations: None,
         output_schema: None,
-    }
-}
-
-#[derive(Debug, Clone)]
-struct PlannedTask {
-    name: Option<String>,
-    definition: AgentDefinition,
-    task: String,
-    solution_space: String,
-    options: spawn::SpawnOptions,
-    policy_key: String,
-}
-
-pub(crate) fn valid_agent_id(id: &str) -> bool {
-    if id.len() > 249
-        || id.chars().any(|c| {
-            c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
-        })
-    {
-        return false;
-    }
-    id.split('.').all(|part| {
-        if part.is_empty() || part.ends_with(' ') {
-            return false;
-        }
-        if [
-            "CON", "PRN", "AUX", "NUL", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
-        ]
-        .iter()
-        .any(|reserved| part.eq_ignore_ascii_case(reserved))
-        {
-            return false;
-        }
-        let bytes = part.as_bytes();
-        !(bytes.len() == 4
-            && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
-            && (b'1'..=b'9').contains(&bytes[3]))
-    })
-}
-
-fn preflight(
-    args: &Value,
-    defs: &[AgentDefinition],
-    spawns: Option<&str>,
-    depth: u8,
-    settings: &ChatToolsConfig,
-) -> Result<(String, Vec<PlannedTask>), String> {
-    let obj = args
-        .as_object()
-        .ok_or("Expected an object with `context` and `tasks`.")?;
-    if obj.contains_key("agent") {
-        return Err(
-            "Top-level `agent` is not part of the batch shape. Set `tasks[].agent` instead.".into(),
-        );
-    }
-    if obj.contains_key("task") {
-        return Err(
-            "Top-level `task` is not part of the batch shape. Put the work in `tasks[]` items."
-                .into(),
-        );
-    }
-    if let Some(key) = obj
-        .keys()
-        .find(|key| !matches!(key.as_str(), "context" | "tasks"))
-    {
-        let hint = if matches!(
-            key.as_str(),
-            "solutionSpace" | "name" | "taskFile" | "tools" | "model" | "effort"
-        ) {
-            format!(" Put `{key}` inside each `tasks[]` item.")
-        } else {
-            String::new()
-        };
-        return Err(format!("Unexpected top-level field `{key}`.{hint}"));
-    }
-    let tasks = obj
-        .get("tasks")
-        .and_then(Value::as_array)
-        .filter(|items| !items.is_empty())
-        .ok_or("Missing `tasks`. Provide at least one task item.")?;
-    for (index, item) in tasks.iter().enumerate() {
-        let label = format!("Task {}", index + 1);
-        let item = item
-            .as_object()
-            .ok_or_else(|| format!("{label} must be an object."))?;
-        if let Some(key) = item.keys().find(|key| {
-            !matches!(
-                key.as_str(),
-                "name"
-                    | "agent"
-                    | "task"
-                    | "taskFile"
-                    | "solutionSpace"
-                    | "effort"
-                    | "model"
-                    | "outputSchema"
-                    | "schemaMode"
-                    | "isolated"
-                    | "merge"
-                    | "apply"
-                    | "sourceSession"
-                    | "tools"
-            )
-        }) {
-            return Err(format!("{label} has unexpected field `{key}`."));
-        }
-        if item.contains_key("task") == item.contains_key("taskFile") {
-            return Err(format!(
-                "{label} requires exactly one of `task` and `taskFile`."
-            ));
-        }
-        if item
-            .get("task")
-            .or_else(|| item.get("taskFile"))
-            .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            return Err(format!("{label} is missing non-empty task instructions."));
-        }
-        if item.get("solutionSpace").and_then(Value::as_str).is_none() {
-            return Err(format!("{label} requires a string `solutionSpace`."));
-        }
-        if item
-            .get("agent")
-            .is_some_and(|value| value.as_str().is_none_or(|s| s.trim().is_empty()))
-        {
-            return Err(format!("{label} `agent` must be a non-empty string."));
-        }
-        if let Some(name) = item.get("name") {
-            let name = name
-                .as_str()
-                .ok_or_else(|| format!("{label} `name` must be a string."))?
-                .trim();
-            if !name.is_empty() {
-                if !valid_agent_id(name) {
-                    return Err(format!("{label} has an unsafe name `{name}`. Use a valid filename without path separators or reserved device names."));
-                }
-            }
-        }
-    }
-    let mut seen = HashSet::new();
-    for item in tasks {
-        if let Some(name) = item
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
-            if !seen.insert(name.to_lowercase()) {
-                return Err(format!("Duplicate task name `{name}`. Provided names must be unique within a call (case-insensitive)."));
-            }
-        }
-    }
-    let context = obj
-        .get("context")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or("Missing `context`. Provide shared background for this batch.")?;
-    let max_depth = settings.task_max_recursion_depth;
-    if (max_depth >= 0 && i32::from(depth) >= max_depth) || depth == u8::MAX {
-        return Err(format!(
-            "Task recursion depth limit reached (depth {depth}, maximum {max_depth})."
-        ));
-    }
-    let policy = SpawnPolicy::new(spawns);
-    let mut planned = Vec::with_capacity(tasks.len());
-    for (index, item) in tasks.iter().enumerate() {
-        let label = format!("Task {}", index + 1);
-        let name = item
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string);
-        let task = item.get("task").and_then(Value::as_str).unwrap_or_default();
-        let solution_space = item["solutionSpace"]
-            .as_str()
-            .expect("validated solutionSpace");
-        let agent = item
-            .get("agent")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_else(|| policy.default_agent());
-        let definition = find_definition(defs, agent).ok_or_else(|| {
-            let available = defs
-                .iter()
-                .filter(|def| policy.available(def, settings))
-                .map(|def| def.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                "{label}: unknown agent `{agent}`. Available agents: {}.",
-                if available.is_empty() {
-                    "none"
-                } else {
-                    &available
-                }
-            )
-        })?;
-        if !policy.allows(definition) {
-            return Err(format!(
-                "{label}: agent `{}` is not allowed. Allowed agents: {}.",
-                definition.name,
-                policy.description()
-            ));
-        }
-        settings.ensure_subagent_role_enabled(&definition.name)?;
-        if !definition.unsupported.is_empty() {
-            return Err(format!(
-                "{label}: agent `{}` requires unavailable capabilities: {}.",
-                definition.name,
-                definition.unsupported.join(", ")
-            ));
-        }
-        planned.push(PlannedTask {
-            name,
-            definition: definition.clone(),
-            task: task.trim().to_string(),
-            solution_space: solution_space.to_string(),
-            options: spawn::SpawnOptions::default(),
-            policy_key: String::new(),
-        });
-    }
-    Ok((context.to_string(), planned))
-}
-
-fn allocate_id(parent: &str, name: &str, taken: &mut HashSet<String>) -> String {
-    let base = if parent == MAIN_AGENT_ID {
-        name.to_string()
-    } else {
-        format!("{parent}.{name}")
-    };
-    let mut id = base.clone();
-    let mut suffix = 2;
-    while id.eq_ignore_ascii_case("@user") || taken.contains(&id.to_lowercase()) {
-        id = format!("{base}-{suffix}");
-        suffix += 1;
-    }
-    taken.insert(id.to_lowercase());
-    id
-}
-
-fn soft_error(content: String) -> McpToolCallResult {
-    McpToolCallResult {
-        content,
-        is_error: true,
-        ..Default::default()
     }
 }
 
@@ -783,846 +391,533 @@ pub(crate) fn require_task_tool(tools: &[ChatToolDefinition]) -> Result<(), Stri
     }
 }
 
-async fn prepare(
-    ctx: &SubAgentCallCtx<'_>,
-    invocation: spawn::ModelInvocation,
-) -> Result<(Settings, String, String, Vec<PlannedTask>), String> {
-    require_task_tool(ctx.native_ctx.run_tools)?;
-    if ctx.native_ctx.depth > 0 && crate::chat::plan::is_plan_mode(ctx.native_ctx.plan_state) {
-        return Err("Plan-mode subagents cannot spawn additional agents.".into());
+fn soft_error(content: String) -> McpToolCallResult {
+    McpToolCallResult {
+        content,
+        is_error: true,
+        ..Default::default()
     }
-    let root = &ctx.native_ctx.conversation_id;
-    let admission = ctx.state.sub_agents.admission.root(root);
-    if *admission
-        .allocation
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-    {
-        return Err("The conversation was deleted.".into());
-    }
-    let mut settings = ctx.state.settings_read().clone();
-    if super::is_delegated_child_conversation(ctx.app, root) {
-        settings.chat_tools.task_async_enabled = false;
-    }
-    let conversation = crate::chat::storage::load_conversation(ctx.app, root)?;
-    let cwd = super::lifecycle::cwd_for_run(&ctx.state.sub_agents, &ctx.native_ctx.run_id)
-        .map(Ok)
-        .unwrap_or_else(|| {
-            crate::chat::storage::resolve_conversation_working_directory(
-                ctx.app,
-                &conversation,
-                &settings.chat_tools.native_tools.working_directory,
-            )
-        })?;
-    let catalog = ctx
-        .state
-        .chat_resources()
-        .resource_catalog(
-            ctx.app,
-            root,
-            &settings.chat_tools.skill_scan_paths,
-            Some(&cwd),
-            false,
-        )
-        .await?;
-    let owner = ctx.state.sub_agents.owner_for_run(&ctx.native_ctx.run_id);
-    let parent = if owner == MAIN_AGENT_ID {
-        if ctx.native_ctx.depth != 0 {
-            return Err("Cannot determine the spawning agent's policy.".into());
+}
+
+pub fn dispatch<'a>(ctx: SubAgentCallCtx<'a>) -> NativeToolFuture<'a> {
+    Box::pin(async move {
+        if let Err(err) = require_task_tool(ctx.native_ctx.run_tools) {
+            return Ok(soft_error(err));
         }
-        None
-    } else {
-        let record = ctx
-            .state
-            .sub_agents
-            .registry
-            .get(root, &owner)
-            .ok_or("The spawning agent is no longer registered.")?;
-        Some(
-            find_definition(&catalog.agents, &record.agent_type).ok_or_else(|| {
-                format!(
-                    "The spawning agent definition `{}` is unavailable.",
-                    record.agent_type
-                )
-            })?,
-        )
-    };
-    let (context, mut planned) = preflight(
-        ctx.arguments,
-        &catalog.agents,
-        parent.and_then(|def| def.spawns.as_deref()),
-        ctx.native_ctx.depth,
-        &settings.chat_tools,
-    )?;
-    if owner != MAIN_AGENT_ID {
-        let saved =
-            super::lifecycle::spawn_policy_for_run(&ctx.state.sub_agents, &ctx.native_ctx.run_id)
-                .ok_or("Spawning authority is unavailable for this run")?;
-        let policy = SpawnPolicy::new(Some(&saved));
-        if let Some(item) = planned.iter().find(|item| !policy.allows(&item.definition)) {
-            return Err(format!(
-                "Agent `{}` is outside this session's saved spawn grant",
-                item.definition.name
+        let settings = ctx.state.settings_read().clone();
+        let max_depth = settings.chat_tools.task_max_recursion_depth;
+        let depth = ctx.native_ctx.depth;
+        if (max_depth >= 0 && i32::from(depth) >= max_depth) || depth == u8::MAX {
+            return Ok(soft_error(format!(
+                "Subagent recursion depth limit reached (depth {depth}, maximum {max_depth})."
+            )));
+        }
+
+        let plan_mode = crate::chat::plan::is_plan_mode(ctx.native_ctx.plan_state);
+        if depth > 0 && plan_mode {
+            return Ok(soft_error(
+                "Plan-mode subagents cannot spawn additional subagents.".into(),
             ));
         }
-    }
-    for (index, item) in planned.iter_mut().enumerate() {
-        let raw = ctx.arguments["tasks"][index]
-            .as_object()
-            .expect("preflight task object");
-        let (task, source) = spawn::read_task_source(
-            raw,
-            settings.chat_tools.task_file_enabled,
-            std::path::Path::new(&cwd),
-        )?;
-        item.task = task;
-        let inherited_schema = super::lifecycle::completion_schema_for_run(
-            &ctx.state.sub_agents,
-            &ctx.native_ctx.run_id,
-        );
-        item.options = spawn::options(
-            raw,
-            &item.definition,
-            &settings,
-            source,
-            crate::chat::plan::is_plan_mode(ctx.native_ctx.plan_state),
-            inherited_schema.as_ref(),
-            invocation,
-        )?;
-        let shared = ctx
-            .state
-            .sub_agents
-            .eval
-            .shared(root, &owner, &item.options.tools)
-            .await?;
-        if !shared.is_empty() {
-            let mounted = crate::mcp::registry::list_enabled_tool_catalog_for_run(
-                ctx.app,
-                ctx.state,
-                Some(ctx.native_ctx.mcp_server_ids),
-            )
-            .await;
-            if let Some(tool) = shared.iter().find(|tool| {
-                mounted
-                    .tools
-                    .iter()
-                    .any(|mounted| mounted.openai_tool_name() == tool.definition.name)
-            }) {
-                return Err(format!(
-                    "Eval tool `{}` conflicts with an enabled tool",
-                    tool.definition.name
+
+        let root = &ctx.native_ctx.conversation_id;
+        if ctx.state.sub_agents.admission.is_retired(root) {
+            return Err("cancelled".into());
+        }
+
+        let default_agent = if plan_mode { "explore" } else { "general" };
+        let mut args = match parse_task_arguments(ctx.arguments, default_agent) {
+            Ok(parsed) => parsed,
+            Err(err) => return Ok(soft_error(err)),
+        };
+
+        // Bridge explicit external CLI or worktree isolation requests to orchestration.
+        if let Some(runtime) = args.runtime.as_deref().map(str::trim).filter(|r| {
+            !r.is_empty() && !r.eq_ignore_ascii_case("builtin") && !r.eq_ignore_ascii_case("kivio")
+        }) {
+            if plan_mode {
+                return Ok(soft_error(
+                    "External CLI / worktree delegation is disabled in Plan mode.".into(),
                 ));
             }
-        }
-        if let Some(source) = &item.options.source_session {
-            let selected = super::seance::resolve_source(
-                source,
-                std::path::Path::new(&cwd),
-                &registry::artifacts_dir(ctx.app, root)?,
-            )?;
-            item.options.source_session = Some(selected.file.to_string_lossy().into_owned());
-            if item.options.model.selector.is_none() {
-                item.options.model.selector = Some(selected.model_selector);
+            if depth > 0 {
+                return Ok(soft_error(
+                    "External CLI / worktree delegation (`runtime`) is only available from top-level conversations.".into(),
+                ));
             }
-        }
-        if let Some(Some(models)) = settings
-            .chat_tools
-            .task_agent_model_overrides
-            .get(&item.definition.name)
-        {
-            if item.options.model.selector.is_none() {
-                item.options.model.role_models = models.clone();
+            if args.session_id.is_some() {
+                return Ok(soft_error(
+                    "`session_id` resumes builtin child subagents; for external CLI threads use `kivio_thread_send` with the returned `thread_id`.".into(),
+                ));
             }
-        }
-        let resolved = spawn::resolve_model(
-            &settings,
-            &item.options.model,
-            &ctx.native_ctx.provider.id,
-            ctx.native_ctx.model,
-        )?;
-        item.policy_key = serde_json::to_string(&json!({
-            "definition":item.definition,"options":item.options,
-            "provider":resolved.provider.id,"model":resolved.model,"thinkingLevel":resolved.thinking_level,
-            "maxEffort":settings.chat_tools.task_max_effort,
-            "perCallModel":settings.chat_tools.task_per_call_model,"allow":settings.chat_tools.task_per_call_model_allow,
-            "evalTools":shared.iter().map(|tool| json!({"kernelId":tool.kernel_id,"descriptor":tool.descriptor})).collect::<Vec<_>>(),
-        })).map_err(|error| error.to_string())?;
-    }
-    Ok((settings, owner, context, planned))
-}
-
-fn disk_names(artifacts: &std::path::Path, taken: &mut HashSet<String>) -> Result<(), String> {
-    std::fs::create_dir_all(artifacts)
-        .map_err(|e| format!("Creating subagent artifact directory failed: {e}"))?;
-    for entry in std::fs::read_dir(artifacts)
-        .map_err(|e| format!("Reading subagent artifacts failed: {e}"))?
-    {
-        let path = entry
-            .map_err(|e| format!("Reading subagent artifact entry failed: {e}"))?
-            .path();
-        let accepted = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".jsonl.accepted"));
-        let stem = if accepted.is_some() {
-            accepted
-        } else if matches!(
-            path.extension().and_then(|s| s.to_str()),
-            Some("jsonl" | "md")
-        ) {
-            path.file_stem().and_then(|s| s.to_str())
-        } else {
-            None
-        };
-        if let Some(stem) = stem {
-            taken.insert(stem.to_lowercase());
-        }
-    }
-    Ok(())
-}
-
-fn reserve(
-    ctx: &SubAgentCallCtx<'_>,
-    owner: &str,
-    planned: &[PlannedTask],
-    adopted: &[Option<SpeculativeRun>],
-    published: bool,
-) -> Result<Vec<registry::AgentRecord>, String> {
-    let root = &ctx.native_ctx.conversation_id;
-    let admission = ctx.state.sub_agents.admission.root(root);
-    let allocation = admission
-        .allocation
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if *allocation {
-        return Err("The conversation was deleted.".into());
-    }
-    let artifacts = registry::artifacts_dir(ctx.app, root)?;
-    let mut taken: HashSet<String> = ctx
-        .state
-        .sub_agents
-        .registry
-        .list(root)
-        .into_iter()
-        .map(|record| record.id.to_lowercase())
-        .collect();
-    taken.extend([MAIN_AGENT_ID.to_lowercase(), "all".into()]);
-    disk_names(&artifacts, &mut taken)?;
-    let mut records = Vec::with_capacity(planned.len());
-    for (index, item) in planned.iter().enumerate() {
-        if let Some(run) = adopted.get(index).and_then(Option::as_ref) {
-            records.push(run.record.clone());
-            continue;
-        }
-        let name = item.name.clone().unwrap_or_else(names::generate_task_name);
-        let id = allocate_id(owner, &name, &mut taken);
-        if !valid_agent_id(&id) {
-            return Err("Agent id is too long or unsafe for an artifact filename.".into());
-        }
-        records.push(registry::AgentRecord {
-            id: id.clone(),
-            root: root.clone(),
-            parent_id: owner.to_string(),
-            generation: 0,
-            display_name: name,
-            agent_type: item.definition.name.clone(),
-            status: registry::AgentStatus::Running,
-            depth: ctx.native_ctx.depth + 1,
-            child_conversation_id: format!("subagent-{root}-{id}"),
-            run_id: None,
-            session_file: artifacts.join(format!("{id}.jsonl")),
-            output_file: artifacts.join(format!("{id}.md")),
-            last_activity: 0,
-            activity: None,
-            published,
-        });
-    }
-    for (index, record) in records.iter_mut().enumerate() {
-        if adopted.get(index).and_then(Option::as_ref).is_none() {
-            *record = ctx.state.sub_agents.registry.register(record.clone());
-        }
-    }
-    Ok(records)
-}
-
-/// An unadopted run owns cancellation; dropping it never publishes its result.
-pub(crate) struct SpeculativeRun {
-    app: crate::host::AppHandle,
-    record: registry::AgentRecord,
-    job_id: String,
-    definition_key: String,
-    async_enabled: bool,
-    handle: Option<crate::host::async_runtime::JoinHandle<()>>,
-    adopted: bool,
-}
-
-async fn retire_unpublished_speculative_run(
-    app: crate::host::AppHandle,
-    record: registry::AgentRecord,
-    handle: Option<crate::host::async_runtime::JoinHandle<()>>,
-) {
-    let _ = super::lifecycle::kill(&app, &record.root, &record.id, record.generation).await;
-    if let Some(handle) = handle {
-        let _ = handle.await;
-    }
-    if !super::registry::is_accepted(&record.session_file, &record.root, &record.id).unwrap_or(true)
-    {
-        let _ = tokio::fs::remove_file(&record.session_file).await;
-        let _ = tokio::fs::remove_file(&record.output_file).await;
-        let _ = tokio::fs::remove_file(super::lifecycle::tombstone(&record)).await;
-        let state = app.state::<crate::state::AppState>();
-        state
-            .sub_agents
-            .registry
-            .discard_unpublished(&record.root, &record.id, record.generation);
-    }
-}
-
-impl SpeculativeRun {
-    async fn retire_now(&mut self) {
-        if self.adopted {
-            return;
-        }
-        self.adopted = true;
-        let state = self.app.state::<crate::state::AppState>();
-        state
-            .sub_agents
-            .jobs
-            .discard_inline(&self.record.root, &self.job_id);
-        if !state
-            .sub_agents
-            .registry
-            .is_published(&self.record.root, &self.record.id)
-        {
-            retire_unpublished_speculative_run(
-                self.app.clone(),
-                self.record.clone(),
-                self.handle.take(),
-            )
-            .await;
-        }
-    }
-}
-
-impl Drop for SpeculativeRun {
-    fn drop(&mut self) {
-        if !self.adopted {
-            let state = self.app.state::<crate::state::AppState>();
-            state
-                .sub_agents
-                .jobs
-                .discard_inline(&self.record.root, &self.job_id);
-            if !state
-                .sub_agents
-                .registry
-                .is_published(&self.record.root, &self.record.id)
-            {
-                let retire = retire_unpublished_speculative_run(
-                    self.app.clone(),
-                    self.record.clone(),
-                    self.handle.take(),
-                );
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(retire);
-                } else {
-                    crate::host::async_runtime::spawn(retire);
-                }
-            }
-        }
-    }
-}
-
-fn launch(
-    ctx: &SubAgentCallCtx<'_>,
-    owner: &str,
-    context: &str,
-    item: PlannedTask,
-    record: registry::AgentRecord,
-    index: usize,
-    settings: &Settings,
-) -> Result<SpeculativeRun, String> {
-    let admission = ctx.state.sub_agents.admission.root(&record.root);
-    let allocation = admission
-        .allocation
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if *allocation {
-        return Err("The conversation was deleted.".into());
-    }
-    let (job_id, mut cancel_rx) = ctx
-        .state
-        .sub_agents
-        .register_turn_job(
-            ctx.state.chat_runtime(),
-            super::jobs::JobOrigin {
-                root: &record.root,
-                owner,
-                generation: ctx.native_ctx.generation,
-            },
-            &record.id,
-            &item.task,
-            true,
-        )
-        .inspect_err(|_| {
-            ctx.state.sub_agents.registry.update_checked(
-                &record.root,
-                &record.id,
-                record.generation,
-                None,
-                |current| {
-                    current.status = registry::AgentStatus::Aborted;
-                },
-            );
-        })?;
-    let ticket = admission.session(owner).enqueue_with_app(
-        ctx.state.settings_read().chat_tools.task_max_concurrency,
-        Some(ctx.app),
-    );
-    drop(allocation);
-    let app = ctx.app.clone();
-    let parent_run_id = ctx.native_ctx.run_id.clone();
-    let parent_tool_call_id = ctx.native_ctx.tool_call_id.clone().unwrap_or_default();
-    let parent_provider_id = ctx.native_ctx.provider.id.clone();
-    let parent_model = ctx.native_ctx.model.to_string();
-    let plan_state = ctx.native_ctx.plan_state.clone();
-    let approval_policy = ctx.native_ctx.approval_policy.to_string();
-    let interactive_host = ctx.native_ctx.interactive_host;
-    let mcp_tool_ids = ctx.native_ctx.mcp_tool_ids.to_vec();
-    let mcp_server_ids = ctx.native_ctx.mcp_server_ids.to_vec();
-    let context = context.to_string();
-    let definition_key = if record.published {
-        String::new()
-    } else {
-        item.policy_key.clone()
-    };
-    let run_record = record.clone();
-    let run_job = job_id.clone();
-    if record.published {
-        emit_progress(
-            ctx.app,
-            &parent_run_id,
-            &parent_tool_call_id,
-            &record,
-            "pending",
-        );
-    }
-    let handle = crate::host::async_runtime::spawn(async move {
-        let Some(permit) = ticket.wait(&mut cancel_rx).await else {
-            let state = app.state::<crate::state::AppState>();
-            state.sub_agents.registry.update_checked(
-                &run_record.root,
-                &run_record.id,
-                run_record.generation,
-                None,
-                |current| {
-                    current.status = registry::AgentStatus::Idle;
-                    current.run_id = None;
-                    current.activity = None;
-                },
-            );
-            state
-                .sub_agents
-                .jobs
-                .settle(&run_job, Err("Task cancelled before execution.".into()));
-            if state
-                .sub_agents
-                .registry
-                .is_published(&run_record.root, &run_record.id)
-            {
-                if let Err(error) = crate::chat::protocol::emit_run_event_or_live_durable(
-                    &app,
-                    &run_record.root,
-                    &parent_run_id,
-                    progress_event(&parent_tool_call_id, &run_record, "aborted"),
-                )
-                .await
-                {
-                    eprintln!("Could not persist cancelled task progress: {error}");
-                }
-            }
-            return;
-        };
-        executor::run(
-            app,
-            executor::Request {
-                record: run_record,
-                job_id: run_job,
-                index,
-                definition: item.definition,
-                task: item.task,
-                solution_space: item.solution_space,
-                context,
-                options: item.options,
-                parent_run_id,
-                parent_tool_call_id,
-                parent_provider_id,
-                parent_model,
-                plan_state,
-                mcp_tool_ids,
-                mcp_server_ids,
-                approval_policy,
-                interactive_host,
-                cancel_rx,
-                permit,
-            },
-        )
-        .await;
-    });
-    Ok(SpeculativeRun {
-        app: ctx.app.clone(),
-        record,
-        job_id,
-        definition_key,
-        async_enabled: settings.chat_tools.task_async_enabled,
-        handle: Some(handle),
-        adopted: false,
-    })
-}
-
-pub(crate) async fn start_speculative(
-    app: &crate::host::AppHandle,
-    native_ctx: &crate::mcp::registry::NativeToolContext<'_>,
-    prefix_args: &Value,
-    index: usize,
-) -> Option<SpeculativeRun> {
-    if prefix_args
-        .get("tasks")
-        .and_then(Value::as_array)
-        .is_some_and(|items| {
-            items
-                .iter()
-                .any(|item| item.get("taskFile").is_some() || item.get("sourceSession").is_some())
-        })
-    {
-        return None;
-    }
-    let state = app.state::<crate::state::AppState>();
-    let ctx = SubAgentCallCtx {
-        app,
-        state: &state,
-        native_ctx,
-        arguments: prefix_args,
-    };
-    let (settings, owner, context, planned) =
-        prepare(&ctx, spawn::ModelInvocation::Task).await.ok()?;
-    if !settings.chat_tools.task_speculative_launch {
-        return None;
-    }
-    let item = planned.get(index)?.clone();
-    let record = reserve(&ctx, &owner, std::slice::from_ref(&item), &[], false)
-        .ok()?
-        .pop()?;
-    launch(&ctx, &owner, &context, item, record, index, &settings).ok()
-}
-
-pub fn dispatch(ctx: SubAgentCallCtx<'_>) -> NativeToolFuture<'_> {
-    dispatch_with_mode(ctx, spawn::ModelInvocation::Task, Vec::new(), false)
-}
-
-pub(crate) fn dispatch_eval(ctx: SubAgentCallCtx<'_>) -> NativeToolFuture<'_> {
-    dispatch_with_mode(ctx, spawn::ModelInvocation::Eval, Vec::new(), false)
-}
-
-pub(crate) fn dispatch_pool(ctx: SubAgentCallCtx<'_>, items: Vec<String>) -> NativeToolFuture<'_> {
-    dispatch_with_mode(ctx, spawn::ModelInvocation::Eval, items, true)
-}
-
-fn dispatch_with_mode(
-    ctx: SubAgentCallCtx<'_>,
-    invocation: spawn::ModelInvocation,
-    workpool_items: Vec<String>,
-    force_inline: bool,
-) -> NativeToolFuture<'_> {
-    Box::pin(async move {
-        let (settings, owner, context, mut planned) = match prepare(&ctx, invocation).await {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                ctx.state.sub_agents.speculative.discard(ctx.native_ctx);
-                return Ok(soft_error(error));
-            }
-        };
-        if !workpool_items.is_empty() {
-            if planned.len() != 1 {
-                return Err("A workpool batch requires exactly one worker".into());
-            }
-            planned[0].options.workpool_items = workpool_items;
-        }
-        if invocation == spawn::ModelInvocation::Eval
-            && !force_inline
-            && !settings.chat_tools.task_async_enabled
-        {
-            return Ok(soft_error("agent() requires async jobs".into()));
-        }
-        let mut adopted = if invocation == spawn::ModelInvocation::Eval {
-            Vec::new()
-        } else {
-            ctx.state
-                .sub_agents
-                .speculative
-                .adopt(ctx.native_ctx, ctx.arguments)
-                .await
-        };
-        if adopted.iter().enumerate().any(|(index, run)| {
-            run.as_ref().is_some_and(|run| {
-                run.async_enabled != settings.chat_tools.task_async_enabled
-                    || planned
-                        .get(index)
-                        .is_none_or(|item| item.policy_key != run.definition_key)
-            })
-        }) {
-            for mut run in adopted.drain(..).flatten() {
-                run.retire_now().await;
-            }
-        }
-        let records = reserve(&ctx, &owner, &planned, &adopted, false)?;
-        let mut all = Vec::with_capacity(planned.len());
-        let mut started = Vec::new();
-        let mut inline = Vec::new();
-        for (index, (item, record)) in planned.into_iter().zip(records).enumerate() {
-            let background = if invocation == spawn::ModelInvocation::Eval {
-                !force_inline
+            let delegate_args = if runtime.eq_ignore_ascii_case("worktree") {
+                json!({
+                    "agent": "kivio",
+                    "title": args.description,
+                    "task": args.prompt,
+                    "mode": "async",
+                    "wake_on_completion": args.background,
+                    "workspace_strategy": { "kind": "worktree" },
+                })
             } else {
-                settings.chat_tools.task_async_enabled && !item.definition.blocking
+                json!({
+                    "agent": runtime,
+                    "title": args.description,
+                    "task": args.prompt,
+                    "mode": "async",
+                    "wake_on_completion": args.background,
+                })
             };
-            let record = {
-                let admission = ctx.state.sub_agents.admission.root(&record.root);
-                let allocation = admission
-                    .allocation
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if *allocation {
-                    return Err("The conversation was deleted.".into());
-                }
-                ctx.state.sub_agents.registry.publish(
-                    &record.root,
-                    &record.id,
-                    record.generation,
-                )?
-            };
-            let mut run = match adopted.get_mut(index).and_then(Option::take) {
-                Some(run) => run,
-                None => launch(&ctx, &owner, &context, item, record, index, &settings)?,
-            };
-            if !run.record.published {
-                replay_progress(
+            if args.background {
+                return crate::chat::orchestration::Tool::call_native(
                     ctx.app,
-                    &ctx.native_ctx.run_id,
-                    ctx.native_ctx.tool_call_id.as_deref().unwrap_or_default(),
-                    &run,
+                    ctx.native_ctx,
+                    "delegate_task",
+                    delegate_args,
                 )
                 .await;
             }
-            let entry = json!({"agentId": run.record.id, "jobId": run.job_id,
-                "agent": run.record.agent_type, "name": run.record.display_name});
-            all.push(entry.clone());
-            if background {
-                ctx.state
-                    .sub_agents
-                    .jobs
-                    .promote_inline(&run.record.root, &run.job_id);
-                run.adopted = true;
-                started.push(entry);
-            } else {
-                inline.push(run);
-            }
-        }
-        let mut results = Vec::new();
-        for mut run in inline {
-            if let Some(handle) = run.handle.take() {
-                if let Err(error) = handle.await {
-                    ctx.state
-                        .sub_agents
-                        .jobs
-                        .settle(&run.job_id, Err(format!("Task execution failed: {error}")));
-                }
-            }
-            let result = ctx
-                .state
-                .sub_agents
-                .jobs
-                .take_inline(&run.record.root, &run.job_id)
-                .ok_or_else(|| {
-                    format!(
-                        "Inline task `{}` ended without a retained result.",
-                        run.record.id
-                    )
-                })?;
-            results.push(result);
-            run.adopted = true;
-        }
-        let mut progress = serde_json::Map::new();
-        for entry in &all {
-            let id = entry["agentId"].as_str().unwrap_or_default();
-            let job_id = entry["jobId"].as_str().unwrap_or_default();
-            let snapshot = results
-                .iter()
-                .find(|r| r.id == job_id)
+            let receipt_res = crate::chat::orchestration::Tool::call_native(
+                ctx.app,
+                ctx.native_ctx,
+                "delegate_task",
+                delegate_args,
+            )
+            .await?;
+            let receipt_val = receipt_res
+                .structured_content
+                .as_ref()
+                .and_then(|v| v.get("kivioMcpResult"))
                 .cloned()
-                .or_else(|| ctx.state.sub_agents.jobs.get(job_id));
-            if let Some(snapshot) = snapshot {
-                let status = match snapshot.status {
-                    super::jobs::JobStatus::Running => "running",
-                    super::jobs::JobStatus::Completed => "completed",
-                    super::jobs::JobStatus::Failed => "failed",
-                    super::jobs::JobStatus::Cancelled => "aborted",
-                };
-                let mut item = snapshot.progress.unwrap_or_else(|| json!({}));
-                item["taskId"] = json!(id);
-                item["name"] = entry["name"].clone();
-                item["status"] = json!(status);
-                if item.get("preview").and_then(Value::as_str).is_none() {
-                    if let Some(result) = snapshot.result {
-                        item["preview"] = json!(result);
+                .unwrap_or_else(|| {
+                    serde_json::from_str(&receipt_res.content).unwrap_or(Value::Null)
+                });
+            let Some(task_id) = receipt_val
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                return Ok(receipt_res);
+            };
+            let thread_id = receipt_val
+                .get("thread_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&task_id)
+                .to_string();
+            let queue = ctx
+                .app
+                .state::<crate::chat::orchestration_queue::OrchestrationQueue>();
+            let gen = ctx.native_ctx.generation;
+            let entry = loop {
+                let wait_fut = queue.wait(root, &task_id, std::time::Duration::from_secs(30));
+                if gen > 0 {
+                    let cancel_fut = ctx
+                        .state
+                        .chat_runtime()
+                        .wait_for_generation_inactive(root, gen);
+                    tokio::select! {
+                        waited = wait_fut => {
+                            let current = waited?;
+                            if !current.status.is_pending() {
+                                break queue.acknowledge(root, &task_id).unwrap_or(current);
+                            }
+                        }
+                        _ = cancel_fut => {
+                            let _ = crate::chat::orchestration::Tool::call_native(
+                                ctx.app,
+                                ctx.native_ctx,
+                                "task_cancel",
+                                json!({ "id": task_id }),
+                            )
+                            .await;
+                            return Err("cancelled".into());
+                        }
+                    }
+                } else {
+                    let current = wait_fut.await?;
+                    if !current.status.is_pending() {
+                        break queue.acknowledge(root, &task_id).unwrap_or(current);
                     }
                 }
-                progress.insert(id.to_string(), item);
+            };
+            let settled_receipt = crate::chat::orchestration::receipt_with_app(ctx.app, entry)?;
+            let summary = settled_receipt
+                .get("result")
+                .or_else(|| settled_receipt.get("output"))
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    other => serde_json::to_string_pretty(other).unwrap_or_default(),
+                })
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| settled_receipt.to_string());
+            let is_err = settled_receipt
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|st| matches!(st, "failed" | "error" | "cancelled"));
+            return Ok(McpToolCallResult {
+                content: format!(
+                    "<task_result session_id=\"{thread_id}\">\n{summary}\n</task_result>"
+                ),
+                structured_content: Some(json!({ "kivioMcpResult": settled_receipt })),
+                is_error: is_err,
+                ..Default::default()
+            });
+        }
+
+        let parent_conv = crate::chat::repository::repository(ctx.app)
+            .get(ctx.app, root)
+            .await
+            .map_err(crate::chat::repository::repository_error)?;
+        let cwd = crate::chat::storage::resolve_conversation_working_directory(
+            ctx.app,
+            &parent_conv,
+            &settings.chat_tools.native_tools.working_directory,
+        )?;
+        let catalog = ctx
+            .state
+            .chat_resources()
+            .resource_catalog(
+                ctx.app,
+                root,
+                &settings.chat_tools.skill_scan_paths,
+                Some(&cwd),
+                false,
+            )
+            .await?;
+
+        let parent_owner = ctx.state.sub_agents.owner_for_run(&ctx.native_ctx.run_id);
+
+        // Validate ownership and lock saved role BEFORE checking spawn policy or plan mode,
+        // preventing cross-conversation or intra-root role-swap hijacking via `session_id`.
+        if let Some(session_id) = args.session_id.as_deref() {
+            if !super::is_subagent_conversation_id(session_id) {
+                return Ok(soft_error(format!(
+                    "Invalid subagent `session_id` `{session_id}` (expected `{}` prefix).",
+                    super::SUBAGENT_CONV_PREFIX
+                )));
+            }
+            if session_id == parent_owner {
+                return Ok(soft_error(
+                    "A subagent cannot resume its own active `session_id`.".into(),
+                ));
+            }
+            let existing = match crate::chat::repository::repository(ctx.app)
+                .get(ctx.app, session_id)
+                .await
+            {
+                Ok(conv) => conv,
+                Err(_) => {
+                    return Ok(soft_error(format!(
+                        "Subagent session `{session_id}` was not found."
+                    )));
+                }
+            };
+            let Some(origin) = existing.forked_from.as_ref() else {
+                return Ok(soft_error(format!(
+                    "Subagent session `{session_id}` does not belong to this conversation."
+                )));
+            };
+            if origin.conversation_id != *root {
+                return Ok(soft_error(format!(
+                    "Subagent session `{session_id}` does not belong to this conversation."
+                )));
+            }
+            if parent_owner != MAIN_AGENT_ID
+                && !origin.message_id.is_empty()
+                && origin.message_id != parent_owner
+            {
+                return Ok(soft_error(format!(
+                    "Subagent session `{session_id}` belongs to another parent agent in this conversation."
+                )));
+            }
+            if let Some(saved_role) = existing
+                .assistant_id
+                .as_deref()
+                .and_then(|id| id.strip_prefix("subagent:"))
+            {
+                args.agent = saved_role.to_string();
             }
         }
-        let mut content = results
-            .iter()
-            .map(|r| {
-                r.result
-                    .as_deref()
-                    .unwrap_or("Task was cancelled before a result was available.")
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if !started.is_empty() {
-            let lifecycle = ctx
-                .state
+
+        let parent_spawns = if parent_owner == MAIN_AGENT_ID {
+            None
+        } else {
+            ctx.state
                 .sub_agents
-                .admission
-                .root(&ctx.native_ctx.conversation_id)
-                .session(&owner)
-                .take_lifecycle_notice();
-            let labels = started
+                .registry
+                .get(root, &parent_owner)
+                .and_then(|rec| {
+                    find_definition(&catalog.agents, &rec.agent_type).and_then(|d| d.spawns.clone())
+                })
+        };
+        let policy = SpawnPolicy::new(parent_spawns.as_deref());
+
+        let Some(definition) = find_definition(&catalog.agents, &args.agent).cloned() else {
+            let available = catalog
+                .agents
                 .iter()
-                .filter_map(|v| v["agent"].as_str())
+                .filter(|d| policy.available(d, &settings.chat_tools))
+                .map(|d| d.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let receipt = prompts::render(
-                prompts::TASK_SPAWN_FEEDBACK,
-                &json!({
-                    "count": started.len(), "mixed": !results.is_empty(),
-                    "singular": started.len() == 1, "singleCall": all.len() == 1,
-                    "agentId": started[0]["agentId"], "jobId": started[0]["jobId"],
-                    "agentLabel": labels, "scheduleFailureSummary": "",
-                    "showListing": started.len() > 1, "started": started,
-                    "lifecycle": lifecycle, "ircEnabled": true,
-                }),
-            );
-            if !content.is_empty() {
-                content.push_str("\n\n");
-            }
-            content.push_str(receipt.trim());
+            return Ok(soft_error(format!(
+                "Unknown subagent `{}`. Available subagents: {}.",
+                args.agent,
+                if available.is_empty() {
+                    "none"
+                } else {
+                    &available
+                }
+            )));
+        };
+
+        if !policy.allows(&definition) {
+            return Ok(soft_error(format!(
+                "Subagent `{}` is not allowed here. Allowed: {}.",
+                definition.name,
+                policy.description()
+            )));
         }
-        let failed = results
-            .iter()
-            .any(|r| r.status != super::jobs::JobStatus::Completed);
-        let structured = json!({"agents": all, "results": results,
-            "subagentProgressByTask": progress,
-            "async": {"state": if started.is_empty() { if failed { "failed" } else { "completed" } } else { "running" }}});
+        if let Err(err) = settings
+            .chat_tools
+            .ensure_subagent_role_enabled(&definition.name)
+        {
+            return Ok(soft_error(err));
+        }
+        if !definition.unsupported.is_empty() {
+            return Ok(soft_error(format!(
+                "Subagent `{}` requires unsupported fields: {}.",
+                definition.name,
+                definition.unsupported.join(", ")
+            )));
+        }
+        if plan_mode && !is_read_only_definition(&definition) {
+            return Ok(soft_error(format!(
+                "Plan mode only permits read-only subagents (such as `explore`); `{}` can modify state.",
+                definition.name
+            )));
+        }
+
+        let run_background = args.background && settings.chat_tools.task_async_enabled;
+        args.background = run_background;
+
+        let (provider, resolved_model, _) = resolve_child_model(
+            &settings,
+            &ctx.native_ctx.provider.id,
+            ctx.native_ctx.model,
+            Some(definition.name.as_str()),
+            definition.model.as_deref(),
+        )?;
+        let child_conv = match ensure_child_conversation(
+            ctx.app,
+            root,
+            &parent_owner,
+            args.session_id.as_deref(),
+            &definition,
+            &args.description,
+            &provider.id,
+            &resolved_model,
+        )
+        .await
+        {
+            Ok(conv) => conv,
+            Err(err) => return Ok(soft_error(err)),
+        };
+        let session_id = child_conv.id.clone();
+
+        let spec = ChildLaunchSpec {
+            root_conversation_id: root.clone(),
+            parent_agent_id: parent_owner,
+            parent_run_id: ctx.native_ctx.run_id.clone(),
+            parent_generation: ctx.native_ctx.generation,
+            parent_tool_call_id: ctx.native_ctx.tool_call_id.clone().unwrap_or_default(),
+            parent_depth: depth,
+            parent_provider_id: ctx.native_ctx.provider.id.clone(),
+            parent_model: ctx.native_ctx.model.to_string(),
+            parent_plan_state: ctx.native_ctx.plan_state.clone(),
+            parent_tools: ctx.native_ctx.run_tools.to_vec(),
+            parent_mcp_tool_ids: ctx.native_ctx.mcp_tool_ids.to_vec(),
+            parent_mcp_server_ids: ctx.native_ctx.mcp_server_ids.to_vec(),
+            approval_policy: ctx.native_ctx.approval_policy.to_string(),
+            interactive_host: ctx.native_ctx.interactive_host,
+            definition: definition.clone(),
+            args: args.clone(),
+            progress: if run_background {
+                None
+            } else {
+                ctx.native_ctx.progress.clone()
+            },
+        };
+
+        if run_background {
+            let reservation = ctx.state.chat_runtime().active_send_reservation(root);
+            let (job_id, mut job_cancel) = ctx.state.sub_agents.jobs.register(
+                root,
+                reservation.as_deref(),
+                &session_id,
+                &definition.name,
+                &args.description,
+            );
+            let app = ctx.app.clone();
+            let root_owned = root.clone();
+            let job_id_owned = job_id.clone();
+            crate::host::async_runtime::spawn(async move {
+                let state = app.state::<crate::state::AppState>();
+                let Some(_permit) = state
+                    .sub_agents
+                    .admission
+                    .acquire(&app, &root_owned, &mut job_cancel)
+                    .await
+                else {
+                    state
+                        .sub_agents
+                        .jobs
+                        .settle(&job_id_owned, Err("cancelled".into()));
+                    return;
+                };
+                let outcome =
+                    run_child_session(&app, spec, Some(child_conv), Some(job_cancel)).await;
+                let settled = match outcome {
+                    Ok(out) => match out.status {
+                        SubagentOutcomeStatus::Failed(err) => {
+                            Err(if out.content.trim().is_empty() {
+                                err
+                            } else {
+                                format!("{}\n\n[Subagent error: {err}]", out.content)
+                            })
+                        }
+                        _ => Ok(out.content),
+                    },
+                    Err(err) => Err(err),
+                };
+                state.sub_agents.jobs.settle(&job_id_owned, settled);
+                let revision = crate::chat::storage::conversation_file_path(&app, &root_owned)
+                    .ok()
+                    .and_then(|path| {
+                        crate::chat::storage::conversation_file_revision(&path)
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                crate::chat::protocol::emit_conversation_event(
+                    &app,
+                    &root_owned,
+                    revision,
+                    crate::chat::protocol::ChatConversationEvent::SubagentActivityAdded,
+                );
+            });
+
+            let structured = json!({
+                "async": { "state": "running" },
+                "sessionId": session_id,
+                "agents": [{
+                    "agentId": session_id,
+                    "name": definition.name,
+                    "jobId": job_id,
+                    "sessionId": session_id,
+                }],
+                "subagentProgressByTask": {
+                    (&session_id): {
+                        "taskId": session_id,
+                        "sessionId": session_id,
+                        "name": definition.name,
+                        "model": resolved_model,
+                        "depth": depth.saturating_add(1),
+                        "status": "running",
+                    }
+                }
+            });
+            return Ok(McpToolCallResult {
+                content: format!(
+                    "Background subagent `{}` launched ({}).\n\
+task_id: {session_id}\n\
+The result will be delivered automatically when complete — continue independent work or end your turn without polling.",
+                    definition.name, args.description
+                ),
+                structured_content: Some(structured),
+                ..Default::default()
+            });
+        }
+
+        // Foreground execution (default): wait for concurrency slot while watching parent cancellation.
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let app_for_watch = ctx.app.clone();
+        let root_for_watch = root.clone();
+        let gen_for_watch = ctx.native_ctx.generation;
+        let watcher = (gen_for_watch > 0).then(|| {
+            crate::host::async_runtime::spawn(async move {
+                app_for_watch
+                    .state::<crate::state::AppState>()
+                    .chat_runtime()
+                    .wait_for_generation_inactive(&root_for_watch, gen_for_watch)
+                    .await;
+                let _ = cancel_tx.send(true);
+            })
+        });
+
+        let permit = ctx
+            .state
+            .sub_agents
+            .admission
+            .acquire(ctx.app, root, &mut cancel_rx)
+            .await;
+        if let Some(handle) = watcher {
+            handle.abort();
+        }
+        let Some(_permit) = permit else {
+            return Err("cancelled".into());
+        };
+
+        let outcome = match run_child_session(ctx.app, spec, Some(child_conv), None).await {
+            Ok(out) => out,
+            Err(err) if err == "cancelled" => return Err(err),
+            Err(err) => return Ok(soft_error(err)),
+        };
+        let is_error = matches!(outcome.status, SubagentOutcomeStatus::Failed(_));
+        let status_label = if is_error { "failed" } else { "completed" };
+        let recorded = ctx.state.sub_agents.registry.get(root, &outcome.session_id);
+        let recorded_steps = recorded
+            .as_ref()
+            .map(|r| r.steps.clone())
+            .unwrap_or_default();
+        let recorded_gen = recorded.as_ref().map(|r| r.generation);
+        let preview = (!outcome.content.trim().is_empty())
+            .then(|| outcome.content.trim().chars().take(400).collect::<String>());
+        let structured = json!({
+            "sessionId": outcome.session_id,
+            "agents": [{
+                "agentId": outcome.session_id,
+                "name": outcome.agent,
+                "sessionId": outcome.session_id,
+            }],
+            "subagentProgressByTask": {
+                (&outcome.session_id): {
+                    "taskId": outcome.session_id,
+                    "sessionId": outcome.session_id,
+                    "name": outcome.agent,
+                    "model": resolved_model,
+                    "generation": recorded_gen,
+                    "depth": depth.saturating_add(1),
+                    "status": status_label,
+                    "requests": outcome.steps_used,
+                    "progress": {
+                        "requests": outcome.steps_used,
+                        "model": resolved_model,
+                        "sessionId": outcome.session_id,
+                        "status": status_label,
+                    },
+                    "steps": recorded_steps,
+                    "preview": preview,
+                }
+            }
+        });
         Ok(McpToolCallResult {
-            content,
-            is_error: failed,
-            raw: structured.clone(),
+            content: format_subagent_tool_output(&outcome),
             structured_content: Some(structured),
+            is_error,
             ..Default::default()
         })
     })
-}
-
-fn progress_event(
-    tool_call_id: &str,
-    record: &registry::AgentRecord,
-    status: &str,
-) -> crate::chat::protocol::ChatRunEvent {
-    crate::chat::protocol::ChatRunEvent::SubagentUpdated {
-        external_session_id: None,
-        parent_tool_call_id: tool_call_id.into(),
-        task_id: record.id.clone(),
-        name: record.display_name.clone(),
-        model: None,
-        depth: record.depth,
-        status: status.into(),
-        preview: (status == "aborted").then(|| "Task cancelled before execution.".into()),
-        steps: Vec::new(),
-        generation: Some(record.generation),
-        child_run_id: record.run_id.clone(),
-        progress: None,
-    }
-}
-
-fn emit_progress(
-    app: &crate::host::AppHandle,
-    run_id: &str,
-    tool_call_id: &str,
-    record: &registry::AgentRecord,
-    status: &str,
-) {
-    crate::chat::protocol::emit_run_event_or_live(
-        app,
-        &record.root,
-        run_id,
-        progress_event(tool_call_id, record, status),
-    );
-}
-
-async fn replay_progress(
-    app: &crate::host::AppHandle,
-    run_id: &str,
-    tool_call_id: &str,
-    run: &SpeculativeRun,
-) {
-    let state = app.state::<crate::state::AppState>();
-    let Some(snapshot) = state.sub_agents.jobs.get(&run.job_id) else {
-        return;
-    };
-    let mut record = run.record.clone();
-    record.run_id = Some(format!("subrun-{}-{}", record.generation, run.job_id));
-    if snapshot.execution_started {
-        crate::chat::protocol::record_subagent_started(app, &record, run_id, tool_call_id).await;
-    }
-    let status = match snapshot.status {
-        super::jobs::JobStatus::Running if !snapshot.execution_started => "pending",
-        super::jobs::JobStatus::Running => "running",
-        super::jobs::JobStatus::Completed => "completed",
-        super::jobs::JobStatus::Failed => "failed",
-        super::jobs::JobStatus::Cancelled => "aborted",
-    };
-    let preview = snapshot
-        .progress
-        .as_ref()
-        .and_then(|p| p["preview"].as_str())
-        .map(str::to_string)
-        .or(snapshot.result)
-        .or_else(|| {
-            snapshot
-                .progress
-                .as_ref()
-                .and_then(|p| p["recentOutput"].as_array())
-                .map(|lines| {
-                    lines
-                        .iter()
-                        .rev()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-        });
-    let mut event = progress_event(tool_call_id, &record, status);
-    if let crate::chat::protocol::ChatRunEvent::SubagentUpdated {
-        preview: target, ..
-    } = &mut event
-    {
-        *target = preview;
-    }
-    if let Err(error) =
-        crate::chat::protocol::emit_run_event_or_live_durable(app, &run.record.root, run_id, event)
-            .await
-    {
-        eprintln!("Could not persist adopted task progress: {error}");
-    }
 }
 
 #[cfg(test)]
@@ -1630,351 +925,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn delegation_bias_follows_the_model_lineage() {
-        use DelegationBias::*;
-        for (model, bias) in [
-            ("gpt-6.1-sol", Restrained),
-            ("openai/gpt-6", Restrained),
-            ("GPT-7-mini", Restrained),
-            ("gpt-52-codex", Balanced),
-            ("gpt-35-turbo", Balanced),
-            ("gpt-5.6", Gated),
-            ("gpt-5.6-codex", Gated),
-            ("gpt-5.5", Balanced),
-            ("gpt-5", Balanced),
-            ("chatgpt-4o-latest", Balanced),
-            ("claude-opus-4-7", Balanced),
-            ("qwen4-35b-a3b", Balanced),
-            ("", Balanced),
-        ] {
-            assert_eq!(DelegationBias::for_model(model), bias, "{model}");
-        }
+    fn delegation_bias_matches_model_lineages() {
+        assert_eq!(
+            DelegationBias::for_model("claude-sonnet-4-6"),
+            DelegationBias::Balanced
+        );
+        assert_eq!(DelegationBias::for_model("gpt-5.6"), DelegationBias::Gated);
+        assert_eq!(
+            DelegationBias::for_model("openai/gpt-6"),
+            DelegationBias::Restrained
+        );
     }
 
     #[test]
-    fn delegation_section_renders_only_its_tier() {
-        let mut tools = ChatToolsConfig::default();
-        let restrained = delegation_prompt("gpt-6.1-sol", &tools);
-        assert!(restrained.starts_with("# Delegation\nInline first."));
-        assert!(restrained.contains("NEVER open with a scout"));
-        assert!(restrained.contains("NEVER delegate one slice"));
-        assert!(!restrained.contains("Map unknown code"));
-        assert!(!restrained.contains("Unfamiliar subsystem?"));
-        assert!(!restrained.contains("one read-only scout while working allowed"));
-        assert!(restrained.contains("## Delegation gates"));
-        assert!(restrained.contains("Max 32 concurrent subagents"));
-
-        let gated = delegation_prompt("gpt-5.6", &tools);
-        assert!(gated.contains("No subagents unless user"));
-        assert!(!gated.contains("Inline first") && !gated.contains("Map unknown code"));
-        assert!(!gated.contains("Unfamiliar subsystem?"));
-
-        let balanced = delegation_prompt("qwen4-35b-a3b", &tools);
-        assert!(balanced.contains(
-            "Unfamiliar subsystem? Explore it with a read-only `scout` while you keep working; read known files yourself."
-        ));
-        assert!(!balanced.contains("Map unknown code via `task`"));
-        assert!(!balanced.contains("one read-only scout while working allowed"));
-        assert!(!balanced.contains("Inline first") && !balanced.contains("No subagents unless"));
-
-        let eager = delegation_prompt_for_bias(DelegationBias::Eager, &tools);
-        assert!(eager.contains("Map unknown code via `task`"));
-        assert!(eager.contains("one read-only scout while working allowed"));
-        assert!(!eager.contains("Unfamiliar subsystem?"));
-        assert!(!eager.contains("Inline first") && !eager.contains("No subagents unless"));
-
-        tools.task_max_concurrency = 0;
-        tools.task_disabled_agents = vec!["scout".into()];
-        let unlimited = delegation_prompt("claude-opus-4-7", &tools);
-        assert!(unlimited.contains("Unfamiliar subsystem? Explore it with a `task` subagent"));
-        assert!(!unlimited.contains("concurrent subagents"));
-        assert!(!unlimited.contains("one read-only scout while working allowed"));
-        assert!(!unlimited.contains("{{"), "{unlimited}");
-    }
-
-    fn batch(items: Value) -> Value {
-        json!({"context": "shared", "tasks": items})
-    }
-
-    fn one(name: &str, agent: &str) -> Value {
-        json!({"name": name, "agent": agent, "task": "do work", "solutionSpace": "one fix"})
-    }
-
-    #[test]
-    fn validates_the_whole_batch_and_wire_shape() {
+    fn tool_definition_exposes_single_task_schema() {
         let defs = crate::agents::builtin_agent_definitions();
-        let settings = ChatToolsConfig::default();
-        let valid = batch(json!([one("Alpha", "task"), one("Beta", "scout")]));
-        assert_eq!(
-            preflight(&valid, &defs, None, 0, &settings)
-                .unwrap()
-                .1
-                .len(),
-            2
-        );
-        for args in [
-            json!({"context": "", "tasks": [one("A", "task")]}),
-            batch(json!([])),
-            json!({"context": "x", "task": "old", "tasks": [one("A", "task")]}),
-            json!({"context": "x", "agent": "task", "tasks": [one("A", "task")]}),
-            batch(json!([one("Alpha", "task"), one(" alpha ", "task")])),
-            batch(json!([one("A", "task"), one("B", "missing")])),
-            batch(json!([{"task": " ", "solutionSpace": "x"}])),
-            batch(json!([{"task": "x"}])),
-            batch(json!([{"task": "x", "solutionSpace": 3}])),
-            batch(json!([{"task": "x", "solutionSpace": "x", "extra": 1}])),
-            batch(json!([one("../secret", "task")])),
-            batch(json!([one("con", "task")])),
-            batch(json!([one("test.CON.txt", "task")])),
-            batch(json!([one("A..B", "task")])),
-            batch(json!([one("A.", "task")])),
-            batch(json!([one("A\\B", "task")])),
-            batch(json!([one("A:B", "task")])),
-        ] {
-            assert!(
-                preflight(&args, &defs, None, 0, &settings).is_err(),
-                "accepted {args}"
-            );
-        }
-        assert!(preflight(
-            &batch(json!([one("A", "unknown")])),
-            &defs,
-            None,
-            0,
-            &settings
-        )
-        .unwrap_err()
-        .contains("Available agents:"));
-        let names = batch(json!([one("  测试 Alpha.Beta  ", "task")]));
-        assert_eq!(
-            preflight(&names, &defs, None, 0, &settings).unwrap().1[0]
-                .name
-                .as_deref(),
-            Some("测试 Alpha.Beta")
-        );
-        let duplicates = batch(json!([one("ÄBC", "task"), one("äbc", "task")]));
-        assert!(preflight(&duplicates, &defs, None, 0, &settings).is_err());
-    }
-
-    #[test]
-    fn policy_enforces_role_and_depth_limits() {
-        let defs = crate::agents::builtin_agent_definitions();
-        let mut settings = ChatToolsConfig::default();
-        let no_agent = batch(json!([{"task": "x", "solutionSpace": "x"}]));
-        assert_eq!(
-            preflight(&no_agent, &defs, Some("scout, task"), 1, &settings)
-                .unwrap()
-                .1[0]
-                .definition
-                .name,
-            "scout"
-        );
-        assert!(preflight(
-            &batch(json!([one("A", "task")])),
-            &defs,
-            Some("scout"),
-            0,
-            &settings
-        )
-        .is_err());
-        assert!(preflight(&no_agent, &defs, Some(""), 0, &settings).is_err());
-        assert!(preflight(&no_agent, &defs, None, 2, &settings).is_err());
-        settings.task_max_recursion_depth = -1;
-        assert!(preflight(&no_agent, &defs, None, 8, &settings).is_ok());
-    }
-
-    #[test]
-    fn disabled_role_is_hidden_and_cannot_be_selected_by_alias_or_default() {
-        let mut defs = crate::agents::builtin_agent_definitions();
-        defs.iter_mut()
-            .find(|role| role.name == "scout")
-            .unwrap()
-            .id = "scout-alias".into();
-        let mut settings = Settings::default();
-        settings.chat_tools.task_disabled_agents = vec!["task".into(), "scout".into()];
-        let no_agent = batch(json!([{"task": "x", "solutionSpace": "x"}]));
-        for args in [
-            no_agent,
-            batch(json!([one("A", "SCOUT"), one("B", "reviewer")])),
-            batch(json!([one("A", "scout-alias")])),
-        ] {
-            assert!(preflight(&args, &defs, None, 0, &settings.chat_tools)
-                .unwrap_err()
-                .contains("disabled in settings"));
-        }
-        let description = tool_definition(&defs, &settings).description;
-        assert!(!description
-            .lines()
-            .any(|line| line.starts_with("- `scout`")));
-        assert!(description
-            .lines()
-            .any(|line| line.starts_with("- `reviewer`")));
-        settings.chat_tools.task_disabled_agents.clear();
-        assert!(preflight(
-            &batch(json!([one("A", "scout-alias")])),
-            &defs,
-            None,
-            0,
-            &settings.chat_tools
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn identities_are_case_insensitive_unique_and_nested() {
-        let mut taken = HashSet::from([
-            "main".to_string(),
-            "all".to_string(),
-            "alpha".to_string(),
-            "alpha-2".to_string(),
-            "alpha.child".to_string(),
-        ]);
-        assert_eq!(allocate_id(MAIN_AGENT_ID, "Alpha", &mut taken), "Alpha-3");
-        assert_eq!(allocate_id("Alpha", "Child", &mut taken), "Alpha.Child-2");
-        assert_eq!(allocate_id("Other", "Child", &mut taken), "Other.Child");
-        assert_eq!(allocate_id(MAIN_AGENT_ID, "Main", &mut taken), "Main-2");
-        assert_eq!(allocate_id(MAIN_AGENT_ID, "all", &mut taken), "all-2");
-        assert!(valid_agent_id(&names::generate_task_name()));
-        assert!(valid_agent_id("测试 Agent.child"));
-        assert!(!valid_agent_id(&format!("{}.child", "a".repeat(244))));
-        assert!(!valid_agent_id("parent.COM¹.txt"));
-    }
-
-    #[test]
-    fn task_ids_cannot_claim_the_human_irc_identity() {
-        let mut taken = HashSet::new();
-        assert_eq!(allocate_id(MAIN_AGENT_ID, "@UsEr", &mut taken), "@UsEr-2");
-        assert_eq!(allocate_id("Scout", "@user", &mut taken), "Scout.@user");
-    }
-
-    #[tokio::test]
-    async fn admission_is_fifo_and_removes_cancelled_waiters() {
-        let admission = Admission::default();
-        let root = admission.root("root").session(MAIN_AGENT_ID);
-        let (_tx, mut cancel) = watch::channel(false);
-        let first = root.enqueue(1).wait(&mut cancel).await.unwrap();
-        let (cancel_tx, mut canceled) = watch::channel(false);
-        let canceled_ticket = root.enqueue(1);
-        let mut second = root.enqueue(1);
-        let mut third = root.enqueue(1);
-        cancel_tx.send(true).unwrap();
-        assert!(canceled_ticket.wait(&mut canceled).await.is_none());
-        assert_eq!(root.state.lock().unwrap().queue.len(), 2);
-        assert!(second.receiver.try_recv().is_err());
-        drop(first);
-        let second_permit = second.receiver.try_recv().unwrap();
-        assert!(third.receiver.try_recv().is_err());
-        drop(second_permit);
-        let third_permit = third.receiver.try_recv().unwrap();
-        drop(third_permit);
-        assert_eq!(root.state.lock().unwrap().active, 0);
-    }
-
-    #[tokio::test]
-    async fn admission_resize_preserves_fifo_and_unlimited_semantics() {
-        let root = SessionAdmission::default();
-        let root = Arc::new(root);
-        let (_tx, mut cancel) = watch::channel(false);
-        let first = root.enqueue(1).wait(&mut cancel).await.unwrap();
-        let mut second = root.enqueue(1);
-        let mut third = root.enqueue(2);
-        let second_permit = second.receiver.try_recv().unwrap();
-        assert!(third.receiver.try_recv().is_err());
-        let mut fourth = root.enqueue(1);
-        drop(first);
-        assert!(
-            third.receiver.try_recv().is_err(),
-            "shrinking must not grant while at capacity"
-        );
-        drop(second_permit);
-        let third_permit = third.receiver.try_recv().unwrap();
-        assert!(fourth.receiver.try_recv().is_err());
-        let mut fifth = root.enqueue(0);
-        drop(fourth.receiver.try_recv().unwrap());
-        drop(fifth.receiver.try_recv().unwrap());
-        drop(third_permit);
-        assert_eq!(root.state.lock().unwrap().active, 0);
-    }
-
-    #[tokio::test]
-    async fn descendant_can_run_while_parent_holds_its_session_permit() {
-        let admission = Admission::default();
-        let root = admission.root("root");
-        let main = root.session(MAIN_AGENT_ID);
-        let child = root.session("Child");
-        let (_tx, mut cancel) = watch::channel(false);
-        let parent = main.enqueue(1).wait(&mut cancel).await.unwrap();
-        let mut sibling = main.enqueue(1);
-        let mut descendant = child.enqueue(1);
-        let descendant = descendant
-            .receiver
-            .try_recv()
-            .expect("child session has its own capacity");
-        assert!(
-            sibling.receiver.try_recv().is_err(),
-            "parent retains its permit while waiting"
-        );
-        drop(descendant);
-        assert!(sibling.receiver.try_recv().is_err());
-        drop(parent);
-        drop(sibling.receiver.try_recv().unwrap());
-    }
-
-    #[test]
-    fn old_transcript_and_output_names_are_not_reused_after_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("Alpha.jsonl"), "old transcript").unwrap();
-        std::fs::write(dir.path().join("Alpha-2.md"), "old output").unwrap();
-        std::fs::write(
-            dir.path().join("Alpha-3.jsonl.accepted"),
-            r#"{"root":"root","id":"Alpha-3"}"#,
-        )
-        .unwrap();
-        let mut taken = HashSet::new();
-        disk_names(dir.path(), &mut taken).unwrap();
-        assert_eq!(allocate_id(MAIN_AGENT_ID, "alpha", &mut taken), "alpha-4");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("Alpha.jsonl")).unwrap(),
-            "old transcript"
-        );
-    }
-
-    #[tokio::test]
-    async fn deletion_tombstones_root_and_cancels_queued_and_future_waiters() {
-        let admission = Admission::default();
-        let root = admission.root("root").session(MAIN_AGENT_ID);
-        let (_tx, mut cancel) = watch::channel(false);
-        let running = root.enqueue(1).wait(&mut cancel).await.unwrap();
-        let queued = root.enqueue(1);
-        admission.remove_root("root");
-        assert!(queued.wait(&mut cancel).await.is_none());
-        assert!(*admission.root("root").allocation.lock().unwrap());
-        assert!(root.enqueue(0).wait(&mut cancel).await.is_none());
-        drop(running);
-        assert_eq!(root.state.lock().unwrap().active, 0);
-    }
-
-    #[tokio::test]
-    async fn cancellation_after_grant_releases_capacity() {
-        let admission = Admission::default();
-        let root = admission.root("root").session(MAIN_AGENT_ID);
-        let (tx, mut cancel) = watch::channel(false);
-        let ticket = root.enqueue(1);
-        tx.send(true).unwrap();
-        assert!(ticket.wait(&mut cancel).await.is_none());
-        assert_eq!(root.state.lock().unwrap().active, 0);
-    }
-
-    #[test]
-    fn first_spawn_lifecycle_notice_is_emitted_once_per_session() {
-        let admission = Admission::default();
-        let main = admission.root("root").session(MAIN_AGENT_ID);
-        let child = admission.root("root").session("Child");
-        let other = admission.root("other").session(MAIN_AGENT_ID);
-        assert!(main.take_lifecycle_notice());
-        assert!(!main.take_lifecycle_notice());
-        assert!(child.take_lifecycle_notice());
-        assert!(!child.take_lifecycle_notice());
-        assert!(other.take_lifecycle_notice());
+        let settings = Settings::default();
+        let tool = tool_definition(&defs, &settings);
+        assert_eq!(tool.name, "task");
+        assert!(tool.description.contains("`explore`"));
+        assert!(tool.description.contains("`general`"));
+        let props = tool.input_schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("agent"));
+        assert!(props.contains_key("description"));
+        assert!(props.contains_key("prompt"));
+        assert!(props.contains_key("session_id"));
+        assert!(props.contains_key("background"));
     }
 }

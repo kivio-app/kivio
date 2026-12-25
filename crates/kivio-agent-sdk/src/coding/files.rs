@@ -1,10 +1,10 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex, OnceLock},
-    time::UNIX_EPOCH,
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use schemars::JsonSchema;
@@ -13,7 +13,274 @@ use serde_json::{json, Value};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use super::{MAX_READ_FILE_BYTES, TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_MAX_LINES};
+use super::{
+    instructions::discover_subdirectory_instructions, MAX_READ_FILE_BYTES, TOOL_OUTPUT_MAX_BYTES,
+    TOOL_OUTPUT_MAX_LINES,
+};
+
+/// Session-scoped file read & freshness ledger. Prevents blind overwrites of
+/// unread existing files, catches concurrent external edits since the last read,
+/// and surfaces nested subdirectory `AGENTS.md` / `CLAUDE.md` files once on read.
+#[derive(Debug, Default)]
+pub struct FileReadTracker {
+    inner: Mutex<FileReadTrackerState>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RecordedFileRead {
+    hash: u64,
+    fully_read: bool,
+}
+
+#[derive(Debug, Default)]
+struct FileReadTrackerState {
+    workspace_root: Option<PathBuf>,
+    content_hashes: HashMap<PathBuf, RecordedFileRead>,
+    seen_instructions: HashSet<PathBuf>,
+}
+
+impl FileReadTracker {
+    pub fn new(workspace_root: Option<PathBuf>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(FileReadTrackerState {
+                workspace_root,
+                content_hashes: HashMap::new(),
+                seen_instructions: HashSet::new(),
+            }),
+        })
+    }
+
+    pub fn set_workspace_root(&self, root: Option<PathBuf>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.workspace_root.is_none() {
+                guard.workspace_root = root;
+            }
+        }
+    }
+
+    pub fn clear_seen_instructions(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.seen_instructions.clear();
+        }
+    }
+
+    pub fn seed_loaded_instructions<I: IntoIterator<Item = PathBuf>>(&self, paths: I) {
+        if let Ok(mut guard) = self.inner.lock() {
+            for path in paths {
+                let canon = fs::canonicalize(&path).unwrap_or(path);
+                guard.seen_instructions.insert(canon);
+            }
+        }
+    }
+
+    pub fn record_content(&self, resolved: &Path, content: &str) {
+        self.record_content_window(resolved, content, true);
+    }
+
+    pub fn record_content_window(&self, resolved: &Path, content: &str, fully_read: bool) {
+        let key = normalized_path_key(resolved);
+        let hash = normalized_content_hash(content);
+        if let Ok(mut guard) = self.inner.lock() {
+            let prev_full = guard
+                .content_hashes
+                .get(&key)
+                .is_some_and(|prev| prev.hash == hash && prev.fully_read);
+            guard.content_hashes.insert(
+                key,
+                RecordedFileRead {
+                    hash,
+                    fully_read: fully_read || prev_full,
+                },
+            );
+        }
+    }
+
+    pub fn record_disk_file(&self, resolved: &Path) {
+        self.record_disk_file_window(resolved, true);
+    }
+
+    pub fn record_disk_file_window(&self, resolved: &Path, fully_read: bool) {
+        if let Some(hash) = streaming_normalized_file_hash(resolved) {
+            let key = normalized_path_key(resolved);
+            if let Ok(mut guard) = self.inner.lock() {
+                let prev_full = guard
+                    .content_hashes
+                    .get(&key)
+                    .is_some_and(|prev| prev.hash == hash && prev.fully_read);
+                guard.content_hashes.insert(
+                    key,
+                    RecordedFileRead {
+                        hash,
+                        fully_read: fully_read || prev_full,
+                    },
+                );
+            }
+        }
+    }
+
+    pub fn verify_existing_write(
+        &self,
+        resolved: &Path,
+        current_disk_content: Option<&str>,
+        display_path: &str,
+    ) -> Result<(), String> {
+        self.verify_existing_write_mode(resolved, current_disk_content, display_path, false)
+    }
+
+    pub fn verify_existing_write_mode(
+        &self,
+        resolved: &Path,
+        current_disk_content: Option<&str>,
+        display_path: &str,
+        require_full_read: bool,
+    ) -> Result<(), String> {
+        let key = normalized_path_key(resolved);
+        let recorded = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|guard| guard.content_hashes.get(&key).copied());
+        let Some(recorded_entry) = recorded else {
+            return Err(format!(
+                "Safety check failed: existing file `{display_path}` has not been read in this session. \
+                 Call `read` on `{display_path}` first to inspect its current contents before modifying or overwriting it."
+            ));
+        };
+        if require_full_read && !recorded_entry.fully_read {
+            return Err(format!(
+                "Safety check failed: existing file `{display_path}` was only partially read with `offset`/`limit`. \
+                 Use `edit` for targeted replacements, or read the remaining lines before overwriting the entire file with `write`."
+            ));
+        }
+        if let Some(current) = current_disk_content {
+            let actual_hash = normalized_content_hash(current);
+            if actual_hash != recorded_entry.hash {
+                return Err(format!(
+                    "Safety check failed: `{display_path}` was modified externally since you last read or wrote it. \
+                     Call `read` on `{display_path}` to inspect the latest contents before editing."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn take_subdirectory_instructions(&self, resolved_file: &Path) -> Option<String> {
+        let mut guard = self.inner.lock().ok()?;
+        let root = guard.workspace_root.clone()?;
+        discover_subdirectory_instructions(&root, resolved_file, &mut guard.seen_instructions)
+    }
+}
+
+fn normalized_path_key(path: &Path) -> PathBuf {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        PathBuf::from(canon.to_string_lossy().to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        canon
+    }
+}
+
+fn normalized_content_hash(content: &str) -> u64 {
+    // 64-bit FNV-1a over LF-normalized UTF-8 bytes (strips BOM + CR so CRLF/LF roundtrips match).
+    const OFFSET: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
+    let body = content.strip_prefix(UTF8_BOM).unwrap_or(content);
+    let mut hash = OFFSET;
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        let mapped = if b == b'\r' { b'\n' } else { b };
+        hash ^= u64::from(mapped);
+        hash = hash.wrapping_mul(PRIME);
+        i += 1;
+    }
+    hash
+}
+
+fn streaming_normalized_file_hash(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    const OFFSET: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut hash = OFFSET;
+    let mut first_chunk = true;
+    let mut pending_cr = false;
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            if pending_cr {
+                hash ^= u64::from(b'\n');
+                hash = hash.wrapping_mul(PRIME);
+            }
+            break;
+        }
+        let mut slice = &buf[..n];
+        if first_chunk {
+            first_chunk = false;
+            if slice.starts_with(UTF8_BOM.as_bytes()) {
+                slice = &slice[UTF8_BOM.len()..];
+            }
+        }
+        let mut i = 0usize;
+        if pending_cr {
+            pending_cr = false;
+            if slice.first() == Some(&b'\n') {
+                hash ^= u64::from(b'\n');
+                hash = hash.wrapping_mul(PRIME);
+                i = 1;
+            } else {
+                hash ^= u64::from(b'\n');
+                hash = hash.wrapping_mul(PRIME);
+            }
+        }
+        while i < slice.len() {
+            let b = slice[i];
+            if b == b'\r' {
+                if i + 1 == slice.len() {
+                    pending_cr = true;
+                    break;
+                } else if slice[i + 1] == b'\n' {
+                    hash ^= u64::from(b'\n');
+                    hash = hash.wrapping_mul(PRIME);
+                    i += 2;
+                    continue;
+                } else {
+                    hash ^= u64::from(b'\n');
+                    hash = hash.wrapping_mul(PRIME);
+                    i += 1;
+                    continue;
+                }
+            }
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(PRIME);
+            i += 1;
+        }
+    }
+    Some(hash)
+}
+
+pub fn strip_windows_verbatim_display(path: &Path) -> String {
+    let raw = path.display().to_string();
+    #[cfg(windows)]
+    {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if let Some(plain) = raw.strip_prefix(r"\\?\") {
+            return plain.to_string();
+        }
+    }
+    raw
+}
 
 /// The host resolves and authorizes explicit paths. The walker also checks
 /// each discovered entry and symlink target against the same host policy.
@@ -23,6 +290,31 @@ pub trait FileWorkspace: Clone + Send + Sync + 'static {
     fn resolve_write(&self, path: &str) -> Result<PathBuf, String>;
     fn display_path(&self, path: &Path) -> String;
     fn excluded(&self, path: &Path) -> bool;
+
+    fn record_read_content(&self, _resolved: &Path, _content: Option<&str>) {}
+    fn record_read_window(&self, resolved: &Path, content: Option<&str>, _fully_read: bool) {
+        self.record_read_content(resolved, content);
+    }
+    fn record_written_content(&self, _resolved: &Path, _content: &str) {}
+    fn verify_existing_write(
+        &self,
+        _resolved: &Path,
+        _current_disk_content: Option<&str>,
+        _display_path: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn verify_existing_overwrite(
+        &self,
+        resolved: &Path,
+        current_disk_content: Option<&str>,
+        display_path: &str,
+    ) -> Result<(), String> {
+        self.verify_existing_write(resolved, current_disk_content, display_path)
+    }
+    fn take_subdirectory_instructions(&self, _resolved_file: &Path) -> Option<String> {
+        None
+    }
 }
 
 fn excluded_entry(workspace: &impl FileWorkspace, path: &Path, symlink: bool) -> bool {
@@ -36,9 +328,9 @@ fn excluded_entry(workspace: &impl FileWorkspace, path: &Path, symlink: bool) ->
 const FILE_MUTATION_DIFF_MAX_LINES: usize = 80;
 const MAX_LIST_ENTRIES: usize = 500;
 const MAX_GLOB_RESULTS: usize = 500;
-const MAX_SEARCH_FILES: usize = 5_000;
 const MAX_SEARCH_MATCHES: usize = 1_000;
 const MAX_SEARCH_FILE_BYTES: u64 = 1024 * 1024;
+const WALK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Cap each emitted grep line at this many chars; longer lines get a marker.
 pub const MAX_GREP_LINE_CHARS: usize = 500;
 const UTF8_BOM: &str = "\u{feff}";
@@ -91,6 +383,16 @@ pub struct ReadFileResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
     pub warnings: Vec<String>,
+}
+
+impl ReadFileResult {
+    pub fn model_content(&self) -> String {
+        if self.warnings.is_empty() {
+            self.content.clone()
+        } else {
+            format!("{}\n\n{}", self.content, self.warnings.join("\n"))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -171,19 +473,31 @@ pub fn read_file(
     // 输出上限两条路径一致（TOOL_OUTPUT_MAX_*），所以「整个文件多大」不再是失败条件，
     // 只决定用哪个读法（对齐 pi：read 永远给得出东西，给多少由 truncate 决定）。
     if metadata.len() > MAX_READ_FILE_BYTES {
-        return read_file_window_streaming(workspace, &full, &metadata, offset, limit);
+        let mut res = read_file_window_streaming(workspace, &full, &metadata, offset, limit)?;
+        let fully_read = !res.truncated && offset == 1 && limit.is_none();
+        workspace.record_read_window(&full, None, fully_read);
+        if let Some(note) = workspace.take_subdirectory_instructions(&full) {
+            res.warnings.push(note);
+        }
+        return Ok(res);
     }
 
     let content = fs::read_to_string(&full).map_err(|err| format!("Read file failed: {err}"))?;
     let display_path = workspace.display_path(&full);
-    read_text_window(
+    let mut res = read_text_window(
         display_path,
-        full.display().to_string(),
-        content,
+        strip_windows_verbatim_display(&full),
+        content.clone(),
         metadata.len(),
         offset,
         limit,
-    )
+    )?;
+    let fully_read = !res.truncated && offset == 1 && limit.is_none();
+    workspace.record_read_window(&full, Some(&content), fully_read);
+    if let Some(note) = workspace.take_subdirectory_instructions(&full) {
+        res.warnings.push(note);
+    }
+    Ok(res)
 }
 
 /// Apply the normal read window and output limits to generated internal URLs.
@@ -424,7 +738,7 @@ fn read_file_window_streaming(
     let display_path = workspace.display_path(full);
     let next_offset = truncated.then(|| next_offset_after(start, end, kept, capped));
     Ok(ReadFileResult {
-        resolved_path: full.display().to_string(),
+        resolved_path: strip_windows_verbatim_display(full),
         content: window.join("\n"),
         total_lines,
         start_line: if total_lines == 0 { 0 } else { start + 1 },
@@ -446,14 +760,19 @@ pub fn write_file(
     let full = workspace.resolve_write(path)?;
     let _guard = acquire_file_mutation_locks([full.clone()])?;
     let existed = full.is_file();
+    let display_path = workspace.display_path(&full);
     // The existing content is only needed for the diff; degrade gracefully on non-UTF-8.
     let before = if existed {
         fs::read_to_string(&full).ok()
     } else {
         None
     };
+    if existed {
+        workspace.verify_existing_overwrite(&full, before.as_deref(), &display_path)?;
+    }
     let changed = atomic_write_text(&full, content, before.as_deref())
         .map_err(|err| format!("Write file failed: {err}"))?;
+    workspace.record_written_content(&full, content);
     let operation = if !changed {
         "noop"
     } else if existed {
@@ -532,14 +851,17 @@ pub fn edit_file(
     }
 
     let content = fs::read_to_string(&full).map_err(|err| format!("Read file failed: {err}"))?;
+    let display_path = workspace.display_path(&full);
+    workspace.verify_existing_write(&full, Some(&content), &display_path)?;
     // 行尾归一后再匹配：模型给的 old_string 通常是 LF，而文件可能是 CRLF（Windows 高频），
     // 直接字面 `contains` 会 0 命中。统一归一到 LF 做匹配/替换；写回时 atomic_write_text
     // 依据原文件把 LF 还原成 CRLF（并保留 BOM），磁盘行尾风格不变。
     let normalized_content = normalize_line_endings(&content, "\n");
-    // Apply edits in order. Each old_string must occur exactly once in the
-    // current working text (no replace_all): a model that wants to change every
-    // occurrence lists them as separate, context-extended edits — same safety as
-    // the old single-edit uniqueness check, now per edit.
+    // Apply edits in order through a 4-stage indentation-aware replacer ladder:
+    // 1. Exact literal match
+    // 2. Line-trimmed match (ignoring trailing horizontal spaces/tabs)
+    // 3. Indentation-flexible match (automatically shifting `new_string` by the matched block's indent delta)
+    // 4. Inline cosmetic match (NFKC + smart quotes/dashes + horizontal-only space runs, never collapsing newlines)
     let mut working = normalized_content.clone();
     let mut warnings = Vec::new();
     let mut applied = 0usize;
@@ -555,49 +877,48 @@ pub fn edit_file(
         if normalized_old.is_empty() {
             return Err(format!("edits[{i}]: old_string is empty."));
         }
-        let count = working.matches(&normalized_old).count();
-        if count > 1 {
-            return Err(format!(
-                "edits[{i}]: old_string appears {count} times; extend it with surrounding context \
-                 so it matches exactly one location (replace_all is no longer supported — list each \
-                 occurrence as its own edit)."
-            ));
-        }
-        if count == 1 {
-            working = working.replacen(&normalized_old, &normalized_new, 1);
-            applied += 1;
-            continue;
-        }
-
-        // Exact match found nothing. Fall back to fuzzy matching: cosmetic unicode
-        // differences (NFKC, smart quotes/dashes, whitespace runs) are normalized on
-        // BOTH sides, the match is located in normalized space, then mapped back to an
-        // ORIGINAL byte range via an alignment table so the replacement preserves the
-        // file's real bytes everywhere except the matched span.
-        match fuzzy_find_unique(&working, &normalized_old) {
-            Ok(range) => {
-                working.replace_range(range, &normalized_new);
+        match apply_staged_replacement(&working, &normalized_old, &normalized_new) {
+            Ok(replaced) => {
+                working = replaced;
                 applied += 1;
             }
-            Err(FuzzyMatchError::NotFound) => {
+            Err(StagedReplaceError::Ambiguous { count, lines }) => {
+                let locations = if lines.is_empty() {
+                    String::new()
+                } else {
+                    let preview: Vec<String> = lines.iter().take(6).map(usize::to_string).collect();
+                    let suffix = if lines.len() > 6 { ", ..." } else { "" };
+                    format!(" (matching lines: {}{suffix})", preview.join(", "))
+                };
                 return Err(format!(
-                    "edits[{i}]: old_string not found in file. Re-read the file and copy an exact, \
-                     contiguous snippet including its leading whitespace/indentation. Line endings are \
-                     normalized automatically, so a CRLF vs LF mismatch is not the cause."
-                ));
-            }
-            Err(FuzzyMatchError::Ambiguous(n)) => {
-                return Err(format!(
-                    "edits[{i}]: old_string appears {n} times; extend it with surrounding context \
+                    "edits[{i}]: old_string appears {count} times{locations}; extend it with surrounding context \
                      so it matches exactly one location (replace_all is no longer supported — list each \
                      occurrence as its own edit)."
+                ));
+            }
+            Err(StagedReplaceError::NotFound { candidate_lines }) => {
+                let hint = if candidate_lines.is_empty() {
+                    String::new()
+                } else {
+                    let preview: Vec<String> = candidate_lines
+                        .iter()
+                        .take(5)
+                        .map(usize::to_string)
+                        .collect();
+                    format!(
+                        " Hint: similar anchor line found near line(s) {}; call `read` with `offset` around there.",
+                        preview.join(", ")
+                    )
+                };
+                return Err(format!(
+                    "edits[{i}]: old_string not found in file. Re-read the file and copy an exact, \
+                     contiguous snippet including its surrounding context.{hint}"
                 ));
             }
         }
     }
 
     if applied == 0 {
-        let display_path = workspace.display_path(&full);
         if warnings.is_empty() {
             warnings.push("No edits changed the file.".to_string());
         }
@@ -625,6 +946,7 @@ pub fn edit_file(
 
     atomic_write_text(&full, &working, Some(&content))
         .map_err(|err| format!("Write file failed: {err}"))?;
+    workspace.record_written_content(&full, &working);
     let mut result = file_mutation_result(
         "edit",
         vec![planned_file_result(
@@ -645,32 +967,311 @@ struct FileMutationLocks {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum FuzzyMatchError {
-    NotFound,
-    Ambiguous(usize),
+enum StagedReplaceError {
+    NotFound { candidate_lines: Vec<usize> },
+    Ambiguous { count: usize, lines: Vec<usize> },
+}
+
+fn byte_offset_to_line(text: &str, byte_offset: usize) -> usize {
+    text[..byte_offset.min(text.len())]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1
+}
+
+fn split_lines_preserving_ranges(text: &str) -> Vec<(&str, usize, usize)> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    for segment in text.split('\n') {
+        let start = offset;
+        let end = start + segment.len();
+        out.push((segment, start, end));
+        offset = end + 1;
+    }
+    out
+}
+
+fn trim_horizontal_end(line: &str) -> &str {
+    line.trim_end_matches([' ', '\t'])
+}
+
+fn min_common_indent_spaces(lines: &[&str]) -> Option<usize> {
+    // Reject mixed space/tab leading indentation so byte-based dedenting never slices mis-aligned tabs.
+    let mut seen_char: Option<u8> = None;
+    for line in lines {
+        let trimmed = trim_horizontal_end(line);
+        if trimmed.trim_start_matches([' ', '\t']).is_empty() {
+            continue;
+        }
+        for &b in trimmed
+            .as_bytes()
+            .iter()
+            .take_while(|&&b| b == b' ' || b == b'\t')
+        {
+            if let Some(prev) = seen_char {
+                if prev != b {
+                    return None;
+                }
+            } else {
+                seen_char = Some(b);
+            }
+        }
+    }
+    lines
+        .iter()
+        .filter(|line| {
+            !trim_horizontal_end(line)
+                .trim_start_matches([' ', '\t'])
+                .is_empty()
+        })
+        .map(|line| {
+            line.bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count()
+        })
+        .min()
+}
+
+fn leading_indent_prefix(lines: &[&str], min_len: usize) -> String {
+    lines
+        .iter()
+        .find(|line| {
+            !trim_horizontal_end(line)
+                .trim_start_matches([' ', '\t'])
+                .is_empty()
+        })
+        .map(|line| {
+            line.char_indices()
+                .take_while(|&(idx, ch)| idx < min_len && (ch == ' ' || ch == '\t'))
+                .map(|(_, ch)| ch)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn reindent_replacement(new_text: &str, old_min_indent: usize, target_prefix: &str) -> String {
+    let has_trailing_nl = new_text.ends_with('\n');
+    let body = new_text.strip_suffix('\n').unwrap_or(new_text);
+    if body.is_empty() {
+        return new_text.to_string();
+    }
+    let shifted: Vec<String> = body
+        .split('\n')
+        .map(|line| {
+            if trim_horizontal_end(line)
+                .trim_start_matches([' ', '\t'])
+                .is_empty()
+            {
+                String::new()
+            } else {
+                let removable = line
+                    .bytes()
+                    .take_while(|&b| b == b' ' || b == b'\t')
+                    .count()
+                    .min(old_min_indent);
+                format!("{target_prefix}{}", &line[removable..])
+            }
+        })
+        .collect();
+    let mut out = shifted.join("\n");
+    if has_trailing_nl {
+        out.push('\n');
+    }
+    out
+}
+
+/// Apply the 4-stage replacement ladder without ever collapsing newlines into spaces.
+fn apply_staged_replacement(
+    working: &str,
+    old: &str,
+    new: &str,
+) -> Result<String, StagedReplaceError> {
+    // Stage 1: Exact match.
+    let mut exact_offsets = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = working[search_from..].find(old) {
+        let pos = search_from + rel;
+        exact_offsets.push(pos);
+        search_from = pos + old.len().max(1);
+    }
+    if exact_offsets.len() > 1 {
+        let lines = exact_offsets
+            .iter()
+            .map(|&off| byte_offset_to_line(working, off))
+            .collect();
+        return Err(StagedReplaceError::Ambiguous {
+            count: exact_offsets.len(),
+            lines,
+        });
+    }
+    if exact_offsets.len() == 1 {
+        return Ok(working.replacen(old, new, 1));
+    }
+
+    let old_has_trailing_nl = old.ends_with('\n');
+    let old_body = old.strip_suffix('\n').unwrap_or(old);
+    let old_lines: Vec<&str> = old_body.split('\n').collect();
+    let work_lines = split_lines_preserving_ranges(working);
+
+    if !old_lines.is_empty() && work_lines.len() >= old_lines.len() {
+        let win_len = old_lines.len();
+        let span_range = |start_idx: usize| -> std::ops::Range<usize> {
+            let byte_start = work_lines[start_idx].1;
+            let last_end = work_lines[start_idx + win_len - 1].2;
+            let byte_end = if old_has_trailing_nl && last_end < working.len() {
+                last_end + 1
+            } else {
+                last_end
+            };
+            byte_start..byte_end
+        };
+
+        // Stage 2: Line-trimmed match (ignores trailing horizontal spaces/tabs per line).
+        let mut trimmed_hits = Vec::new();
+        for start_idx in 0..=(work_lines.len() - win_len) {
+            let matched = (0..win_len).all(|k| {
+                trim_horizontal_end(work_lines[start_idx + k].0)
+                    == trim_horizontal_end(old_lines[k])
+            });
+            if matched {
+                trimmed_hits.push(start_idx);
+            }
+        }
+        if trimmed_hits.len() > 1 {
+            return Err(StagedReplaceError::Ambiguous {
+                count: trimmed_hits.len(),
+                lines: trimmed_hits.iter().map(|&i| i + 1).collect(),
+            });
+        }
+        if trimmed_hits.len() == 1 {
+            let range = span_range(trimmed_hits[0]);
+            let mut updated = working.to_string();
+            updated.replace_range(range, new);
+            return Ok(updated);
+        }
+
+        // Stage 3: Indentation-flexible match with automatic `new` re-indentation.
+        if let Some(old_min_indent) = min_common_indent_spaces(&old_lines) {
+            let dedented_old: Vec<&str> = old_lines
+                .iter()
+                .map(|line| {
+                    let trimmed = trim_horizontal_end(line);
+                    if trimmed.trim_start_matches([' ', '\t']).is_empty() {
+                        ""
+                    } else {
+                        &trimmed[old_min_indent.min(trimmed.len())..]
+                    }
+                })
+                .collect();
+
+            let mut indent_hits: Vec<(usize, String)> = Vec::new();
+            for start_idx in 0..=(work_lines.len() - win_len) {
+                let window_slice: Vec<&str> = work_lines[start_idx..start_idx + win_len]
+                    .iter()
+                    .map(|(line, _, _)| *line)
+                    .collect();
+                let Some(win_min_indent) = min_common_indent_spaces(&window_slice) else {
+                    continue;
+                };
+                let matched = (0..win_len).all(|k| {
+                    let trimmed = trim_horizontal_end(window_slice[k]);
+                    let dedented = if trimmed.trim_start_matches([' ', '\t']).is_empty() {
+                        ""
+                    } else {
+                        &trimmed[win_min_indent.min(trimmed.len())..]
+                    };
+                    dedented == dedented_old[k]
+                });
+                if matched {
+                    let prefix = leading_indent_prefix(&window_slice, win_min_indent);
+                    indent_hits.push((start_idx, prefix));
+                }
+            }
+            if indent_hits.len() > 1 {
+                return Err(StagedReplaceError::Ambiguous {
+                    count: indent_hits.len(),
+                    lines: indent_hits.iter().map(|(i, _)| i + 1).collect(),
+                });
+            }
+            if let Some((hit_idx, target_prefix)) = indent_hits.into_iter().next() {
+                let range = span_range(hit_idx);
+                let adjusted_new = reindent_replacement(new, old_min_indent, &target_prefix);
+                let mut updated = working.to_string();
+                updated.replace_range(range, &adjusted_new);
+                return Ok(updated);
+            }
+        }
+    }
+
+    // Stage 4: Inline cosmetic match (NFKC + smart quotes/dashes + horizontal-only space runs).
+    match fuzzy_find_unique_inline(working, old) {
+        Ok((range, trimmed_edges)) => {
+            let replacement = match trimmed_edges {
+                (false, false) => new,
+                (trim_start, trim_end) => {
+                    let s = if trim_start {
+                        new.trim_start_matches([' ', '\t'])
+                    } else {
+                        new
+                    };
+                    if trim_end {
+                        s.trim_end_matches([' ', '\t'])
+                    } else {
+                        s
+                    }
+                }
+            };
+            let mut updated = working.to_string();
+            updated.replace_range(range, replacement);
+            Ok(updated)
+        }
+        Err(StagedReplaceError::Ambiguous { count, lines }) => {
+            Err(StagedReplaceError::Ambiguous { count, lines })
+        }
+        Err(StagedReplaceError::NotFound { .. }) => {
+            let candidate_lines = find_anchor_line_candidates(&work_lines, &old_lines);
+            Err(StagedReplaceError::NotFound { candidate_lines })
+        }
+    }
+}
+
+fn find_anchor_line_candidates(
+    work_lines: &[(&str, usize, usize)],
+    old_lines: &[&str],
+) -> Vec<usize> {
+    let Some(anchor) = old_lines.iter().map(|l| l.trim()).find(|l| l.len() >= 4) else {
+        return Vec::new();
+    };
+    let anchor_lower = anchor.to_lowercase();
+    work_lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (line, _, _))| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let lower = trimmed.to_lowercase();
+            (lower == anchor_lower || lower.contains(&anchor_lower)).then_some(idx + 1)
+        })
+        .take(6)
+        .collect()
 }
 
 /// One normalized character produced from the original text, plus the original
-/// byte range it came from. Whitespace runs collapse to a single space whose
-/// range spans the whole run, so a normalized-space match maps cleanly back to
-/// the original byte offsets.
+/// byte range it came from. Horizontal whitespace runs collapse to a single space
+/// while newlines remain hard line boundaries.
 struct NormChar {
     ch: char,
     start: usize,
     end: usize,
 }
 
-/// Normalize a single original char for fuzzy matching: smart quotes/dashes →
-/// ASCII, then NFKC. Returns the resulting (usually one) chars. Whitespace is
-/// handled by the caller (run collapsing), so this never emits a space here for
-/// non-space input.
 fn fuzzy_normalize_char(ch: char) -> Vec<char> {
     let mapped = match ch {
-        // Smart single quotes / prime → '
         '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' => '\'',
-        // Smart double quotes / double prime → "
         '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' => '"',
-        // Dashes (hyphen/non-breaking-hyphen/figure/en/em/horizontal-bar/minus) → -
         '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
         | '\u{2212}' => '-',
         other => other,
@@ -678,25 +1279,22 @@ fn fuzzy_normalize_char(ch: char) -> Vec<char> {
     mapped.to_string().nfkc().collect()
 }
 
-/// Treat any unicode whitespace (incl. NBSP, narrow NBSP, ideographic space) as
-/// collapsible whitespace.
-fn is_fuzzy_whitespace(ch: char) -> bool {
-    ch.is_whitespace()
+/// Horizontal whitespace only — `\n` is intentionally excluded so fuzzy matching
+/// never collapses distinct lines into one space!
+fn is_inline_whitespace(ch: char) -> bool {
+    ch != '\n' && ch != '\r' && ch.is_whitespace()
 }
 
-/// Build the normalized form of `text` alongside an alignment table back to the
-/// ORIGINAL byte offsets. Whitespace runs collapse to one space spanning the run.
-fn build_normalized(text: &str) -> (String, Vec<NormChar>) {
+fn build_normalized_inline(text: &str) -> (String, Vec<NormChar>) {
     let mut norm = String::new();
     let mut table: Vec<NormChar> = Vec::new();
     let mut chars = text.char_indices().peekable();
     while let Some((byte_idx, ch)) = chars.next() {
-        if is_fuzzy_whitespace(ch) {
+        if is_inline_whitespace(ch) {
             let start = byte_idx;
             let mut end = byte_idx + ch.len_utf8();
-            // Consume the rest of the whitespace run.
             while let Some(&(next_idx, next_ch)) = chars.peek() {
-                if is_fuzzy_whitespace(next_ch) {
+                if is_inline_whitespace(next_ch) {
                     end = next_idx + next_ch.len_utf8();
                     chars.next();
                 } else {
@@ -724,40 +1322,64 @@ fn build_normalized(text: &str) -> (String, Vec<NormChar>) {
     (norm, table)
 }
 
-/// Find a unique fuzzy match of `needle` inside `haystack` and return the
-/// ORIGINAL byte range in `haystack` it corresponds to. Leading/trailing
-/// whitespace of the needle (in normalized space) is trimmed so cosmetic edge
-/// whitespace doesn't block the match; the mapped original range still covers
-/// exactly the matched original bytes.
-fn fuzzy_find_unique(
+fn fuzzy_find_unique_inline(
     haystack: &str,
     needle: &str,
-) -> Result<std::ops::Range<usize>, FuzzyMatchError> {
-    let (norm_hay, hay_table) = build_normalized(haystack);
-    let (norm_needle, _needle_table) = build_normalized(needle);
-    let needle_trimmed = norm_needle.trim();
+) -> Result<(std::ops::Range<usize>, (bool, bool)), StagedReplaceError> {
+    let (norm_hay, hay_table) = build_normalized_inline(haystack);
+    let (norm_needle, _needle_table) = build_normalized_inline(needle);
+    let needle_trimmed = norm_needle.trim_matches(' ');
     if needle_trimmed.is_empty() {
-        return Err(FuzzyMatchError::NotFound);
+        return Err(StagedReplaceError::NotFound {
+            candidate_lines: Vec::new(),
+        });
     }
 
-    // Collect all non-overlapping occurrences in normalized space.
-    let mut occurrences: Vec<(usize, usize)> = Vec::new();
-    let mut search_from = 0usize;
-    while let Some(rel) = norm_hay[search_from..].find(needle_trimmed) {
-        let start = search_from + rel;
-        let end = start + needle_trimmed.len();
-        occurrences.push((start, end));
-        // Advance past this match so overlapping matches aren't double-counted.
-        search_from = end;
-    }
+    let find_all = |pat: &str| -> Vec<(usize, usize)> {
+        let mut hits = Vec::new();
+        let mut search_from = 0usize;
+        while let Some(rel) = norm_hay[search_from..].find(pat) {
+            let start = search_from + rel;
+            let end = start + pat.len();
+            hits.push((start, end));
+            let step = norm_hay[start..].chars().next().map_or(1, char::len_utf8);
+            search_from = start + step;
+        }
+        hits
+    };
+
+    // Prefer full `norm_needle` first so leading/trailing whitespace spans align 1:1 with `new`.
+    let full_hits = find_all(&norm_needle);
+    let (occurrences, trimmed_edges) = if !full_hits.is_empty() || norm_needle == needle_trimmed {
+        (full_hits, (false, false))
+    } else {
+        (
+            find_all(needle_trimmed),
+            (norm_needle.starts_with(' '), norm_needle.ends_with(' ')),
+        )
+    };
 
     match occurrences.len() {
-        0 => Err(FuzzyMatchError::NotFound),
+        0 => Err(StagedReplaceError::NotFound {
+            candidate_lines: Vec::new(),
+        }),
         1 => {
             let (norm_start, norm_end) = occurrences[0];
-            Ok(map_norm_range_to_original(&hay_table, norm_start, norm_end))
+            Ok((
+                map_norm_range_to_original(&hay_table, norm_start, norm_end),
+                trimmed_edges,
+            ))
         }
-        n => Err(FuzzyMatchError::Ambiguous(n)),
+        n => {
+            let lines = occurrences
+                .iter()
+                .map(|&(ns, ne)| {
+                    let orig = map_norm_range_to_original(&hay_table, ns, ne);
+                    byte_offset_to_line(haystack, orig.start)
+                })
+                .collect();
+            Err(StagedReplaceError::Ambiguous { count: n, lines })
+        }
     }
 }
 
@@ -1281,27 +1903,30 @@ pub fn glob_files(workspace: &impl FileWorkspace, arguments: &Value) -> Result<S
         return Err("glob_files path must be a directory".to_string());
     }
 
-    let mut matches = Vec::new();
-    for path in walk_paths(workspace, &root, true, include_hidden, MAX_SEARCH_FILES)? {
+    let mut matched_paths = Vec::new();
+    let (paths, walk_timed_out) = walk_paths_parallel(workspace, &root, true, include_hidden)?;
+    for (path, mtime) in paths {
         let rel = relative_slash_path(&root, &path);
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
         if glob_match(pattern, &rel) || (!pattern.contains('/') && glob_match(pattern, file_name)) {
-            let metadata =
-                fs::metadata(&path).map_err(|err| format!("Read metadata failed: {err}"))?;
+            matched_paths.push((path, mtime));
+        }
+    }
+    let total_matched = matched_paths.len();
+    let mut matches = Vec::new();
+    for (path, _) in matched_paths.into_iter().take(max_results) {
+        if let Ok(metadata) = fs::metadata(&path) {
             matches.push(path_info(workspace, &path, &metadata)?);
-            if matches.len() >= max_results {
-                break;
-            }
         }
     }
 
     format_json(json!({
         "pattern": pattern,
         "matches": matches,
-        "truncated": matches.len() >= max_results
+        "truncated": total_matched > max_results || walk_timed_out
     }))
 }
 
@@ -1400,15 +2025,13 @@ pub fn search_files(workspace: &impl FileWorkspace, arguments: &Value) -> Result
     };
 
     let (scan_root, paths, walk_truncated) = if search_root.is_dir() {
-        let paths = walk_paths(
-            workspace,
-            &search_root,
-            true,
-            include_hidden,
-            MAX_SEARCH_FILES,
-        )?;
-        let walk_truncated = paths.len() >= MAX_SEARCH_FILES;
-        (search_root.clone(), paths, walk_truncated)
+        let (walked, timed_out) =
+            walk_paths_parallel(workspace, &search_root, true, include_hidden)?;
+        (
+            search_root.clone(),
+            walked.into_iter().map(|(p, _)| p).collect::<Vec<_>>(),
+            timed_out,
+        )
     } else if search_root.is_file() {
         let scan_root = search_root
             .parent()
@@ -1609,14 +2232,21 @@ fn is_hidden_path(path: &Path) -> bool {
 /// hardcoded floor (`DEFAULT_IGNORED_DIRS`) is always skipped too, so repos with
 /// no `.gitignore` still avoid the obvious noise. `include_hidden` toggles
 /// dotfile visibility (gitignore is still respected either way, like `rg --hidden`).
-fn walk_paths(
+/// Multi-threaded `.gitignore`-aware directory walk without the legacy 5,000-file
+/// silent cutoff. Results are sorted by `(mtime DESC, path ASC)` so active files
+/// surface first, and bounded by [`WALK_TIMEOUT`] to guard slow network mounts.
+fn walk_paths_parallel(
     workspace: &impl FileWorkspace,
     root: &Path,
     recursive: bool,
     include_hidden: bool,
-    max_paths: usize,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<(Vec<(PathBuf, SystemTime)>, bool), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let workspace = workspace.clone();
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 4))
+        .unwrap_or(2);
     let mut builder = ignore::WalkBuilder::new(root);
     builder
         .hidden(!include_hidden)
@@ -1624,15 +2254,10 @@ fn walk_paths(
         .git_global(true)
         .git_exclude(true)
         .parents(true)
-        // Honor .gitignore even when the directory isn't inside a git repo.
         .require_git(false)
+        .threads(threads)
         .max_depth(if recursive { None } else { Some(1) })
         .filter_entry(move |entry| {
-            // Never prune the search root itself (depth 0) — the `ignore` crate
-            // applies this predicate to the root too, so without this guard a
-            // search rooted at a dir literally named `build`/`dist`/`target`/…
-            // would return nothing. Only prune DIRECTORIES whose name is in the
-            // floor list; a regular file that happens to share the name stays.
             if entry.depth() == 0 {
                 return true;
             }
@@ -1650,24 +2275,72 @@ fn walk_paths(
                 .unwrap_or(true)
         });
 
-    let mut out = Vec::new();
-    for result in builder.build() {
-        let entry = match result {
-            Ok(entry) => entry,
-            // Skip unreadable entries (permissions, races) rather than failing
-            // the whole walk.
-            Err(_) => continue,
-        };
-        // The walk yields the root itself at depth 0; callers want its contents.
-        if entry.depth() == 0 {
-            continue;
+    let started = Instant::now();
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let collected: Arc<Mutex<Vec<(PathBuf, SystemTime)>>> = Arc::new(Mutex::new(Vec::new()));
+
+    struct ThreadBatchFlush {
+        target: Arc<Mutex<Vec<(PathBuf, SystemTime)>>>,
+        items: Vec<(PathBuf, SystemTime)>,
+    }
+    impl ThreadBatchFlush {
+        fn push(&mut self, item: (PathBuf, SystemTime)) {
+            self.items.push(item);
+            if self.items.len() >= 64 {
+                self.flush();
+            }
         }
-        out.push(entry.into_path());
-        if out.len() >= max_paths {
-            break;
+        fn flush(&mut self) {
+            if !self.items.is_empty() {
+                if let Ok(mut out) = self.target.lock() {
+                    out.append(&mut self.items);
+                }
+            }
         }
     }
-    Ok(out)
+    impl Drop for ThreadBatchFlush {
+        fn drop(&mut self) {
+            self.flush();
+        }
+    }
+
+    builder.build_parallel().run(|| {
+        let timed_out = timed_out.clone();
+        let mut batch = ThreadBatchFlush {
+            target: collected.clone(),
+            items: Vec::with_capacity(64),
+        };
+        Box::new(move |result| {
+            if started.elapsed() >= WALK_TIMEOUT {
+                timed_out.store(true, Ordering::Relaxed);
+                batch.flush();
+                return ignore::WalkState::Quit;
+            }
+            let Ok(entry) = result else {
+                return ignore::WalkState::Continue;
+            };
+            if entry.depth() == 0 {
+                return ignore::WalkState::Continue;
+            }
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(UNIX_EPOCH);
+            batch.push((entry.into_path(), mtime));
+            ignore::WalkState::Continue
+        })
+    });
+
+    let mut out = match Arc::try_unwrap(collected) {
+        Ok(mutex) => mutex.into_inner().unwrap_or_default(),
+        Err(arc) => arc
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default(),
+    };
+    out.sort_by(|(pa, ma), (pb, mb)| mb.cmp(ma).then_with(|| pa.cmp(pb)));
+    Ok((out, timed_out.load(Ordering::Relaxed)))
 }
 
 fn relative_slash_path(root: &Path, path: &Path) -> String {
@@ -1887,5 +2560,255 @@ mod tests {
             .expect("failed commit must retain the complete replacement");
         assert_eq!(fs::read(recovery.path()).unwrap(), b"replacement");
         assert!(error.contains(recovery.path().to_string_lossy().as_ref()));
+    }
+
+    #[derive(Clone)]
+    struct TrackedTestWorkspace {
+        root: PathBuf,
+        tracker: Arc<FileReadTracker>,
+    }
+
+    impl FileWorkspace for TrackedTestWorkspace {
+        fn resolve_read(&self, path: &str) -> Result<PathBuf, String> {
+            let p = self.root.join(path);
+            fs::canonicalize(&p).map_err(|e| e.to_string())
+        }
+        fn resolve_write(&self, path: &str) -> Result<PathBuf, String> {
+            let p = self.root.join(path);
+            if p.exists() {
+                fs::canonicalize(&p).map_err(|e| e.to_string())
+            } else {
+                Ok(p)
+            }
+        }
+        fn display_path(&self, path: &Path) -> String {
+            path.strip_prefix(&self.root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/")
+        }
+        fn excluded(&self, _path: &Path) -> bool {
+            false
+        }
+        fn record_read_content(&self, resolved: &Path, content: Option<&str>) {
+            self.record_read_window(resolved, content, true);
+        }
+        fn record_read_window(&self, resolved: &Path, content: Option<&str>, fully_read: bool) {
+            match content {
+                Some(text) => self
+                    .tracker
+                    .record_content_window(resolved, text, fully_read),
+                None => self.tracker.record_disk_file_window(resolved, fully_read),
+            }
+        }
+        fn record_written_content(&self, resolved: &Path, content: &str) {
+            self.tracker.record_content(resolved, content);
+        }
+        fn verify_existing_write(
+            &self,
+            resolved: &Path,
+            current_disk_content: Option<&str>,
+            display_path: &str,
+        ) -> Result<(), String> {
+            self.tracker.verify_existing_write_mode(
+                resolved,
+                current_disk_content,
+                display_path,
+                false,
+            )
+        }
+        fn verify_existing_overwrite(
+            &self,
+            resolved: &Path,
+            current_disk_content: Option<&str>,
+            display_path: &str,
+        ) -> Result<(), String> {
+            self.tracker.verify_existing_write_mode(
+                resolved,
+                current_disk_content,
+                display_path,
+                true,
+            )
+        }
+        fn take_subdirectory_instructions(&self, resolved_file: &Path) -> Option<String> {
+            self.tracker.take_subdirectory_instructions(resolved_file)
+        }
+    }
+
+    #[test]
+    fn file_read_tracker_blocks_unread_or_externally_modified_overwrites_and_loads_subdir_agents_md(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("AGENTS.md"), "Subrule: keep handlers pure.").unwrap();
+        fs::write(sub.join("mod.rs"), "pub fn v1() {}\n").unwrap();
+
+        let ws = TrackedTestWorkspace {
+            root: root.clone(),
+            tracker: FileReadTracker::new(Some(root.clone())),
+        };
+
+        // 1. Editing or overwriting an existing unread file is rejected.
+        let err = edit_file(
+            &ws,
+            &json!({"path": "sub/mod.rs", "edits": [{"old_string": "v1", "new_string": "v2"}]}),
+        )
+        .unwrap_err();
+        assert!(err.contains("has not been read in this session"), "{err}");
+
+        // 2. Reading records freshness AND surfaces subdirectory AGENTS.md once.
+        let first_read = read_file(&ws, &json!({"path": "sub/mod.rs"})).unwrap();
+        assert!(first_read
+            .warnings
+            .iter()
+            .any(|w| w.contains("Subrule: keep handlers pure.")));
+        let second_read = read_file(&ws, &json!({"path": "sub/mod.rs"})).unwrap();
+        assert!(second_read.warnings.is_empty());
+
+        // 3. Edit now succeeds and updates the tracker hash.
+        edit_file(
+            &ws,
+            &json!({"path": "sub/mod.rs", "edits": [{"old_string": "v1", "new_string": "v2"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(sub.join("mod.rs")).unwrap(),
+            "pub fn v2() {}\n"
+        );
+
+        // 4. External modification invalidates the session stamp until re-read.
+        fs::write(sub.join("mod.rs"), "pub fn external_user_change() {}\n").unwrap();
+        let stale_err = write_file(
+            &ws,
+            &WriteArgs {
+                path: "sub/mod.rs".into(),
+                content: "pub fn clobber() {}\n".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(stale_err.contains("modified externally"), "{stale_err}");
+    }
+
+    #[test]
+    fn staged_replacer_reindents_replacement_and_reports_anchor_line_hints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let file = root.join("sample.py");
+        let original = "class Worker:\n    def run(self):\n        value = compute()\n        return value + 1\n";
+        fs::write(&file, original).unwrap();
+        let ws = TrackedTestWorkspace {
+            root: root.clone(),
+            tracker: FileReadTracker::new(None),
+        };
+        read_file(&ws, &json!({"path": "sample.py"})).unwrap();
+
+        // Model omits the 4-space class indentation in both old_string and new_string.
+        edit_file(
+            &ws,
+            &json!({
+                "path": "sample.py",
+                "edits": [{
+                    "old_string": "def run(self):\n    value = compute()\n    return value + 1",
+                    "new_string": "def run(self):\n    value = compute()\n    if value < 0:\n        return 0\n    return value + 2"
+                }]
+            }),
+        )
+        .unwrap();
+
+        let updated = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            updated,
+            "class Worker:\n    def run(self):\n        value = compute()\n        if value < 0:\n            return 0\n        return value + 2\n"
+        );
+
+        // Mismatched tail should report anchor line hint around line 2 ("def run(self):").
+        let miss = edit_file(
+            &ws,
+            &json!({
+                "path": "sample.py",
+                "edits": [{
+                    "old_string": "def run(self):\n    nonexistent_call()",
+                    "new_string": "def run(self):\n    pass"
+                }]
+            }),
+        )
+        .unwrap_err();
+        assert!(miss.contains("near line(s) 2"), "{miss}");
+    }
+
+    #[test]
+    fn parallel_glob_scans_beyond_five_thousand_files_without_silent_cutoff() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        for bucket in 0..52 {
+            let sub = root.join(format!("b{bucket:02}"));
+            fs::create_dir_all(&sub).unwrap();
+            for item in 0..100 {
+                fs::write(sub.join(format!("f{item:02}.txt")), "needle").unwrap();
+            }
+        }
+        fs::write(root.join("z_special_target.rs"), "fn target_hit() {}\n").unwrap();
+        let ws = TrackedTestWorkspace {
+            root: root.clone(),
+            tracker: FileReadTracker::new(None),
+        };
+        let glob = glob_files(&ws, &json!({"pattern": "*.rs"})).unwrap();
+        assert!(
+            glob.contains("z_special_target.rs"),
+            "file past 5,200 siblings must not be silently dropped: {glob}"
+        );
+    }
+
+    #[test]
+    fn stage_four_cosmetic_replace_preserves_leading_indentation_and_partial_read_blocks_full_overwrite(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let py = root.join("greet.py");
+        fs::write(
+            &py,
+            "def greet():\n    msg = \u{201C}hello\u{201D}\n    return msg\n",
+        )
+        .unwrap();
+        let ws = TrackedTestWorkspace {
+            root: root.clone(),
+            tracker: FileReadTracker::new(None),
+        };
+        // Partial window read (limit=2) allows targeted `edit` but blocks blind full-file `write`.
+        let partial =
+            read_file(&ws, &json!({"path": "greet.py", "offset": 1, "limit": 2})).unwrap();
+        assert!(!partial.resolved_path.starts_with(r"\\?\"));
+
+        let overwrite_err = write_file(
+            &ws,
+            &WriteArgs {
+                path: "greet.py".into(),
+                content: "def greet():\n    return 'wiped'\n".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            overwrite_err.contains("partially read") || overwrite_err.contains("has not been read"),
+            "expected partial-read overwrite guard, got: {overwrite_err}"
+        );
+
+        // Stage 4 smart-quote cosmetic match must NOT double the 4-space indentation!
+        edit_file(
+            &ws,
+            &json!({
+                "path": "greet.py",
+                "edits": [{
+                    "old_string": "    msg = \"hello\"",
+                    "new_string": "    msg = \"goodbye\""
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&py).unwrap(),
+            "def greet():\n    msg = \"goodbye\"\n    return msg\n"
+        );
     }
 }

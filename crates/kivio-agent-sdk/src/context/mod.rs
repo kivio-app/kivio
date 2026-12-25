@@ -3,6 +3,7 @@ mod estimate;
 mod image;
 mod media;
 mod policy;
+mod prune;
 mod summary;
 use crate::agent::session::CompactionPlan;
 use crate::model::{GenerateOptions, ModelCapabilities, RequestMetadata};
@@ -10,6 +11,7 @@ pub use estimate::*;
 pub use image::*;
 pub use media::{prune_image_parts, prune_runtime_images, IMAGE_BYTES_BUDGET};
 pub use policy::*;
+pub use prune::{is_already_pruned, plan_batch_tool_prune, MIN_PRUNABLE_TOOL_CHARS};
 use serde_json::Value;
 pub use summary::{
     auto_compact_budget, fit_output_tokens, hard_context_limit, has_compactable_history,

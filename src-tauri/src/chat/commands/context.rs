@@ -199,6 +199,9 @@ pub(crate) async fn chat_clear_context(
 }
 
 pub(crate) fn invalidate_context_measurement(state: &AppState, conversation: &mut Conversation) {
+    state
+        .chat_resources()
+        .invalidate_history_caches(&conversation.id);
     let context = &mut conversation.context_state;
     state.chat_runtime().seed_context_measurement(
         &conversation.id,

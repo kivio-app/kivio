@@ -1,6 +1,7 @@
 ---
-status: accepted
+status: superseded
 supersedes: 0005
+superseded_by: 0010
 ---
 
 # 子代理改用 OMP 设计

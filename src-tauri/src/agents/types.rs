@@ -1,4 +1,4 @@
-//! `AgentDefinition` data model and the built-in agent types.
+//! `AgentDefinition` data model and built-in subagent profiles.
 
 use serde::{Deserialize, Serialize};
 
@@ -9,8 +9,8 @@ pub enum AgentModelPolicy {
     Model(String),
 }
 
-/// A subagent persona. An omitted builtin tool list selects defaults; an
-/// explicitly empty list selects no builtin tools. `skills` are autoloaded.
+/// A subagent profile. An omitted builtin tool list (`None`) inherits all parent-authorized
+/// tools (minus `ask_user` and `todo_*`); an explicitly empty list selects no builtin tools.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDefinition {
@@ -21,6 +21,8 @@ pub struct AgentDefinition {
     pub model: Option<String>,
     #[serde(default)]
     pub models: Vec<String>,
+    #[serde(default)]
+    pub max_steps: Option<u32>,
     #[serde(default)]
     pub structured: bool,
     pub output: Option<serde_json::Value>,
@@ -42,105 +44,91 @@ pub struct AgentDefinition {
     pub unsupported: Vec<String>,
 }
 
-/// Built-in OMP agent personas, with tool names mapped to Kivio's registry.
-pub fn builtin_agent_definitions() -> Vec<AgentDefinition> {
-    use crate::chat::sub_agent::prompts::{
-        AGENT_REVIEWER, AGENT_SCOUT, AGENT_SEANCE, AGENT_SECURITY_REVIEWER, AGENT_TASK,
-    };
+const AGENT_EXPLORE_PROMPT: &str = "\
+You are a fast, read-only codebase exploration specialist.
+- Search thoroughly and efficiently: issue parallel `glob`, `grep`, and `read` calls in a single turn whenever queries are independent.
+- Strictly READ-ONLY: do not create, modify, or delete any files or system state.
+- Ground every claim in actual source code you read. Cite exact relative file paths and 1-based line numbers (`path/to/file.rs:42-58`).
+- Return a concise, high-signal Markdown report answering the caller's question directly, with key entrypoints, data flow, and relevant code facts.";
 
+const AGENT_GENERAL_PROMPT: &str = "\
+You are an autonomous multi-step subagent executing a delegated task in a child session.
+- Carry out the assigned task end-to-end using the available tools.
+- Always `read` existing files before modifying them with `edit` or `write`.
+- Batch independent `read`, `grep`, and `glob` calls in parallel to minimize round-trips.
+- Verify any code edits with targeted checks or tests when `bash` is available.
+- You cannot ask the user directly; if blocked on a genuine requirement ambiguity, state the exact decision needed clearly in your final response.
+- Return a concise summary of what you completed, files changed or inspected (with line references), and verification results.";
+
+/// Whether an `AgentDefinition` restricts builtin tools exclusively to read-only inspection.
+pub fn is_read_only_definition(def: &AgentDefinition) -> bool {
+    def.tools.as_ref().is_some_and(|tools| {
+        !tools.is_empty()
+            && tools.iter().all(|tool| {
+                matches!(
+                    tool.as_str(),
+                    "read"
+                        | "grep"
+                        | "glob"
+                        | "find"
+                        | "web_fetch"
+                        | "web_search"
+                        | "ast_grep"
+                        | "lsp"
+                        | "kivio_inspect"
+                )
+            })
+    })
+}
+
+/// Built-in Child-Session subagent profiles (`explore` and `general`, ADR-0010).
+pub fn builtin_agent_definitions() -> Vec<AgentDefinition> {
     vec![
         AgentDefinition {
-            id: "task".into(),
-            name: "task".into(),
-            description: "General-purpose subagent with full capabilities for delegated multi-step tasks".into(),
-            system_prompt: AGENT_TASK.into(),
+            id: "explore".into(),
+            name: "explore".into(),
+            description: "Fast read-only subagent specialized for exploring codebases, finding files by pattern, searching code for keywords, and answering questions about unfamiliar subsystems.".into(),
+            system_prompt: AGENT_EXPLORE_PROMPT.into(),
+            model: Some("@smol".into()),
+            models: Vec::new(),
+            max_steps: Some(25),
+            structured: false,
+            output: None,
+            prewalk: None,
+            advisor: None,
+            read_summarize: None,
+            metadata: Default::default(),
+            thinking_level: Some("low".into()),
+            blocking: true,
+            tools: Some(
+                ["read", "glob", "grep", "web_fetch", "web_search"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            ),
+            spawns: None,
+            skills: Vec::new(),
+            source: "builtin".into(),
+            unsupported: Vec::new(),
+        },
+        AgentDefinition {
+            id: "general".into(),
+            name: "general".into(),
+            description: "General-purpose subagent for researching complex questions and executing multi-step tasks autonomously.".into(),
+            system_prompt: AGENT_GENERAL_PROMPT.into(),
             model: Some("@task".into()),
-            models: Vec::new(), structured: false, output: None,
-            prewalk: None, advisor: None, read_summarize: None, metadata: Default::default(),
+            models: Vec::new(),
+            max_steps: Some(40),
+            structured: false,
+            output: None,
+            prewalk: None,
+            advisor: None,
+            read_summarize: None,
+            metadata: Default::default(),
             thinking_level: Some("auto".into()),
-            blocking: false,
+            blocking: true,
             tools: None,
-            spawns: Some("*".into()),
-            skills: Vec::new(),
-            source: "builtin".into(),
-            unsupported: Vec::new(),
-        },
-        AgentDefinition {
-            id: "sonic".into(),
-            name: "sonic".into(),
-            description: "Low-reasoning agent for strictly mechanical updates or data collection only".into(),
-            system_prompt: AGENT_TASK.into(),
-            model: Some("@smol".into()),
-            models: Vec::new(), structured: false, output: None,
-            prewalk: None, advisor: None, read_summarize: None, metadata: Default::default(),
-            thinking_level: Some("medium".into()),
-            blocking: false,
-            tools: None,
-            spawns: None,
-            skills: Vec::new(),
-            source: "builtin".into(),
-            unsupported: Vec::new(),
-        },
-        AgentDefinition {
-            id: "scout".into(),
-            name: "scout".into(),
-            description: "Fast scout for exploratory codebase research, rapid code analysis, and broad pattern searches; returns compressed context for handoff.".into(),
-            system_prompt: AGENT_SCOUT.into(),
-            model: Some("@smol".into()),
-            models: Vec::new(), structured: false, output: Some(serde_json::from_str(include_str!("../chat/sub_agent/prompts/agents/scout.schema.json")).expect("builtin OMP output schema")),
-            prewalk: None, advisor: None, read_summarize: None, metadata: Default::default(),
-            thinking_level: Some("medium".into()),
-            blocking: false,
-            tools: Some(["read", "find", "grep", "glob", "ast_grep", "web_search"].into_iter().map(String::from).collect()),
-            spawns: None,
-            skills: Vec::new(),
-            source: "builtin".into(),
-            unsupported: Vec::new(),
-        },
-        AgentDefinition {
-            id: "reviewer".into(),
-            name: "reviewer".into(),
-            description: "Code review specialist for quality/security analysis".into(),
-            system_prompt: AGENT_REVIEWER.into(),
-            model: Some("@slow".into()),
-            models: Vec::new(), structured: false, output: Some(serde_json::from_str(include_str!("../chat/sub_agent/prompts/agents/reviewer.schema.json")).expect("builtin OMP output schema")),
-            prewalk: None, advisor: None, read_summarize: None, metadata: Default::default(),
-            thinking_level: None,
-            blocking: false,
-            tools: Some(["read", "find", "grep", "glob", "bash", "lsp", "web_search", "ast_grep"].into_iter().map(String::from).collect()),
-            spawns: Some("scout".into()),
-            skills: Vec::new(),
-            source: "builtin".into(),
-            unsupported: Vec::new(),
-        },
-        AgentDefinition {
-            id: "security-reviewer".into(),
-            name: "security-reviewer".into(),
-            description: "Read-only security specialist for evidence-backed repository vulnerability discovery".into(),
-            system_prompt: AGENT_SECURITY_REVIEWER.into(),
-            model: None,
-            models: Vec::new(), structured: false, output: Some(serde_json::from_str(include_str!("../chat/sub_agent/prompts/agents/security-reviewer.schema.json")).expect("builtin OMP output schema")),
-            prewalk: None, advisor: None, read_summarize: None, metadata: Default::default(),
-            thinking_level: None,
-            blocking: false,
-            tools: Some(["read", "find", "grep", "glob", "lsp", "ast_grep"].into_iter().map(String::from).collect()),
-            spawns: None,
-            skills: Vec::new(),
-            source: "builtin".into(),
-            unsupported: Vec::new(),
-        },
-        AgentDefinition {
-            id: "seance".into(),
-            name: "seance".into(),
-            description: "Read a historical session and nested transcripts to answer a consult.".into(),
-            system_prompt: AGENT_SEANCE.into(),
-            model: None,
-            models: Vec::new(), structured: false, output: None,
-            prewalk: None, advisor: None, read_summarize: None, metadata: Default::default(),
-            thinking_level: None,
-            blocking: false,
-            tools: Some(["read", "grep", "glob"].into_iter().map(String::from).collect()),
-            spawns: None,
+            spawns: Some(String::new()),
             skills: Vec::new(),
             source: "builtin".into(),
             unsupported: Vec::new(),
@@ -153,104 +141,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_structured_roles_require_their_report_fields() {
-        for definition in builtin_agent_definitions()
-            .into_iter()
-            .filter(|definition| {
-                matches!(
-                    definition.id.as_str(),
-                    "scout" | "reviewer" | "security-reviewer"
-                )
-            })
-        {
-            let schema = definition.output.as_ref().expect("builtin report schema");
-            crate::chat::sub_agent::structured::validate_schema(schema).unwrap();
-            assert!(
-                crate::chat::sub_agent::structured::validate_result(
-                    schema,
-                    &serde_json::json!({}),
-                )
-                .is_err(),
-                "{} must reject a report missing its required fields",
-                definition.id,
-            );
-        }
-    }
-
-    #[test]
-    fn builtin_report_schemas_validate_real_reports_and_nested_constraints() {
-        use serde_json::json;
-        let definitions = builtin_agent_definitions();
-        for (role, valid, invalid) in [
-            (
-                "scout",
-                json!({"summary":"Found call sites","files":[{"path":"src/lib.rs:1-5","description":"Entry"}],"architecture":"Single entry","report":"Full report"}),
-                json!({"summary":"Found call sites","files":[{"path":"src/lib.rs:1-5"}],"architecture":"Single entry"}),
-            ),
-            (
-                "reviewer",
-                json!({"overall_correctness":"incorrect","explanation":"A bug","confidence":0.75,"findings":[{"title":"Fix result","body":"Trigger and impact","priority":2,"confidence":0.85,"file_path":"src/lib.rs","line_start":1,"line_end":2}]}),
-                json!({"overall_correctness":"correct","explanation":"A verdict","confidence":"high"}),
-            ),
-            (
-                "security-reviewer",
-                json!({"coverage_summary":"Reviewed inputs","findings":[{"rule_id":"R1","title":"Validate input","summary":"Untrusted input","severity":"high","confidence":"medium","category":"validation","locations":[{"path":"src/lib.rs","start_line":1,"end_line":2}],"cwe":["CWE-20"],"evidence":[{"label":"Input","explanation":"Reaches sink"}]}],"reviewed_paths":["src/lib.rs"],"deferred":[{"reason":"Out of scope","paths":["vendor"]}]}),
-                json!({"coverage_summary":"Reviewed inputs","findings":[{"rule_id":"R1","title":"Validate input","summary":"Untrusted input","severity":"urgent","confidence":"medium","category":"validation","locations":[],"cwe":[],"evidence":[]}]}),
-            ),
-        ] {
-            let definition = definitions
-                .iter()
-                .find(|definition| definition.id == role)
-                .unwrap();
-            assert!(!definition.structured);
-            let schema = definition.output.as_ref().unwrap();
-            crate::chat::sub_agent::structured::validate_result(schema, &valid).unwrap();
-            assert!(
-                crate::chat::sub_agent::structured::validate_result(schema, &invalid).is_err(),
-                "{role}"
-            );
-            let mut extra = valid;
-            extra["unrecognized"] = json!(true);
-            assert!(
-                crate::chat::sub_agent::structured::validate_result(schema, &extra).is_err(),
-                "{role}"
-            );
-        }
-    }
-
-    #[test]
-    fn builtins_expose_omp_personas_and_spawn_policies() {
+    fn builtins_expose_explore_and_general_profiles() {
         let defs = builtin_agent_definitions();
         assert_eq!(
             defs.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
-            [
-                "task",
-                "sonic",
-                "scout",
-                "reviewer",
-                "security-reviewer",
-                "seance"
-            ]
+            ["explore", "general"]
         );
-        assert_eq!(defs[0].spawns.as_deref(), Some("*"));
-        assert!(defs[0].tools.is_none());
-        assert_eq!(defs[0].thinking_level.as_deref(), Some("auto"));
-        assert_eq!(defs[1].system_prompt, defs[0].system_prompt);
-        assert!(defs[1].spawns.is_none());
-        assert_eq!(defs[2].model.as_deref(), Some("@smol"));
-        assert_eq!(defs[2].thinking_level.as_deref(), Some("medium"));
-        let scout_tools = defs[2].tools.as_ref().unwrap();
-        assert!(scout_tools.iter().any(|tool| tool == "glob"));
-        assert!(!scout_tools.iter().any(|tool| tool == "write"));
-        assert_eq!(defs[3].spawns.as_deref(), Some("scout"));
-        assert!(defs[3]
-            .tools
-            .as_ref()
-            .unwrap()
-            .iter()
-            .any(|tool| tool == "bash"));
-        assert!(defs[4].system_prompt.contains("attacker-controlled"));
-        assert_eq!(defs[5].name, "seance");
-        assert!(defs[5].unsupported.is_empty());
+
+        let explore = &defs[0];
+        assert!(is_read_only_definition(explore));
+        assert_eq!(explore.max_steps, Some(25));
+        assert_eq!(explore.model.as_deref(), Some("@smol"));
+        assert!(explore.output.is_none());
+        let explore_tools = explore.tools.as_ref().unwrap();
+        assert!(explore_tools.iter().any(|t| t == "glob"));
+        assert!(!explore_tools.iter().any(|t| t == "write"));
+        assert!(!explore_tools.iter().any(|t| t == "bash"));
+
+        let general = &defs[1];
+        assert!(!is_read_only_definition(general));
+        assert_eq!(general.max_steps, Some(40));
+        assert_eq!(general.model.as_deref(), Some("@task"));
+        assert!(general.tools.is_none());
+        assert_eq!(general.spawns.as_deref(), Some(""));
     }
 }

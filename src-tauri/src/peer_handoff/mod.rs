@@ -378,13 +378,23 @@ impl HandoffHostBackend for AppHandoffHostBackend {
 
             let mut has_running_subagents = false;
             let mut subagents = Vec::new();
-            if let Ok(records) =
-                crate::chat::sub_agent::lifecycle::discover(&self.app, thread_id).await
-            {
-                for rec in records {
+            if let Some(state) = self.app.try_state::<crate::state::AppState>() {
+                for rec in state.sub_agents.registry.list(thread_id) {
                     if rec.status == crate::chat::sub_agent::registry::AgentStatus::Running {
                         has_running_subagents = true;
                     }
+                    let report = crate::chat::repository::repository(&self.app)
+                        .get(&self.app, &rec.child_conversation_id)
+                        .await
+                        .ok()
+                        .and_then(|c| {
+                            c.messages
+                                .iter()
+                                .rev()
+                                .find(|m| m.role == "assistant")
+                                .map(|m| m.content.clone())
+                        })
+                        .unwrap_or_default();
                     subagents.push(SourceSubagentSummary {
                         title: rec.display_name.clone(),
                         status: format!("{:?}", rec.status).to_ascii_lowercase(),
@@ -392,7 +402,7 @@ impl HandoffHostBackend for AppHandoffHostBackend {
                             .activity
                             .clone()
                             .unwrap_or_else(|| rec.agent_type.clone()),
-                        report: fs::read_to_string(&rec.output_file).unwrap_or_default(),
+                        report,
                         worktree_path: None,
                         branch: None,
                     });

@@ -26,6 +26,9 @@ function AppDialog({ request }: { request: DialogRequest }) {
   const [closing, setClosing] = useState(false)
   const isConfirm = request.kind === 'confirm'
   const danger = request.kind === 'confirm' && Boolean(request.options.danger)
+  const [checked, setChecked] = useState(
+    request.kind === 'confirm' ? Boolean(request.options.checkboxDefaultChecked) : false,
+  )
   const { title, message } = request.options
 
   useEffect(() => {
@@ -85,6 +88,21 @@ function AppDialog({ request }: { request: DialogRequest }) {
     >
       {title && <h2 id={titleId} className="kv-app-dialog-title">{title}</h2>}
       <p id={messageId} className="kv-app-dialog-message custom-scrollbar">{message}</p>
+      {request.kind === 'confirm' && request.options.checkboxLabel && (
+        <label className="mt-3 flex cursor-pointer select-none items-center gap-2 text-xs text-[var(--text-muted)]">
+          <input
+            type="checkbox"
+            className="accent-[var(--accent)]"
+            checked={checked}
+            onChange={(event) => {
+              const next = event.target.checked
+              setChecked(next)
+              request.options.onCheckboxChange?.(next)
+            }}
+          />
+          <span>{request.options.checkboxLabel}</span>
+        </label>
+      )}
       <div className="kv-app-dialog-actions">
         {isConfirm && (
           <Button ref={cancelRef} onClick={() => finish(false)}>

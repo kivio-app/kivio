@@ -246,10 +246,12 @@ pub(crate) fn sources(
         .state
         .runtime_injections
         .authorize_mcp(&config.conversation_id, &config.mcp_server_ids);
-    config.state.lsp.retain_configurations(
-        &config.conversation_id,
-        &config.effective_chat_tools.lsp_servers,
-    );
+    let effective_lsp =
+        crate::native_tools::lsp::effective_lsp_configs(&config.effective_chat_tools.lsp_servers);
+    config
+        .state
+        .lsp
+        .retain_configurations(&config.conversation_id, &effective_lsp);
     InjectionSources::new()
         .with(HostSource(host.clone()))
         .with(queue)
@@ -264,15 +266,14 @@ pub(crate) fn sources(
 
 pub(crate) fn wake(app: &AppHandle, owner: &str) {
     let state = app.state::<AppState>();
-    if let Some((root, id)) = state.sub_agents.registry.find_by_child_conversation(owner) {
-        if state.sub_agents.user_interrupted(&root) {
-            return;
-        }
-        if let Some(record) = state.sub_agents.registry.get(&root, &id) {
-            super::sub_agent::irc::schedule_wake(app, &record);
-        }
-    } else if !state.sub_agents.user_interrupted(owner) {
-        super::sub_agent::delivery::schedule_idle_flush(app, owner);
+    let target = state
+        .sub_agents
+        .registry
+        .find_by_child_conversation(owner)
+        .map(|(root, _)| root)
+        .unwrap_or_else(|| owner.to_string());
+    if !state.sub_agents.user_interrupted(&target) {
+        super::sub_agent::delivery::schedule_idle_flush(app, &target);
     }
 }
 

@@ -120,7 +120,7 @@ pub(crate) async fn reconcile_shell_after_startup(
         Ok(stale_ids) if !stale_ids.is_empty() => {
             let mut wanted = std::collections::HashSet::new();
             for stale_id in &stale_ids {
-                if kivio_host_core::shell::is_bot_group_seat_conversation_id(stale_id) {
+                if kivio_host_core::shell::is_internal_hidden_conversation_id(stale_id) {
                     let _ = gateway.kivio_link().shell().record_event(
                         ShellAggregateKind::Conversation,
                         stale_id,
@@ -148,7 +148,7 @@ pub(crate) async fn reconcile_shell_after_startup(
                 record_shell_conversations_upserted(app, &existing);
             }
             for missing_id in stale_ids {
-                if kivio_host_core::shell::is_bot_group_seat_conversation_id(&missing_id)
+                if kivio_host_core::shell::is_internal_hidden_conversation_id(&missing_id)
                     || existing_ids.contains(&missing_id)
                 {
                     continue;
@@ -219,7 +219,7 @@ pub(crate) fn record_shell_conversation_upserted(
     item: &crate::chat::types::ConversationListItem,
     is_created: bool,
 ) {
-    if kivio_host_core::shell::is_bot_group_seat_conversation_id(&item.id) {
+    if kivio_host_core::shell::is_internal_hidden_conversation_id(&item.id) {
         return;
     }
     let Some(gateway) = app.try_state::<Arc<RemoteWebGateway>>() else {
@@ -258,7 +258,7 @@ pub(crate) fn record_shell_conversations_upserted(
     if items.is_empty()
         || items
             .iter()
-            .all(|item| kivio_host_core::shell::is_bot_group_seat_conversation_id(&item.id))
+            .all(|item| kivio_host_core::shell::is_internal_hidden_conversation_id(&item.id))
     {
         return;
     }
@@ -273,7 +273,7 @@ pub(crate) fn record_shell_conversations_upserted(
             .map(|pin| pin.id)
             .collect();
     for item in items {
-        if kivio_host_core::shell::is_bot_group_seat_conversation_id(&item.id) {
+        if kivio_host_core::shell::is_internal_hidden_conversation_id(&item.id) {
             continue;
         }
         let row = build_shell_row_for_item(app, item, &pinned_group_ids);
@@ -292,7 +292,7 @@ pub(crate) fn record_shell_conversations_upserted(
 }
 
 pub(crate) fn record_shell_conversation_deleted(app: &AppHandle, conversation_id: &str) {
-    if kivio_host_core::shell::is_bot_group_seat_conversation_id(conversation_id) {
+    if kivio_host_core::shell::is_internal_hidden_conversation_id(conversation_id) {
         return;
     }
     if let Some(gateway) = app.try_state::<Arc<RemoteWebGateway>>() {
@@ -314,7 +314,7 @@ pub(crate) fn record_shell_conversation_pins_changed(app: &AppHandle, changed: &
     }
     if let Some(gateway) = app.try_state::<Arc<RemoteWebGateway>>() {
         for (cid, is_pinned) in changed {
-            if kivio_host_core::shell::is_bot_group_seat_conversation_id(cid) {
+            if kivio_host_core::shell::is_internal_hidden_conversation_id(cid) {
                 continue;
             }
             let _ = gateway.kivio_link().shell().record_event(
@@ -335,7 +335,7 @@ pub(crate) fn record_shell_conversation_unread_changed(
     conversation_id: &str,
     unread: bool,
 ) {
-    if kivio_host_core::shell::is_bot_group_seat_conversation_id(conversation_id) {
+    if kivio_host_core::shell::is_internal_hidden_conversation_id(conversation_id) {
         return;
     }
     if let Some(gateway) = app.try_state::<Arc<RemoteWebGateway>>() {

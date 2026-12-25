@@ -60,6 +60,53 @@ pub fn conversation_uses_external_runtime(path: &Path) -> Result<bool, String> {
     runtime.map(|runtime| runtime.is_some_and(|runtime| runtime.is_external()))
 }
 
+/// Discover persisted `conv_sub_*` child conversation IDs belonging to `root_conversation_id`
+/// directly from disk headers without loading full message histories.
+pub fn list_persisted_subagent_child_ids(
+    app: &dyn ChatDataRoot,
+    root_conversation_id: &str,
+) -> Vec<String> {
+    let Ok(dir) = conversations_dir(app) else {
+        return Vec::new();
+    };
+    let Ok(ids) = conversation_file_ids_in_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut matched = Vec::new();
+    for id in ids {
+        if !kivio_host_core::shell::is_subagent_child_conversation_id(&id) {
+            continue;
+        }
+        let Ok(path) = conversation_file_path(app, &id) else {
+            continue;
+        };
+        if !path.exists() {
+            continue;
+        }
+        let origin = if conversation_db::is_primary(&path) {
+            conversation_db::header_field::<crate::types::ForkOrigin>(&path, "$.forked_from")
+                .ok()
+                .flatten()
+        } else {
+            fs::File::open(&path)
+                .ok()
+                .and_then(|f| {
+                    read_conversation_field::<Option<crate::types::ForkOrigin>>(f, "forked_from")
+                        .ok()
+                        .flatten()
+                })
+                .flatten()
+        };
+        if origin
+            .as_ref()
+            .is_some_and(|o| o.conversation_id == root_conversation_id)
+        {
+            matched.push(id);
+        }
+    }
+    matched
+}
+
 /// Per-conversation freshness reads the authoritative atomic body, independently of index.json.
 pub fn conversation_file_revision(path: &Path) -> Result<Option<u64>, String> {
     let mut file = match fs::File::open(path) {
@@ -441,6 +488,7 @@ pub fn get_conversations(
     index.conversations.retain(|c| {
         !c.archived
             && !c.id.starts_with("conv_bgs_")
+            && !c.id.starts_with("conv_sub_")
             && c.assistant_id.as_deref() != Some(crate::types::VOICE_ORCHESTRATOR_ASSISTANT_ID)
     });
     let set_filter = set_id.and_then(|id| {

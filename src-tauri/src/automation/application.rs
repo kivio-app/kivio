@@ -794,6 +794,25 @@ async fn run_builtin_agent_node(
         system_prompt.context.push_str("\n\n");
         system_prompt.context.push_str(&extra);
     }
+    if !is_chat {
+        if let Some(wd) = workdir_str.as_deref().map(std::path::Path::new) {
+            let global_dir = app.path().app_data_dir().ok();
+            let exclude_dirs: Vec<std::path::PathBuf> = bot_ctx
+                .as_ref()
+                .and_then(|ctx| crate::bots::resolve_bot_home(app, &ctx.bot.id).ok())
+                .into_iter()
+                .collect();
+            let discovered = kivio_tools::native_tools::discover_workspace_instructions(
+                global_dir.as_deref(),
+                Some(wd),
+                &exclude_dirs,
+            );
+            if let Some(block) = discovered.format_runtime_block() {
+                system_prompt.context.push_str("\n\n");
+                system_prompt.context.push_str(&block);
+            }
+        }
+    }
 
     let runtime_messages = vec![
         serde_json::json!({ "role": "system", "content": system_prompt.system }),
@@ -858,6 +877,7 @@ async fn run_builtin_agent_node(
             .and_then(|c| c.thinking_level.map(str::to_string)),
         web_search_mode,
         max_output_tokens,
+        max_model_steps: Some(30),
         retry_attempts,
         provider_tools_fallback_prompt: system_prompt,
         initial_cache_usage: None,

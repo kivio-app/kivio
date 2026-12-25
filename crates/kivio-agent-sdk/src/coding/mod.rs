@@ -3,6 +3,7 @@
 //! None of these operations is registered with an agent implicitly.
 
 pub mod files;
+pub mod instructions;
 pub mod shell;
 
 /// Above this size a file is read through the streaming line-window reader

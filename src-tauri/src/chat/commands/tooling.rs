@@ -214,7 +214,7 @@ pub(crate) fn apply_knowledge_base_tool_filter(
     }
 }
 
-pub(super) fn apply_agent_plan_tool_filter(
+pub(crate) fn apply_agent_plan_tool_filter(
     tools: &mut Vec<ChatToolDefinition>,
     plan_mode: bool,
 ) -> Vec<ChatToolDefinition> {

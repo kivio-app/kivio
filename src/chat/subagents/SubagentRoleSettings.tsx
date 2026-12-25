@@ -9,7 +9,7 @@ import { Select, Toggle } from '../../settings/public/controls'
 
 type RoleChange =
   | { field: 'enabled'; value: boolean }
-  | { field: 'model' | 'prewalk' | 'advisor'; value: string }
+  | { field: 'model'; value: string }
 
 function configuredModels(settings: Settings) {
   return (settings.providers ?? []).flatMap(provider => {
@@ -49,12 +49,6 @@ export function SubagentRoleSettings({ conversationId, settings, onSaved }: {
   const models = configuredModels(settings)
   const defaults = { value: '', label: t('按角色定义', 'Role default') }
   const modelOptions = [defaults, ...models]
-  const policyOptions = [
-    defaults,
-    { value: 'on', label: t('启用 · 使用默认模型', 'On · default model') },
-    { value: 'off', label: t('关闭', 'Off') },
-    ...models,
-  ]
 
   async function save(name: string, change: RoleChange) {
     setSaving(true)
@@ -69,31 +63,14 @@ export function SubagentRoleSettings({ conversationId, settings, onSaved }: {
         } else {
           const value = change.value
           const selectable = configuredModels(fresh).some(option => option.value === value)
-          const policySwitch = change.field !== 'model' && (value === 'on' || value === 'off')
-          if (value && !selectable && !policySwitch) throw new Error(t('该模型已不可用，请重新选择。', 'This model is no longer available. Choose another model.'))
-          switch (change.field) {
-            case 'model': {
-              const overrides = { ...chatTools.taskAgentModelOverrides }
-              if (value) {
-                const fallbacks = roleOverride(overrides, name)?.slice(1).filter(model => model !== value) ?? []
-                chatTools.taskAgentModelOverrides = { ...overrides, [name]: [value, ...fallbacks] }
-              } else {
-                delete overrides[name]
-                chatTools.taskAgentModelOverrides = overrides
-              }
-              break
-            }
-            case 'prewalk':
-            case 'advisor': {
-              const field = change.field === 'prewalk' ? 'taskAgentPrewalk' : 'taskAgentAdvisor'
-              const overrides = { ...chatTools[field] }
-              if (value) chatTools[field] = { ...overrides, [name]: value }
-              else {
-                delete overrides[name]
-                chatTools[field] = overrides
-              }
-              break
-            }
+          if (value && !selectable) throw new Error(t('该模型已不可用，请重新选择。', 'This model is no longer available. Choose another model.'))
+          const overrides = { ...chatTools.taskAgentModelOverrides }
+          if (value) {
+            const fallbacks = roleOverride(overrides, name)?.slice(1).filter(model => model !== value) ?? []
+            chatTools.taskAgentModelOverrides = { ...overrides, [name]: [value, ...fallbacks] }
+          } else {
+            delete overrides[name]
+            chatTools.taskAgentModelOverrides = overrides
           }
         }
         return { ...fresh, chatTools }
@@ -122,8 +99,6 @@ export function SubagentRoleSettings({ conversationId, settings, onSaved }: {
             const overrides = roleOverride(settings.chatTools.taskAgentModelOverrides, role.name) ?? []
             const fields = [
               { key: 'model', label: t('执行模型', 'Model'), value: overrides[0] ?? '', options: modelOptions },
-              { key: 'prewalk', label: t('预先规划', 'Prewalk'), value: roleOverride(settings.chatTools.taskAgentPrewalk, role.name) ?? '', options: policyOptions },
-              { key: 'advisor', label: t('审阅顾问', 'Advisor'), value: roleOverride(settings.chatTools.taskAgentAdvisor, role.name) ?? '', options: policyOptions },
             ] as const
             return <li key={role.id} className="space-y-3 px-4 py-3">
               <div className="flex items-start justify-between gap-3">

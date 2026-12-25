@@ -1025,7 +1025,7 @@ pub(super) fn emit_chat_plan_state(
     );
 }
 
-pub(super) async fn request_session_consent(
+pub(crate) async fn request_session_consent(
     app: &AppHandle,
     state: &AppState,
     conversation_id: &str,

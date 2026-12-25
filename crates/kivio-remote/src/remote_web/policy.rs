@@ -1348,6 +1348,7 @@ pub fn settings_security_changed(current: &Settings, next: &Settings) -> bool {
     if current.chat_tools.approval_policy != next.chat_tools.approval_policy
         || (!current.chat_tools.enabled && next.chat_tools.enabled)
         || current.chat_tools.project_approval_policies != next.chat_tools.project_approval_policies
+        || current.chat_tools.permission_rules != next.chat_tools.permission_rules
         || current.chat_tools.native_tools.working_directory.trim()
             != next.chat_tools.native_tools.working_directory.trim()
         || current.lens.web_search.tinyfish_mcp_url.trim()

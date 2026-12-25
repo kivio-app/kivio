@@ -1,4 +1,4 @@
-//! Tool selection for OMP subagents and matching for automation tool selections.
+//! Tool selection for Child-Session subagents and matching for automation tool selections.
 
 use crate::agents::AgentDefinition;
 use crate::mcp::ChatToolDefinition;
@@ -59,24 +59,18 @@ pub fn filter_tools_for_agent(
                 .is_none_or(|policy| policy.split(',').any(|name| !name.trim().is_empty()))
             && (def.spawns.is_some() || listed(tool))
     };
-    let has_task = tools
-        .iter()
-        .any(|tool| is_native(tool, "task") && task_allowed(tool));
-    let has_bash = tools
-        .iter()
-        .any(|tool| is_native(tool, "bash") && listed(tool));
 
     tools.retain(|tool| {
         if tool.source == "native"
-            && (tool.name == "ask_user" || tool.name == "todo" || tool.name.starts_with("todo_"))
+            && (tool.name == "ask_user"
+                || tool.name == "wait"
+                || tool.name == "todo"
+                || tool.name.starts_with("todo_"))
         {
             return false;
         }
         if is_native(tool, "task") {
             return task_allowed(tool);
-        }
-        if is_native(tool, "wait") {
-            return has_task || has_bash || listed(tool);
         }
         if !matches!(tool.source.as_str(), "native" | "mixer")
             || (tool.source == "native" && is_native_skill_tool_name(&tool.name))
@@ -114,6 +108,7 @@ mod tests {
             system_prompt: String::new(),
             model: None,
             models: Vec::new(),
+            max_steps: None,
             structured: false,
             output: None,
             prewalk: None,
@@ -121,7 +116,7 @@ mod tests {
             read_summarize: None,
             metadata: Default::default(),
             thinking_level: None,
-            blocking: false,
+            blocking: true,
             tools: tools.map(|items| items.iter().map(|item| (*item).into()).collect()),
             spawns: spawns.map(str::to_string),
             skills: Vec::new(),
@@ -136,7 +131,6 @@ mod tests {
             "write",
             "bash",
             "task",
-            "wait",
             "ask_user",
             "todo_write",
             "todo_read",
@@ -162,12 +156,12 @@ mod tests {
         filter_tools_for_agent(&mut tools, &definition(None, None), 1, 2);
         assert_eq!(
             names(&tools),
-            ["read", "write", "bash", "task", "wait", "skill", "research", "remote", "custom"]
+            ["read", "write", "bash", "task", "skill", "research", "remote", "custom"]
         );
     }
 
     #[test]
-    fn explicit_allowlist_keeps_skill_tools_and_automatically_adds_wait_for_bash() {
+    fn explicit_allowlist_keeps_skill_tools() {
         let mut tools = catalog();
         filter_tools_for_agent(
             &mut tools,
@@ -177,7 +171,7 @@ mod tests {
         );
         assert_eq!(
             names(&tools),
-            ["read", "bash", "wait", "skill", "research", "remote", "custom"]
+            ["read", "bash", "skill", "research", "remote", "custom"]
         );
         let mut tools = catalog();
         filter_tools_for_agent(&mut tools, &definition(Some(&[]), None), 1, 2);
@@ -204,9 +198,9 @@ mod tests {
     }
 
     #[test]
-    fn security_reviewer_limits_builtins_without_discarding_mcp() {
+    fn explore_limits_builtins_without_discarding_mcp() {
         let defs = crate::agents::builtin_agent_definitions();
-        let role = crate::agents::find_definition(&defs, "security-reviewer").unwrap();
+        let role = crate::agents::find_definition(&defs, "explore").unwrap();
         let mut tools = catalog();
         filter_tools_for_agent(&mut tools, role, 1, 2);
         let names = names(&tools);
@@ -218,13 +212,13 @@ mod tests {
     }
 
     #[test]
-    fn spawns_adds_task_and_wait_until_depth_limit() {
-        let def = definition(Some(&["read"]), Some("scout"));
+    fn spawns_adds_task_until_depth_limit() {
+        let def = definition(Some(&["read"]), Some("explore"));
         let mut tools = catalog();
         filter_tools_for_agent(&mut tools, &def, 1, 2);
         assert_eq!(
             names(&tools),
-            ["read", "task", "wait", "skill", "research", "remote", "custom"]
+            ["read", "task", "skill", "research", "remote", "custom"]
         );
         let mut tools = catalog();
         filter_tools_for_agent(&mut tools, &def, 2, 2);
@@ -235,38 +229,6 @@ mod tests {
         let mut tools = catalog();
         filter_tools_for_agent(&mut tools, &def, 250, -1);
         assert!(names(&tools).contains(&"task"));
-    }
-
-    #[test]
-    fn explicitly_requested_task_and_wait_follow_omp_allowlist_rules() {
-        let mut tools = catalog();
-        filter_tools_for_agent(&mut tools, &definition(Some(&["task", "wait"]), None), 1, 2);
-        assert_eq!(
-            names(&tools),
-            ["task", "wait", "skill", "research", "remote", "custom"]
-        );
-        let mut tools = catalog();
-        filter_tools_for_agent(
-            &mut tools,
-            &definition(Some(&["task", "wait"]), Some("*")),
-            1,
-            2,
-        );
-        assert_eq!(
-            names(&tools),
-            ["task", "wait", "skill", "research", "remote", "custom"]
-        );
-        let mut tools = catalog();
-        filter_tools_for_agent(
-            &mut tools,
-            &definition(Some(&["task", "wait"]), Some("*")),
-            2,
-            2,
-        );
-        assert_eq!(
-            names(&tools),
-            ["wait", "skill", "research", "remote", "custom"]
-        );
     }
 
     #[test]

@@ -2107,7 +2107,7 @@ impl KivioLinkHostConnector {
                 env.conversation_id.as_str()
             }
         };
-        if kivio_host_core::shell::is_bot_group_seat_conversation_id(conv_id) {
+        if kivio_host_core::shell::is_internal_hidden_conversation_id(conv_id) {
             return;
         }
         let cfg = self.config.lock().clone();

@@ -156,6 +156,12 @@ export function SubagentTimelineEvents({ toolCall, conversationId }: { toolCall:
     {inspection === 'receipt' && <SubagentDialog title={label} onClose={close}>
       <div className="kv-agent-panel-scroll space-y-4 text-[13px] leading-6 custom-scrollbar">
         {issue && <p role="alert" className="whitespace-pre-wrap break-words text-[var(--danger)]">{issue}</p>}
+        {(text(args.description) || text(args.prompt)) && <div>
+          <span className="text-xs font-medium text-[var(--text-muted)]">
+            {[text(args.agent) || text(args.subagent_type), text(args.description), text(args.session_id) || text(args.task_id)].filter(Boolean).join(' · ') || t('派工说明', 'Task brief')}
+          </span>
+          {text(args.prompt) && <AgentOutput content={text(args.prompt)} />}
+        </div>}
         {text(args.context) && <div><span className="text-xs text-[var(--text-muted)]">{t('上下文', 'Context')}</span><AgentOutput content={text(args.context)} /></div>}
         {tasks.map((task, index) => <div key={index}>
           <span className="text-xs font-medium text-[var(--text-muted)]">{text(task.name) || text(task.agent) || t(`任务 ${index + 1}`, `Task ${index + 1}`)}</span>
@@ -165,10 +171,12 @@ export function SubagentTimelineEvents({ toolCall, conversationId }: { toolCall:
           {text(task.solutionSpace) && <p className="whitespace-pre-wrap break-words">{text(task.solutionSpace)}</p>}
         </div>)}
         {rows.map(row => {
-          const output = text(row.result.output) || text(row.result.result)
+          const rowState = text(row.result.status) || text(row.progress.status)
+          const isTerminalRow = Boolean(rowState) && !['pending', 'queued', 'running'].includes(rowState)
+          const output = text(row.result.output) || text(row.result.result) || (rows.length === 1 && isTerminalRow ? result : '')
           const name = row.name || t('子代理', 'Subagent')
           return <article className="kv-agent-answer" key={row.id || row.index}>
-            <h4>{name}<AgentStatus state={text(row.result.status) || text(row.progress.status)} /></h4>
+            <h4>{name}<AgentStatus state={rowState} /></h4>
             {(row.model || text(row.progress.model) || row.role) && <p className="break-words text-xs text-[var(--text-muted)]">{[row.role, row.model || text(row.progress.model)].filter(Boolean).join(' · ')}</p>}
             <AgentProgress value={row.progress} expanded={!output} zh={zh} />
             {row.jobId && <p className="break-all text-xs text-[var(--text-muted)]">{t('任务', 'Job')}: {row.jobId}</p>}

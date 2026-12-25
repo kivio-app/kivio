@@ -422,11 +422,11 @@ impl crate::chat::tool_runtime::ApplicationHost for ChatAgentHost {
 
     fn start_speculation(
         &self,
-        settings: &crate::settings::Settings,
-        tools: &[ChatToolDefinition],
-        context: &crate::chat::tool_runtime::ToolExecutionContext<'_>,
+        _settings: &crate::settings::Settings,
+        _tools: &[ChatToolDefinition],
+        _context: &crate::chat::tool_runtime::ToolExecutionContext<'_>,
     ) -> Option<Box<dyn crate::chat::agent::host::SpeculativeTaskScope>> {
-        crate::chat::sub_agent::speculative::start(&self.app, self, settings, tools, context)
+        None
     }
 
     fn workflow_hooks(&self) -> Option<&crate::chat::workflow_hooks::Runtime> {
@@ -495,14 +495,6 @@ impl crate::chat::tool_runtime::ApplicationHost for ChatAgentHost {
         prompt: crate::chat::ask_user::AskUserPromptPayload,
     ) -> crate::chat::agent::AgentHostFuture<'a, crate::chat::ask_user::AskUserResponseResult> {
         Box::pin(async move {
-            let state = self.app.state::<AppState>();
-            let _waiting = state.sub_agents.awaits.hold(
-                ctx.tool_conversation_id,
-                crate::chat::sub_agent::MAIN_AGENT_ID,
-                vec!["@user".into()],
-                self.app.state::<AppState>().sub_agents.irc.mark(),
-                false,
-            );
             let record = crate::chat::agent_presentation::project_tool(record, Some(ctx.run_id));
             request_user_response(
                 &self.app,
@@ -674,11 +666,11 @@ impl crate::chat::tool_runtime::ApplicationHost for ProbeAgentHost {
 
     fn start_speculation(
         &self,
-        settings: &crate::settings::Settings,
-        tools: &[ChatToolDefinition],
-        context: &crate::chat::tool_runtime::ToolExecutionContext<'_>,
+        _settings: &crate::settings::Settings,
+        _tools: &[ChatToolDefinition],
+        _context: &crate::chat::tool_runtime::ToolExecutionContext<'_>,
     ) -> Option<Box<dyn crate::chat::agent::host::SpeculativeTaskScope>> {
-        crate::chat::sub_agent::speculative::start(&self.app, self, settings, tools, context)
+        None
     }
 
     fn request_tool_approval<'a>(

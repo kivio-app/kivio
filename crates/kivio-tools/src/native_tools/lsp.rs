@@ -30,6 +30,168 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub use kivio_host_core::lsp::LspServerConfig;
 
+fn find_executable_on_path(binary: &str) -> Option<String> {
+    let path_var = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let candidates: Vec<String> = vec![
+        format!("{binary}.exe"),
+        format!("{binary}.cmd"),
+        format!("{binary}.bat"),
+        binary.to_string(),
+    ];
+    #[cfg(not(windows))]
+    let candidates: Vec<String> = vec![binary.to_string()];
+
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for candidate in &candidates {
+            let full = dir.join(candidate);
+            if full.is_file() {
+                return Some(binary.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn detected_local_lsp_servers() -> &'static [LspServerConfig] {
+    static DETECTED: std::sync::OnceLock<Vec<LspServerConfig>> = std::sync::OnceLock::new();
+    DETECTED.get_or_init(|| {
+        let mut out = Vec::new();
+        if let Some(cmd) = find_executable_on_path("rust-analyzer") {
+            out.push(LspServerConfig {
+                command: cmd,
+                args: Vec::new(),
+                language_id: "rust".into(),
+                extensions: vec!["rs".into()],
+            });
+        }
+        if let Some(cmd) = find_executable_on_path("vtsls")
+            .or_else(|| find_executable_on_path("typescript-language-server"))
+        {
+            out.push(LspServerConfig {
+                command: cmd,
+                args: vec!["--stdio".into()],
+                language_id: "typescript".into(),
+                extensions: ["ts", "tsx", "js", "jsx", "mjs", "cjs"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            });
+        }
+        if let Some(cmd) = find_executable_on_path("pyright-langserver")
+            .or_else(|| find_executable_on_path("basedpyright-langserver"))
+        {
+            out.push(LspServerConfig {
+                command: cmd,
+                args: vec!["--stdio".into()],
+                language_id: "python".into(),
+                extensions: vec!["py".into(), "pyi".into()],
+            });
+        }
+        if let Some(cmd) = find_executable_on_path("gopls") {
+            out.push(LspServerConfig {
+                command: cmd,
+                args: vec!["serve".into()],
+                language_id: "go".into(),
+                extensions: vec!["go".into()],
+            });
+        }
+        if let Some(cmd) = find_executable_on_path("clangd") {
+            out.push(LspServerConfig {
+                command: cmd,
+                args: Vec::new(),
+                language_id: "cpp".into(),
+                extensions: ["c", "cc", "cpp", "cxx", "h", "hpp"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            });
+        }
+        out
+    })
+}
+
+/// Merge explicit user LSP configs with zero-config PATH-detected language servers
+/// for extensions not already covered by `explicit_configs`.
+pub fn merge_lsp_configs(
+    explicit_configs: &[LspServerConfig],
+    detected: &[LspServerConfig],
+) -> Vec<LspServerConfig> {
+    let mut merged = explicit_configs.to_vec();
+    for candidate in detected {
+        let missing_exts: Vec<String> = candidate
+            .extensions
+            .iter()
+            .filter(|ext| {
+                let norm = ext.trim_start_matches('.');
+                !explicit_configs.iter().any(|cfg| {
+                    cfg.extensions
+                        .iter()
+                        .any(|existing| existing.trim_start_matches('.').eq_ignore_ascii_case(norm))
+                })
+            })
+            .cloned()
+            .collect();
+        if !missing_exts.is_empty() {
+            let mut copy = candidate.clone();
+            copy.extensions = missing_exts;
+            merged.push(copy);
+        }
+    }
+    merged
+}
+
+pub fn effective_lsp_configs(explicit_configs: &[LspServerConfig]) -> Vec<LspServerConfig> {
+    merge_lsp_configs(explicit_configs, detected_local_lsp_servers())
+}
+
+/// Format Error-severity (`severity == Some(1)`) LSP diagnostics for inline attachment
+/// to `edit` / `write` tool results.
+pub fn format_inline_error_diagnostics(events: &[LspDiagnostics]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut lines = Vec::new();
+    for event in events {
+        let rel = event
+            .path
+            .strip_prefix(&event.workspace)
+            .unwrap_or(&event.path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for diag in &event.diagnostics {
+            if diag.severity != Some(1) {
+                continue;
+            }
+            let line = diag.range.start.line + 1;
+            let col = diag.range.start.character + 1;
+            let msg = diag.message.lines().next().unwrap_or(&diag.message).trim();
+            if msg.is_empty() {
+                continue;
+            }
+            let entry = format!("- {rel}:{line}:{col}: {msg}");
+            if seen.insert(entry.clone()) {
+                lines.push(entry);
+                if lines.len() >= 15 {
+                    break;
+                }
+            }
+        }
+        if lines.len() >= 15 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "\n\n<lsp_diagnostics>\nLSP errors detected in modified file(s):\n{}\n</lsp_diagnostics>",
+            lines.join("\n")
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LspPosition {
     pub line: u32,
@@ -285,10 +447,13 @@ impl LspService {
         let workspace = tokio::fs::canonicalize(workspace)
             .await
             .map_err(|e| e.to_string())?;
-        if !path.starts_with(&workspace) {
+        let norm_path = super::fs_canonicalize_existing_or_self(path)?;
+        if !norm_path.starts_with(&workspace) {
             return Err("LSP file is outside the authorized workspace".into());
         }
-        let uri = url::Url::from_file_path(path)
+        let uri_target = kivio_agent_sdk::coding::files::strip_windows_verbatim_display(&norm_path);
+        let uri = url::Url::from_file_path(Path::new(&uri_target))
+            .or_else(|_| url::Url::from_file_path(&norm_path))
             .map_err(|_| "Invalid LSP file path")?
             .to_string();
         for (key, session) in self
@@ -713,3 +878,87 @@ async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Value, S
 #[cfg(test)]
 #[path = "lsp/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod auto_detect_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_lsp_configs_take_precedence_over_auto_detected_extensions() {
+        let explicit = vec![LspServerConfig {
+            command: "custom-ts".into(),
+            args: vec!["--lsp".into()],
+            language_id: "typescript".into(),
+            extensions: vec![".ts".into(), "tsx".into()],
+        }];
+        let detected = vec![
+            LspServerConfig {
+                command: "vtsls".into(),
+                args: vec!["--stdio".into()],
+                language_id: "typescript".into(),
+                extensions: vec!["ts".into(), "tsx".into(), "js".into()],
+            },
+            LspServerConfig {
+                command: "rust-analyzer".into(),
+                args: Vec::new(),
+                language_id: "rust".into(),
+                extensions: vec!["rs".into()],
+            },
+        ];
+        let merged = merge_lsp_configs(&explicit, &detected);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].command, "custom-ts");
+        assert_eq!(merged[1].command, "vtsls");
+        assert_eq!(merged[1].extensions, vec!["js"]);
+        assert_eq!(merged[2].command, "rust-analyzer");
+    }
+
+    #[test]
+    fn inline_error_diagnostics_filters_errors_and_ignores_warnings() {
+        let event = LspDiagnostics {
+            owner: "conv".into(),
+            workspace: PathBuf::from("/repo"),
+            path: PathBuf::from("/repo/src/main.rs"),
+            uri: "file:///repo/src/main.rs".into(),
+            generation: 1,
+            version: 1,
+            diagnostics: vec![
+                LspDiagnostic {
+                    range: LspRange {
+                        start: LspPosition {
+                            line: 9,
+                            character: 4,
+                        },
+                        end: LspPosition {
+                            line: 9,
+                            character: 10,
+                        },
+                    },
+                    severity: Some(2), // Warning -> ignored inline
+                    source: Some("rustc".into()),
+                    message: "unused variable `x`".into(),
+                },
+                LspDiagnostic {
+                    range: LspRange {
+                        start: LspPosition {
+                            line: 14,
+                            character: 8,
+                        },
+                        end: LspPosition {
+                            line: 14,
+                            character: 12,
+                        },
+                    },
+                    severity: Some(1), // Error -> surfaced inline!
+                    source: Some("rustc".into()),
+                    message: "cannot find value `foo` in this scope\nextra detail".into(),
+                },
+            ],
+            state: Weak::new(),
+        };
+        let block = format_inline_error_diagnostics(&[event]).expect("inline errors");
+        assert!(block.contains("<lsp_diagnostics>"));
+        assert!(block.contains("src/main.rs:15:9: cannot find value `foo` in this scope"));
+        assert!(!block.contains("unused variable"));
+    }
+}

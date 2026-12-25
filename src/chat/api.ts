@@ -2260,7 +2260,8 @@ export function chatApiFor(view?: EnvironmentView) {
   async rewindToMessage(
     conversationId: string,
     messageId: string,
-  ): Promise<{ conversation: Conversation; content: string; attachments: PendingAttachment[] }> {
+    options?: { revertWorkspace?: boolean },
+  ): Promise<{ conversation: Conversation; content: string; attachments: PendingAttachment[]; revertedTurns?: number }> {
     if (!isTauriRuntime()) {
       return mockChatApi.rewindToMessage(conversationId, messageId)
     }
@@ -2269,14 +2270,24 @@ export function chatApiFor(view?: EnvironmentView) {
       conversation?: Conversation
       content?: string
       attachments?: PendingAttachment[]
+      revertedTurns?: number
       warning?: string
       error?: string
-    }>('chat_rewind_to_message', { conversationId, messageId })
+    }>('chat_rewind_to_message', {
+      conversationId,
+      messageId,
+      ...(options?.revertWorkspace !== undefined ? { revertWorkspace: options.revertWorkspace } : {}),
+    })
     if (!result.success || !result.conversation) {
       throw new Error(result.error || 'Failed to rewind conversation')
     }
     if (result.warning) notifyError(result.warning)
-    return { conversation: result.conversation, content: result.content ?? '', attachments: result.attachments ?? [] }
+    return {
+      conversation: result.conversation,
+      content: result.content ?? '',
+      attachments: result.attachments ?? [],
+      revertedTurns: result.revertedTurns,
+    }
   },
 
   // 对话分支（方案 B）：把源对话某消息及其之前的消息复制进一个新对话，返回新对话。不自动发送。

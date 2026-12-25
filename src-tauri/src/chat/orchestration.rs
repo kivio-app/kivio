@@ -827,12 +827,9 @@ impl Tool {
         })
     }
 
-    pub(crate) const NATIVE_CHAT_TOOLS: [Self; 10] = [
+    pub(crate) const NATIVE_CHAT_TOOLS: [Self; 7] = [
         Self::Capabilities,
-        Self::Delegate,
         Self::CreateThreads,
-        Self::TaskStatus,
-        Self::TaskCancel,
         Self::List,
         Self::Read,
         Self::Send,
@@ -2281,7 +2278,7 @@ fn receipt(entry: QueuedMessage) -> Result<Value, String> {
     receipt_for_questions(entry, Vec::new(), false)
 }
 
-fn receipt_with_app(app: &AppHandle, entry: QueuedMessage) -> Result<Value, String> {
+pub(crate) fn receipt_with_app(app: &AppHandle, entry: QueuedMessage) -> Result<Value, String> {
     let question_ids = if entry.status.is_pending() {
         pending_question_ids_for_thread(app, &entry.thread_id)
     } else {
@@ -2807,7 +2804,7 @@ pub(crate) fn discoverable_thread_ids(
             continue;
         }
         if row.assistant_id.as_deref() == Some(crate::chat::types::VOICE_ORCHESTRATOR_ASSISTANT_ID)
-            || crate::bots::group_mentions::is_bot_group_seat_conversation_id(&row.id)
+            || kivio_host_core::shell::is_internal_hidden_conversation_id(&row.id)
         {
             continue;
         }
@@ -2852,6 +2849,9 @@ pub(crate) fn accessible_thread(
     if queue.owner(thread).as_deref() == Some(source.id.as_str()) {
         return verify_target(app, queue, &source.id, thread);
     }
+    if kivio_host_core::shell::is_subagent_child_conversation_id(thread) {
+        return Err("Internal subagent child sessions can only be resumed via `task`".into());
+    }
     let target = load_conversation(app, thread)?;
     if threads::is_legacy_voice_conversation(&target) {
         return Err("The voice orchestrator conversation is not accessible from chat".into());
@@ -2890,6 +2890,9 @@ pub(super) fn verify_write_target(
         }
         return Ok(caller);
     }
+    if kivio_host_core::shell::is_subagent_child_conversation_id(thread) {
+        return Err("Internal subagent child sessions can only be resumed via `task`".into());
+    }
     let target = load_conversation(app, thread)?;
     if require_writable_target
         && crate::peer_handoff::thread_moved_to_in_app(app, &target.id).is_some()
@@ -2914,6 +2917,9 @@ pub(super) fn verify_target(
     let caller = load_conversation(app, source)?;
     check_scope(app, queue, &caller, thread)?;
     check_ancestor_grants(app, queue, &caller)?;
+    if kivio_host_core::shell::is_subagent_child_conversation_id(thread) {
+        return Err("Internal subagent child sessions can only be resumed via `task`".into());
+    }
     let target = load_conversation(app, thread)?;
     verify_workspace(app, &caller, &target, queue.target_scope(thread).as_deref())?;
     Ok(target)

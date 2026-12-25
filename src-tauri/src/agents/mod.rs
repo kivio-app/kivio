@@ -4,7 +4,7 @@
 pub mod parse;
 pub mod types;
 
-pub use types::{builtin_agent_definitions, AgentDefinition};
+pub use types::{builtin_agent_definitions, is_read_only_definition, AgentDefinition};
 
 use std::path::{Path, PathBuf};
 
@@ -86,7 +86,9 @@ fn plugin_tool_name(name: &str) -> String {
     .into()
 }
 
-/// Find a definition by id or (case-insensitive) name.
+/// Find a definition by id or (case-insensitive) name, falling back to legacy
+/// role aliases (`scout`/`reviewer`/`security-reviewer`/`seance` -> `explore`,
+/// `task`/`sonic` -> `general`) when not overridden by a custom definition.
 pub fn find_definition<'a>(
     defs: &'a [AgentDefinition],
     name_or_id: &str,
@@ -98,6 +100,15 @@ pub fn find_definition<'a>(
         .or_else(|| {
             defs.iter()
                 .find(|d| d.id.eq_ignore_ascii_case(&lower) || d.name.eq_ignore_ascii_case(&lower))
+        })
+        .or_else(|| {
+            let alias = match lower.as_str() {
+                "scout" | "seance" | "reviewer" | "security-reviewer" => "explore",
+                "task" | "sonic" => "general",
+                _ => return None,
+            };
+            defs.iter()
+                .find(|d| d.id.eq_ignore_ascii_case(alias) || d.name.eq_ignore_ascii_case(alias))
         })
 }
 

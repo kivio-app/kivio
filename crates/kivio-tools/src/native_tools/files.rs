@@ -5,7 +5,7 @@ use super::{
 };
 pub use kivio_agent_sdk::coding::files::{
     edit_file, glob_files, list_dir, read_file, read_text_content, search_files, write_file,
-    FileMutationResult, ReadFileResult, WriteArgs,
+    FileMutationResult, FileReadTracker, ReadFileResult, WriteArgs,
 };
 use kivio_agent_sdk::{
     model::types::ModelArtifact,
@@ -27,6 +27,65 @@ impl kivio_agent_sdk::coding::files::FileWorkspace for NativeToolWorkspace {
 
     fn excluded(&self, path: &Path) -> bool {
         super::credential_path(path)
+    }
+
+    fn record_read_content(&self, resolved: &Path, content: Option<&str>) {
+        self.record_read_window(resolved, content, true);
+    }
+
+    fn record_read_window(&self, resolved: &Path, content: Option<&str>, fully_read: bool) {
+        if let Some(tracker) = &self.read_tracker {
+            match content {
+                Some(text) => tracker.record_content_window(resolved, text, fully_read),
+                None => tracker.record_disk_file_window(resolved, fully_read),
+            }
+        }
+    }
+
+    fn record_written_content(&self, resolved: &Path, content: &str) {
+        if let Some(tracker) = &self.read_tracker {
+            tracker.record_content(resolved, content);
+        }
+    }
+
+    fn verify_existing_write(
+        &self,
+        resolved: &Path,
+        current_disk_content: Option<&str>,
+        display_path: &str,
+    ) -> Result<(), String> {
+        if let Some(tracker) = &self.read_tracker {
+            tracker.verify_existing_write_mode(
+                resolved,
+                current_disk_content,
+                display_path,
+                false,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn verify_existing_overwrite(
+        &self,
+        resolved: &Path,
+        current_disk_content: Option<&str>,
+        display_path: &str,
+    ) -> Result<(), String> {
+        if let Some(tracker) = &self.read_tracker {
+            tracker.verify_existing_write_mode(
+                resolved,
+                current_disk_content,
+                display_path,
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn take_subdirectory_instructions(&self, resolved_file: &Path) -> Option<String> {
+        self.read_tracker
+            .as_ref()
+            .and_then(|tracker| tracker.take_subdirectory_instructions(resolved_file))
     }
 }
 

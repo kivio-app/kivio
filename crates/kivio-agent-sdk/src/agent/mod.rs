@@ -42,6 +42,7 @@ pub use session_snapshot::{
 pub mod steering;
 pub mod stop;
 pub mod stream;
+pub mod subagent;
 pub(crate) mod synthesis;
 pub mod types;
 

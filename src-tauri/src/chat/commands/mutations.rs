@@ -737,6 +737,7 @@ pub(crate) async fn chat_rewind_to_message(
     state: State<'_, AppState>,
     conversation_id: String,
     message_id: String,
+    revert_workspace: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     // 与 regenerate 同一把哨兵：会话里还有 run 在跑时不许截历史。
     let Some(_send_reservation) = ChatSendReservation::try_acquire(state.inner(), &conversation_id)
@@ -762,6 +763,62 @@ pub(crate) async fn chat_rewind_to_message(
     };
     let mut attempt = 0;
     let mut warning = None;
+    let mut reverted_turns = 0usize;
+    let mut expected_reverted_diffs: Option<Vec<String>> = None;
+    state
+        .chat_resources()
+        .invalidate_history_caches(&conversation_id);
+    if revert_workspace == Some(true) {
+        let idx = find_message_index(&snapshot, &message_id)?;
+        if snapshot.messages[idx].role != "user" {
+            return Err("仅支持回到用户提问".to_string());
+        }
+        if snapshot.messages[idx..]
+            .iter()
+            .any(|m| m.turn_diff.as_ref().is_some_and(|d| d.truncated))
+        {
+            return Err(
+                "所选轮次包含超过 512 KiB 的截断差异补丁，无法安全自动回滚文件；请通过 Git 手动检查变更，或取消勾选回滚文件修改。"
+                    .to_string(),
+            );
+        }
+        let diff_ids: Vec<String> = snapshot.messages[idx..]
+            .iter()
+            .rev()
+            .filter_map(|m| m.turn_diff.as_ref().and_then(|d| d.diff_id.clone()))
+            .collect();
+        if !diff_ids.is_empty() {
+            let default_wd = state
+                .settings_read()
+                .chat_tools
+                .native_tools
+                .working_directory
+                .clone();
+            let workdir = crate::chat::storage::resolve_conversation_working_directory(
+                &app,
+                &snapshot,
+                &default_wd,
+            )?;
+            let attach_dir = conversation_attachments_dir(&app, &conversation_id)?;
+            let revert_ids = diff_ids.clone();
+            reverted_turns = tokio::task::spawn_blocking(move || {
+                kivio_chat_core::turn_diff::revert_turn_diff_patches(
+                    &workdir,
+                    &attach_dir,
+                    &revert_ids,
+                )
+            })
+            .await
+            .map_err(|e| format!("回滚工作区任务失败: {e}"))??;
+            expected_reverted_diffs = Some(diff_ids);
+        }
+        state.chat_resources().forget(&conversation_id);
+        for child_id in
+            kivio_chat_core::storage::list_persisted_subagent_child_ids(&app, &conversation_id)
+        {
+            state.chat_resources().forget(&child_id);
+        }
+    }
     let (mut conversation, content, attachments) = loop {
         let idx = find_message_index(&snapshot, &message_id)?;
         if snapshot.messages[idx].role != "user" {
@@ -777,6 +834,17 @@ pub(crate) async fn chat_rewind_to_message(
                 let latest_idx = find_message_index(latest, &message_id)?;
                 if latest.messages[latest_idx].role != "user" {
                     return Err("仅支持回到用户提问".to_string());
+                }
+                if let Some(expected_diffs) = expected_reverted_diffs.as_ref() {
+                    let latest_diffs: Vec<String> = latest.messages[latest_idx..]
+                        .iter()
+                        .rev()
+                        .filter_map(|m| m.turn_diff.as_ref().and_then(|d| d.diff_id.clone()))
+                        .collect();
+                    if &latest_diffs != expected_diffs {
+                        return Err("对话在文件回滚期间发生并发轮次变更，请刷新后核对工作区状态"
+                            .to_string());
+                    }
                 }
                 if latest.agent_runtime.is_external() {
                     mark_summary_stale_if_needed(latest, latest_idx);
@@ -858,6 +926,7 @@ pub(crate) async fn chat_rewind_to_message(
     strip_transcripts_for_frontend(&mut conversation);
     Ok(serde_json::json!({
         "success": true,
+        "revertedTurns": reverted_turns,
         "conversation": conversation,
         "content": content,
         "attachments": attachments,
@@ -1586,11 +1655,16 @@ mod subagent_cleanup_tests {
             generation: 0,
             published: true,
             display_name: id.into(),
-            agent_type: "task".into(),
+            agent_type: "general".into(),
             status: AgentStatus::Running,
             depth: 1,
             child_conversation_id: format!("subagent-{root}-{id}"),
             run_id: Some(format!("run-{id}")),
+            cwd: None,
+            model: None,
+            requests: 0,
+            last_outcome: None,
+            steps: Vec::new(),
             session_file: dir.join(format!("{id}.jsonl")),
             output_file: dir.join(format!("{id}.md")),
             last_activity: 0,
@@ -1611,13 +1685,17 @@ mod subagent_cleanup_tests {
         let manager = &state.sub_agents;
         register_agent(&manager, "conv_a", "agent-a", &target);
         register_agent(&manager, "conv_ab", "agent-b", &other);
-        let (job, cancelled) = manager
-            .jobs
-            .register("conv_a", MAIN_AGENT_ID, "agent-a", "task");
-        let (other_job, other_cancelled) =
+        let (job, cancelled) =
             manager
                 .jobs
-                .register("conv_ab", MAIN_AGENT_ID, "agent-b", "task");
+                .register("conv_a", None, "subagent-conv_a-agent-a", "general", "task");
+        let (other_job, other_cancelled) = manager.jobs.register(
+            "conv_ab",
+            None,
+            "subagent-conv_ab-agent-b",
+            "general",
+            "task",
+        );
         manager.set_user_interrupted("conv_a", true);
         manager.set_user_interrupted("conv_ab", true);
 
@@ -1695,9 +1773,28 @@ async fn delete_single_conversation(
     state: &AppState,
     conversation_id: &str,
 ) -> Result<Vec<String>, String> {
+    let mut child_subagents: std::collections::BTreeSet<String> = state
+        .sub_agents
+        .registry
+        .list(conversation_id)
+        .into_iter()
+        .map(|rec| rec.child_conversation_id)
+        .filter(|id| crate::chat::sub_agent::is_subagent_conversation_id(id))
+        .collect();
+    for persisted_id in
+        kivio_chat_core::storage::list_persisted_subagent_child_ids(app, conversation_id)
+    {
+        child_subagents.insert(persisted_id);
+    }
     let artifacts = crate::chat::sub_agent::registry::artifacts_dir(app, conversation_id)?;
     retire_runtime_for_deletion(app, state, conversation_id).await?;
     forget_subagents(state, conversation_id, || Ok(artifacts)).await?;
+    for child_id in &child_subagents {
+        let _ = retire_runtime_for_deletion(app, state, child_id).await;
+        let _ = crate::chat::repository::repository(app)
+            .delete(app, child_id)
+            .await;
+    }
     #[cfg(feature = "desktop")]
     if let Ok(desktop) = app.desktop() {
         crate::chat::popout::close_popout_for_conversation(desktop, conversation_id);

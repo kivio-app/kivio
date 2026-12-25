@@ -73,8 +73,8 @@ pub(crate) use messages::build_assistant_message;
 #[cfg(test)]
 pub(crate) use messages::push_assistant_message;
 pub(crate) use tooling::{
-    allowed_mcp_server_ids, apply_chat_mode_tool_filter, apply_knowledge_base_tool_filter,
-    move_mcp_tools_to_end,
+    allowed_mcp_server_ids, apply_agent_plan_tool_filter, apply_chat_mode_tool_filter,
+    apply_knowledge_base_tool_filter, move_mcp_tools_to_end,
 };
 
 #[cfg(test)]

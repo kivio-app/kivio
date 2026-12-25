@@ -997,6 +997,7 @@ pub fn map_history_messages(
                     transform(message);
                 }
             }
+            SessionEntryKind::ToolPrune { .. } => {}
         }
     }
     *history = SessionHistory::from_entries(entries, history.active_leaf())?;
@@ -1147,6 +1148,11 @@ fn replace_range(
         match entry.kind {
             SessionEntryKind::Message(message) => history.push(message),
             SessionEntryKind::ContextReset { replacement } => history.reset_context(replacement)?,
+            SessionEntryKind::ToolPrune { pruned_calls } => {
+                if history.prune_tool_outputs(pruned_calls).is_err() {
+                    continue;
+                }
+            }
             SessionEntryKind::Compaction { .. } => continue,
         }
         ids.insert(entry.id, history.active_leaf().expect("Copied entry"));
@@ -1413,7 +1419,12 @@ fn only_compactions_after_question(
         .into_iter()
         .rev()
         .take_while(|entry| entry.id != question.last)
-        .all(|entry| matches!(entry.kind, SessionEntryKind::Compaction { .. }))
+        .all(|entry| {
+            matches!(
+                entry.kind,
+                SessionEntryKind::Compaction { .. } | SessionEntryKind::ToolPrune { .. }
+            )
+        })
 }
 
 /// Manual compaction uses the last visible message as its timeline anchor.

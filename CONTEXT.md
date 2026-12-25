@@ -38,21 +38,9 @@ _Avoid_: cwd、工作区、workspace
 
 ### 子代理协作
 
-**子代理**：
-由主代理通过 `task` 委派工作、拥有独立对话历史的协作对象，按 OMP 设计实现（见 ADR-0007）。完成一轮后进入空闲，仍可通过消息继续工作。
-_Avoid_: 一次工具调用、临时函数
-
-**子代理状态**：
-running（运行中）、idle（空闲）、parked（会话已释放、记录保留）、aborted（已 kill）。与单次运行状态、后台作业状态分开表达。
-_Avoid_: 用一个状态同时表示运行结果和代理存活
-
-**代理消息（IRC）**：
-代理之间经 `write agent://<id>` 发送的消息。发送不等待回复；运行中的收件方在步骤边界接收，空闲的被唤醒开一轮，parked 的先复活。
-_Avoid_: 补充消息、留言、继续子代理
-
-**Kill 子代理**：
-中止其当前回合并标记 aborted，保留记录；再次发消息会复活为新一代。
-_Avoid_: 删除子代理、撤销任务
+**子代理（Child Session）**：
+由主代理通过唯一委派工具 `task` 创建或续跑的持久化子会话（`Conversation` ID 前缀 `conv_sub_`，见 [ADR-0010](docs/adr/0010-subagents-use-opencode-child-sessions.md)）。默认在前台与同轮其他工具调用并行执行并当步返回 `session_id` 与 `<task_result>`；显式指定 `background: true` 时在后台异步运行，完成后通过响应式注入或空闲续轮自动向父对话投递结果。完成一轮后无需驻留内存，后续向 `task` 传入 `session_id` 即可在同一子会话上下文中继续多轮工作。内置提供只读代码探索器 `explore`（25 步上限）与通用多步执行器 `general`（40 步上限），支持项目 `.kivio/agents/*.md`、用户目录与插件扩展。`conv_sub_*` 不进入侧栏顶层列表、对话库或收件箱，随父对话删除级联清理。
+_Avoid_: 双轨并存 `wait` 轮询、`write agent://` 旁路协议、`parked` 驻留定时器
 
 ### 上下文
 
@@ -142,7 +130,7 @@ Kivio 向外部 CLI 代理提供工具的统一本机 MCP 服务。一个应用�
 服务通过 `serverInfo.icons` 声明应用标志的透明 PNG。Kivio 作为 MCP 客户端时，在 MCP 列表自动显示服务声明的图标，按明暗主题选择，缺失或加载失败回退默认 MCP 图标。传输与图标校验规则仍以工程规范为准。
 _Avoid_: 为不同本机入口重复注册独立的 Kivio MCP 服务
 
-**编排子对话**：通过 Kivio-server 或内置运行时创建的独立聊天对话，可在侧栏打开。本地 CLI 与 Kivio Agent 均可调用 `orchestrator_capabilities` 或 `kivio_thread_list`（传入 `{"view":"agents"}`）查看可选代理（含已启用配置提供商的 `kivio` 及已安装的本地 CLI），再向 `delegate_task` 传入 `agent` 和 `task`。省略 `agent` 时沿用当前运行时。子对话默认继承工作区（显式指定已登记项目或工作树时保存独立工作区授权），按目标代理的权限模式运行；本机 Kivio-server 委派与相关工具调用在任意权限档位下均自动放行，不弹出确认卡。子对话可在配置的委派深度内继续派工，默认允许两层。各对话可在同一 Bot 隔离边界内通过 `kivio_thread_list`、`kivio_thread_search`、`kivio_thread_read`、`kivio_thread_wait` 与 `kivio_pending_request(list|read)` 全向发现与读取父子、兄弟及同工作区对话（暴露 `current_thread_id`、`parent_thread_id`、`relationship_to_parent`、`waiting_for_input` 与 `pending_question_ids`），并在不越过调用方运行时权限与工作区天花板的前提下，通过 `kivio_thread_send`、`kivio_thread_interrupt`、`kivio_pending_request(respond)` 等对可达目标对话执行全向消息投递、运行中引导（steer）与提问代答；非直属父发子消息自动附带发送方线程归属标头与 `sender_thread_id`。异步子对话在运行中发起公开用户提问时响应式唤醒父对话（活跃轮次内确认投递 steer，否则进入优先唤醒队列，提问已解或任务结束时自动消解过期唤醒），并在完成时按父对话合并多任务完成唤醒、内联最多 16 KB 的校验结构化输出与最终回复正文（超出上限或已截断时回退 `task_status` 读取）；父对话对已结项委派子对话继续发送新轮次会自动延续为新一轮委派并再次唤醒。
+**编排子对话**：通过 `Kivio-server`（供外部 CLI 调用 `delegate_task`）或内置运行时 `task(runtime=...)` 创建的跨代理/跨工作树独立聊天对话，可在侧栏打开。本地 CLI 可调用 `orchestrator_capabilities` 或 `kivio_thread_list`（传入 `{"view":"agents"}`）查看可选代理（含已启用配置提供商的 `kivio` 及已安装的本地 CLI），再向 `delegate_task` 传入 `agent` 和 `task`；内置 Kivio Agent 默认隐藏同机重复的 `delegate_task` / `task_status` / `task_cancel`，统一使用 `task` 工具并在需要外部 CLI 或独立工作树时通过 `runtime` 参数桥接至同一编排层。子对话默认继承工作区（显式指定已登记项目或工作树时保存独立工作区授权），按目标代理的权限模式运行；本机 Kivio-server 委派与相关工具调用在任意权限档位下均自动放行，不弹出确认卡。子对话可在配置的委派深度内继续派工，默认允许两层。各对话可在同一 Bot 隔离边界内通过 `kivio_thread_list`、`kivio_thread_search`、`kivio_thread_read`、`kivio_thread_wait` 与 `kivio_pending_request(list|read)` 全向发现与读取父子、兄弟及同工作区对话（暴露 `current_thread_id`、`parent_thread_id`、`relationship_to_parent`、`waiting_for_input` 与 `pending_question_ids`），并在不越过调用方运行时权限与工作区天花板的前提下，通过 `kivio_thread_send`、`kivio_thread_interrupt`、`kivio_pending_request(respond)` 等对可达目标对话执行全向消息投递、运行中引导（steer）与提问代答；非直属父发子消息自动附带发送方线程归属标头与 `sender_thread_id`。异步子对话在运行中发起公开用户提问时响应式唤醒父对话（活跃轮次内确认投递 steer，否则进入优先唤醒队列，提问已解或任务结束时自动消解过期唤醒），并在完成时按父对话合并多任务完成唤醒、内联最多 16 KB 的校验结构化输出与最终回复正文；父对话对已结项委派子对话继续发送新轮次会自动延续为新一轮委派并再次唤醒。
 
 **编排消息队列**：聊天 CLI 与内置运行时提交的待发送文本，按目标对话持久化。待发项支持读取、编辑、取消、重排与提升为运行中引导（`promote_to_steer`），提问阻塞中的轮次拒绝盲目 steer 并引导先处理 `kivio_pending_request`。子代理提问唤醒享有优先出队通道。聊天发送入口取得空闲预留后领取下一项，已领取的项保留同一消息 ID。用户在编辑器里的窗口内队列由编辑器管理。
 

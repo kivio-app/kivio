@@ -237,7 +237,79 @@ impl<'a> ContextPolicy<'a> {
             blocked: control.active() && decision.blocked,
         };
         if !decision.summarize {
+            if matches!(reason, ContextReason::BeforeRequest) {
+                if let Some(pruned_calls) =
+                    kivio_agent_sdk::context::plan_batch_tool_prune(run.history, window, estimated)
+                {
+                    self.last_prompt_tokens = None;
+                    result.update = Some(ContextUpdate::ToolPruned(pruned_calls));
+                    return Ok(result);
+                }
+                if budget > 0
+                    && estimated >= budget.saturating_mul(75) / 100
+                    && run.history.len() >= 6
+                {
+                    self.maybe_spawn_speculative_compaction(
+                        run.history,
+                        &messages,
+                        window,
+                        budget,
+                        schema_tokens,
+                    );
+                }
+            }
             return Ok(result);
+        }
+        if matches!(reason, ContextReason::BeforeRequest) {
+            if let Some(ready) = self
+                .state
+                .chat_resources()
+                .take_speculative_compaction(&self.conversation_id)
+            {
+                let end = ready.plan.covered.end;
+                if end <= run.history.len()
+                    && runtime_slice_fingerprint(&run.history[..end]) == ready.covered_hash
+                {
+                    let mut compacted = run.history.to_vec();
+                    compacted.splice(ready.plan.covered.clone(), ready.plan.replacement.clone());
+                    if let Ok(mut projected) = self.project(&compacted) {
+                        prune_runtime_images(&mut projected, IMAGE_BYTES_BUDGET);
+                        let after = estimate_runtime_request_tokens(
+                            &projected,
+                            &self.provider,
+                            &self.model,
+                        )
+                        .saturating_add(schema_tokens);
+                        if self.budget_state.accepts(estimate_full, after, budget) {
+                            let source_until_message_id =
+                                run.history.iter().rev().find_map(|message| {
+                                    message
+                                        .source
+                                        .get("_ui_message_id")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned)
+                                });
+                            progress.compaction("started", Some(trigger), None);
+                            self.candidate = Some(CompactionCandidate {
+                                source_until_message_id,
+                                summary: ready.summary,
+                                provider_id: ready.provider_id,
+                                model: ready.model,
+                                before: estimated,
+                                after,
+                                window,
+                                trigger,
+                                completed_tool_rounds: run.completed_tool_rounds,
+                                rapid_refills,
+                            });
+                            self.last_prompt_tokens = None;
+                            result.update = Some(ContextUpdate::Compacted(ready.plan));
+                            result.blocked = false;
+                            return Ok(result);
+                        }
+                    }
+                }
+            }
         }
         progress.compaction("started", Some(trigger), None);
         let (provider_id, model) = self.settings.effective_compression_model_for_session(Some(
@@ -499,6 +571,195 @@ impl<'a> ContextPolicy<'a> {
         }
         (std::mem::take(&mut self.boundaries), self.summary.take())
     }
+
+    fn maybe_spawn_speculative_compaction(
+        &self,
+        raw_history: &[RuntimeMessage],
+        projected_messages: &[RuntimeMessage],
+        window: usize,
+        budget: usize,
+        schema_tokens: usize,
+    ) {
+        use crate::host::Manager;
+        let Some(projection) = &self.projection else {
+            return;
+        };
+        let snapshot_hash = runtime_slice_fingerprint(raw_history);
+        if !self
+            .state
+            .chat_resources()
+            .try_begin_speculative_compaction(&self.conversation_id, snapshot_hash, |ready| {
+                let end = ready.plan.covered.end;
+                end <= raw_history.len()
+                    && runtime_slice_fingerprint(&raw_history[..end]) == ready.covered_hash
+            })
+        {
+            return;
+        }
+        let (comp_provider_id, comp_model) = self.settings.effective_compression_model_for_session(
+            Some(crate::settings::SessionModel {
+                provider_id: &self.provider.id,
+                model: &self.model,
+            }),
+        );
+        let comp_provider = if comp_provider_id == self.provider.id {
+            Some(self.provider.clone())
+        } else {
+            self.settings.get_provider(&comp_provider_id).cloned()
+        };
+        let Some(comp_provider) = comp_provider else {
+            self.state.chat_resources().finish_speculative_compaction(
+                &self.conversation_id,
+                snapshot_hash,
+                None,
+            );
+            return;
+        };
+        let app = projection.app.clone();
+        let conversation_id = self.conversation_id.clone();
+        let message_id = self.message_id.clone();
+        let session_provider = self.provider.clone();
+        let session_model = self.model.clone();
+        let max_output_tokens = self.max_output_tokens;
+        let summary_max_tokens = chat_max_output_tokens_on_wire(
+            Some(&comp_provider),
+            &comp_model,
+            self.settings.chat.max_output_tokens,
+        )
+        .min(SUMMARY_OUTPUT_TOKENS);
+        let raw_snapshot = raw_history.to_vec();
+        let messages_snapshot = projected_messages.to_vec();
+
+        crate::host::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            let outcome = summarize_runtime_history(
+                state.inner(),
+                &comp_provider,
+                &comp_model,
+                &messages_snapshot,
+                true,
+                Some(kivio_agent_sdk::context::HistoryBudget::new(
+                    kivio_agent_sdk::context::request_context_budget(window, max_output_tokens),
+                    budget,
+                    schema_tokens,
+                    &|input| {
+                        estimate_request_tokens(input, Some(&session_provider), &session_model)
+                    },
+                )),
+                summary_max_tokens,
+                &conversation_id,
+                &message_id,
+                None,
+                None,
+            )
+            .await;
+            let ready = match outcome {
+                Ok(Some((plan, summary))) if plan.covered.end <= raw_snapshot.len() => {
+                    let covered_hash = runtime_slice_fingerprint(&raw_snapshot[..plan.covered.end]);
+                    Some(crate::chat::resources::SpeculativeCompactionReady {
+                        covered_hash,
+                        plan,
+                        summary,
+                        provider_id: comp_provider.id.clone(),
+                        model: comp_model,
+                    })
+                }
+                _ => None,
+            };
+            state.chat_resources().finish_speculative_compaction(
+                &conversation_id,
+                snapshot_hash,
+                ready,
+            );
+        });
+    }
+}
+
+fn runtime_slice_fingerprint(messages: &[RuntimeMessage]) -> u64 {
+    use crate::chat::model::MessagePart;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    messages.len().hash(&mut hasher);
+    for msg in messages {
+        msg.role().map(|r| r.as_str()).hash(&mut hasher);
+        msg.source
+            .get("_ui_message_id")
+            .and_then(Value::as_str)
+            .hash(&mut hasher);
+        if let Some(model) = msg.model_message() {
+            model.content.len().hash(&mut hasher);
+            for part in &model.content {
+                match part {
+                    MessagePart::Text { text } => {
+                        0u8.hash(&mut hasher);
+                        text.hash(&mut hasher);
+                    }
+                    MessagePart::Reasoning { text } => {
+                        1u8.hash(&mut hasher);
+                        text.hash(&mut hasher);
+                    }
+                    MessagePart::ToolCall {
+                        id,
+                        name,
+                        arguments_raw,
+                        ..
+                    } => {
+                        2u8.hash(&mut hasher);
+                        id.hash(&mut hasher);
+                        name.hash(&mut hasher);
+                        arguments_raw.hash(&mut hasher);
+                    }
+                    MessagePart::ToolResult {
+                        tool_call_id,
+                        content,
+                        is_error,
+                        artifacts,
+                    } => {
+                        3u8.hash(&mut hasher);
+                        tool_call_id.hash(&mut hasher);
+                        is_error.hash(&mut hasher);
+                        content.hash(&mut hasher);
+                        artifacts.len().hash(&mut hasher);
+                    }
+                    MessagePart::Image {
+                        mime_type,
+                        data,
+                        path,
+                        ..
+                    } => {
+                        4u8.hash(&mut hasher);
+                        mime_type.hash(&mut hasher);
+                        path.hash(&mut hasher);
+                        data.len().hash(&mut hasher);
+                        data.get(..data.len().min(128)).hash(&mut hasher);
+                    }
+                    MessagePart::ImageUrl { url, .. } => {
+                        5u8.hash(&mut hasher);
+                        url.hash(&mut hasher);
+                    }
+                    MessagePart::Video {
+                        mime_type,
+                        data,
+                        path,
+                    } => {
+                        6u8.hash(&mut hasher);
+                        mime_type.hash(&mut hasher);
+                        path.hash(&mut hasher);
+                        data.len().hash(&mut hasher);
+                    }
+                    other => {
+                        7u8.hash(&mut hasher);
+                        if let Ok(serialized) = serde_json::to_string(other) {
+                            serialized.hash(&mut hasher);
+                        }
+                    }
+                }
+            }
+        } else {
+            msg.text_content().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 #[cfg(test)]

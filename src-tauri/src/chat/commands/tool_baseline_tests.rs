@@ -153,13 +153,8 @@ const AGENT_TOOLS: &[&str] = &[
     "ask_user",
     "todo_write",
     "task",
-    "wait",
-    "eval",
     "orchestrator_capabilities",
-    "delegate_task",
     "create_threads",
-    "task_status",
-    "task_cancel",
     "kivio_thread_list",
     "kivio_thread_read",
     "kivio_thread_send",
@@ -191,8 +186,6 @@ const PLAN_TOOLS: &[&str] = &[
     "save_plan",
     "ask_user",
     "task",
-    "wait",
-    "eval",
 ];
 const CHAT_TOOLS: &[&str] = &[
     "web_fetch",
@@ -202,7 +195,7 @@ const CHAT_TOOLS: &[&str] = &[
     "ask_user",
     "schedule",
 ];
-const SUBAGENT_TASK_TOOLS: &[&str] = &[
+const SUBAGENT_GENERAL_TOOLS: &[&str] = &[
     "web_fetch",
     "automation",
     "read",
@@ -219,11 +212,8 @@ const SUBAGENT_TASK_TOOLS: &[&str] = &[
     "kivio_inspect",
     "kivio_configure",
     "skill",
-    "task",
-    "wait",
-    "eval",
 ];
-const SUBAGENT_SCOUT_TOOLS: &[&str] = &["read", "grep", "glob", "skill"];
+const SUBAGENT_EXPLORE_TOOLS: &[&str] = &["web_fetch", "read", "grep", "glob", "skill"];
 
 /// Default settings, no MCP servers, no search provider, memory off.
 /// Run with `--nocapture` to print per-tool cost for before/after comparisons.
@@ -243,14 +233,14 @@ fn default_tool_list_baseline() {
             ("plan", main_tools(&settings, Mode::Plan), PLAN_TOOLS),
             ("chat", main_tools(&settings, Mode::Chat), CHAT_TOOLS),
             (
-                "subagent:task",
-                sub_agent_tools(&settings, "task"),
-                SUBAGENT_TASK_TOOLS,
+                "subagent:general",
+                sub_agent_tools(&settings, "general"),
+                SUBAGENT_GENERAL_TOOLS,
             ),
             (
-                "subagent:scout",
-                sub_agent_tools(&settings, "scout"),
-                SUBAGENT_SCOUT_TOOLS,
+                "subagent:explore",
+                sub_agent_tools(&settings, "explore"),
+                SUBAGENT_EXPLORE_TOOLS,
             ),
         ] {
             assert_eq!(names(&tools), expected, "{label} executable set changed");
@@ -264,21 +254,18 @@ fn default_tool_list_baseline() {
                 .copied()
                 .filter(|name| {
                     !enabled
-                        || !matches!(label, "agent" | "agent+goal" | "subagent:task")
+                        || !matches!(label, "agent" | "agent+goal" | "subagent:general")
                         || ![
                             "automation",
                             "bash_output",
                             "kill_background",
+                            "present_artifacts",
                             "html_render",
                             "html_preview",
                             "kivio_inspect",
                             "kivio_configure",
-                            "eval",
                             "orchestrator_capabilities",
-                            "delegate_task",
                             "create_threads",
-                            "task_status",
-                            "task_cancel",
                             "kivio_thread_list",
                             "kivio_thread_read",
                             "kivio_thread_send",
@@ -338,7 +325,7 @@ fn mcp_discovery_preserves_non_mcp_prefix_and_tool_set() {
     let settings = Settings::default();
     for mut tools in [
         main_tools(&settings, Mode::AgentGoal),
-        sub_agent_tools(&settings, "task"),
+        sub_agent_tools(&settings, "general"),
     ] {
         let prefix = serde_json::to_value(&tools).unwrap();
         let mut remote = crate::mcp::types::native_web_fetch_tool();

@@ -11,7 +11,10 @@ mod shell;
 pub use fetch::{html_to_text, web_fetch};
 pub use files::{
     edit_file, glob_files, list_dir, read_file, read_text_content, search_files, write_file,
-    FileMutationResult, ReadFileResult, WriteArgs, WriteFile,
+    FileMutationResult, FileReadTracker, ReadFileResult, WriteArgs, WriteFile,
+};
+pub use kivio_agent_sdk::coding::instructions::{
+    discover_workspace_instructions, WorkspaceInstructions,
 };
 pub use read_summary::read_file_summary;
 pub use sandbox_exports::{
@@ -53,6 +56,7 @@ pub struct NativeToolWorkspace {
     /// Default workbench for a non-project conversation. This is an ergonomic
     /// base path, never a sandbox or permission boundary.
     pub default_directory: Option<PathBuf>,
+    pub read_tracker: Option<std::sync::Arc<FileReadTracker>>,
 }
 
 impl NativeToolWorkspace {
@@ -71,6 +75,7 @@ impl NativeToolWorkspace {
         Self {
             project: None,
             default_directory: None,
+            read_tracker: None,
         }
     }
 
@@ -78,6 +83,7 @@ impl NativeToolWorkspace {
         Self {
             project: None,
             default_directory: Some(default_directory),
+            read_tracker: None,
         }
     }
 
@@ -89,7 +95,21 @@ impl NativeToolWorkspace {
                 root_path: root_path.map(PathBuf::from),
             }),
             default_directory: None,
+            read_tracker: None,
         }
+    }
+
+    pub fn with_read_tracker(mut self, tracker: std::sync::Arc<FileReadTracker>) -> Self {
+        tracker.set_workspace_root(self.root_directory());
+        self.read_tracker = Some(tracker);
+        self
+    }
+
+    pub fn root_directory(&self) -> Option<PathBuf> {
+        self.project
+            .as_ref()
+            .and_then(|p| p.root_path.clone())
+            .or_else(|| self.default_directory.clone())
     }
 
     pub fn has_project(&self) -> bool {
@@ -146,6 +166,32 @@ impl NativeToolWorkspace {
             "grep" => inside(path.unwrap_or(".")).is_some_and(|p| p.is_file()),
             _ => false,
         }
+    }
+
+    pub fn contains_write_target(&self, arguments: &serde_json::Value) -> bool {
+        let root = self
+            .project
+            .as_ref()
+            .and_then(|p| p.root_path.as_ref())
+            .or(self.default_directory.as_ref());
+        let Some(root) = root.and_then(|r| fs::canonicalize(r).ok()) else {
+            return false;
+        };
+        let Some(raw) = arguments
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return true;
+        };
+        let Ok(resolved) = resolve_tool_write_path(self, raw) else {
+            return false;
+        };
+        let Ok(canon) = fs_canonicalize_existing_or_self(&resolved) else {
+            return false;
+        };
+        canon.starts_with(&root)
     }
 
     pub fn default_output_directory(&self) -> Result<PathBuf, String> {
@@ -406,7 +452,7 @@ pub fn workspace_display_path(workspace: &NativeToolWorkspace, path: &Path) -> S
             }
         }
     }
-    path.display().to_string()
+    kivio_agent_sdk::coding::files::strip_windows_verbatim_display(path)
 }
 
 /// Legacy standalone resolver. Runtime tool calls should use the workspace-aware

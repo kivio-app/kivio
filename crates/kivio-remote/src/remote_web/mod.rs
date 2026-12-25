@@ -855,7 +855,7 @@ impl RemoteWebGateway {
             ChatProtocolEvent::Run(env) => env.conversation_id.as_str(),
             ChatProtocolEvent::Conversation(env) => env.conversation_id.as_str(),
         };
-        if kivio_host_core::shell::is_bot_group_seat_conversation_id(conv_id) {
+        if kivio_host_core::shell::is_internal_hidden_conversation_id(conv_id) {
             return;
         }
         self.kivio_link

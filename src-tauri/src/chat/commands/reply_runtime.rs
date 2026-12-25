@@ -202,17 +202,12 @@ impl<'a> ChatReplyGuard<'a> {
         run_id: String,
         generation: u64,
     ) -> Self {
-        let guard = Self {
+        Self {
             state,
             conversation_id: conversation_id.to_owned(),
             run_id,
             generation,
-        };
-        state
-            .sub_agents
-            .irc
-            .begin_turn(conversation_id, crate::chat::sub_agent::MAIN_AGENT_ID);
-        guard
+        }
     }
 }
 
@@ -528,29 +523,32 @@ mod tests {
 
     #[test]
     fn stopping_background_wait_invalidates_parent_admission_and_keeps_the_child_result() {
-        use crate::chat::sub_agent::{jobs::JobStatus, MAIN_AGENT_ID};
+        use crate::chat::sub_agent::background::BackgroundJobStatus;
 
         let state = crate::state::test_app_state();
         let root = "conversation";
-        let (job, _) =
-            state
-                .sub_agents
-                .jobs
-                .register(root, MAIN_AGENT_ID, "Scout", "look up the answer");
+        let (job, _) = state.sub_agents.jobs.register(
+            root,
+            None,
+            "conv_sub_scout",
+            "explore",
+            "look up the answer",
+        );
         let reservation = ChatSendReservation::try_acquire(&state, root).unwrap();
 
         cancel_user_generation(&state, root, UserStopScope::BackgroundWait, || ());
         assert!(state.sub_agents.user_interrupted(root));
         assert!(ChatReplyGuard::admit(&state, root, |_| "late".into()).is_err());
-        assert_eq!(state.sub_agents.jobs.status(&job), Some(JobStatus::Running));
+        assert_eq!(
+            state.sub_agents.jobs.status(&job),
+            Some(BackgroundJobStatus::Running)
+        );
         state
             .sub_agents
             .jobs
             .settle(&job, Ok("child result".into()));
         assert_eq!(
-            state.sub_agents.jobs.undelivered(root, MAIN_AGENT_ID)[0]
-                .result
-                .as_deref(),
+            state.sub_agents.jobs.undelivered(root)[0].result.as_deref(),
             Some("child result")
         );
 
