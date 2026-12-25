@@ -1293,6 +1293,7 @@ export type WebSearchProviderId =
   | 'keenable'
   | 'specstream'
   | 'sofya'
+  | 'searchapi'
 
 export type WebSearchMcpAuth = NonNullable<ChatMcpServer['auth']>
 
@@ -1335,6 +1336,8 @@ export type WebSearchConfig = {
   specstreamBaseUrl?: string
   sofyaApiKey?: string
   sofyaBaseUrl?: string
+  searchapiApiKey?: string
+  searchapiBaseUrl?: string
   maxResults: number
   searchDepth: 'ultra-fast' | 'fast' | 'basic' | 'advanced'
 }

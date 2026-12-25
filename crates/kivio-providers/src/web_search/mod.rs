@@ -363,6 +363,7 @@ pub fn provider_label(provider: WebSearchProvider) -> &'static str {
         WebSearchProvider::Keenable => "Keenable",
         WebSearchProvider::Specstream => "SpecStream",
         WebSearchProvider::Sofya => "Sofya",
+        WebSearchProvider::Searchapi => "SearchApi",
         WebSearchProvider::Unknown => "Web",
     }
 }
@@ -430,6 +431,9 @@ pub async fn search_web(
             search_specstream(state, config, query, retry_attempts).await
         }
         WebSearchProvider::Sofya => search_sofya(state, config, query, retry_attempts).await,
+        WebSearchProvider::Searchapi => {
+            search_searchapi(state, config, query, retry_attempts).await
+        }
         WebSearchProvider::Unknown => {
             Err("Selected web search provider is not supported yet".to_string())
         }
@@ -974,6 +978,128 @@ async fn search_sofya(
     .await?;
     let parsed: SofyaSearchResponse = read_search_json("Sofya search", response).await?;
     Ok(sofya_web_results(parsed, max_results as usize))
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchapiSearchResponse {
+    #[serde(default)]
+    search_metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    organic_results: Option<Vec<SearchapiOrganicResult>>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchapiOrganicResult {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    link: String,
+    #[serde(default)]
+    snippet: String,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+}
+
+/// SearchApi 在 Google 无结果时返回 HTTP 200 + 这条 `error`，按空结果处理，不算失败。
+const SEARCHAPI_NO_RESULTS_ERROR: &str = "Google didn't return any results.";
+
+fn searchapi_search_url(base: &str, query: &str) -> String {
+    with_query(
+        &format!("{base}/api/v1/search"),
+        &[("engine", "google"), ("q", query)],
+    )
+}
+
+/// Google 把部分结果（含靠前的）给成不透明的 `google.com/goto?url=` 跳转链接。
+fn searchapi_is_google_redirect(link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|url| {
+        url.path() == "/goto"
+            && url
+                .host_str()
+                .is_some_and(|host| host == "google.com" || host.ends_with(".google.com"))
+    })
+}
+
+fn searchapi_web_results(
+    parsed: SearchapiSearchResponse,
+    max_results: usize,
+) -> Result<Vec<WebSearchResult>, String> {
+    match parsed.error.as_deref().map(str::trim) {
+        Some(SEARCHAPI_NO_RESULTS_ERROR) => {}
+        Some(error) if !error.is_empty() => {
+            return Err(format!("SearchApi search Error: {error}"));
+        }
+        // 两个字段都没有，说明这不是 SearchApi 的响应（例如 Base URL 填错），不能当作空结果。
+        _ if parsed.organic_results.is_none() && parsed.search_metadata.is_none() => {
+            return Err("SearchApi search returned an unexpected response".to_string());
+        }
+        _ => {}
+    }
+    Ok(parsed
+        .organic_results
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|result| !result.link.trim().is_empty())
+        .take(max_results)
+        .map(|result| {
+            let url = result.link.trim().to_string();
+            let title = result.title.trim();
+            // 跳转链接的 host 是 google.com；把 `domain` 写进标题，让用户和模型都知道真正的来源站点。
+            let domain = result
+                .domain
+                .as_deref()
+                .map(str::trim)
+                .filter(|domain| !domain.is_empty() && searchapi_is_google_redirect(&url));
+            let title = match domain {
+                Some(domain) if title.is_empty() => domain.to_string(),
+                Some(domain) => format!("{title} ({domain})"),
+                None => title.to_string(),
+            };
+            WebSearchResult {
+                title,
+                url,
+                content: result.snippet.trim().to_string(),
+                published_date: result.date.filter(|d| !d.trim().is_empty()),
+                score: None,
+                image_url: None,
+            }
+        })
+        .collect())
+}
+
+/// SearchApi（Google 引擎）：`GET {base}/api/v1/search?engine=google&q=`，Bearer key，
+/// 结果在 `organic_results[]`（title / link / snippet / domain / date）。不发 `num`：
+/// Google 已不支持，一页最多 10 条，条数在客户端截断。
+async fn search_searchapi(
+    state: &dyn WebSearchHost,
+    config: &LensWebSearchConfig,
+    query: &str,
+    retry_attempts: usize,
+) -> Result<Vec<WebSearchResult>, String> {
+    let api_key = config.searchapi_api_key.trim();
+    if api_key.is_empty() {
+        return Err("SearchApi API key is not configured".to_string());
+    }
+    let max_results = config.max_results.clamp(1, 10);
+    let base = normalized_base_url(&config.searchapi_base_url, "https://www.searchapi.io");
+    let url = searchapi_search_url(base, query);
+    let response = send_with_retry("SearchApi search", retry_attempts, || {
+        with_standard_request_timeout(
+            state
+                .http()
+                .get(&url)
+                .bearer_auth(api_key)
+                .header("Accept", "application/json"),
+        )
+        .send()
+    })
+    .await?;
+    let parsed: SearchapiSearchResponse = read_search_json("SearchApi search", response).await?;
+    searchapi_web_results(parsed, max_results as usize)
 }
 
 /// TinyFish Search：`GET {base}?query=`，头 `X-API-Key`，结果在 `results[]`。
@@ -2574,6 +2700,61 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&kivio_host_core::settings::WebSearchProvider::Sofya).unwrap(),
             "\"sofya\""
+        );
+    }
+
+    #[test]
+    fn searchapi_builds_url_and_parses_organic_results() {
+        assert_eq!(
+            super::searchapi_search_url("https://www.searchapi.io", "hello world"),
+            "https://www.searchapi.io/api/v1/search?engine=google&q=hello+world"
+        );
+        let raw = r#"{"search_metadata":{"status":"Success"},"organic_results":[
+            {"position":1,"title":" A ","link":"https://a.example/post","domain":"a.example","snippet":" snip a ","date":"Oct 1, 2026"},
+            {"position":2,"title":"skip","link":"","snippet":""},
+            {"position":3,"title":"B","link":"https://www.google.com/goto?url=CAES","link_token":"t","domain":"b.example","snippet":"snip b"},
+            {"position":4,"title":"C","link":"https://www.google.com/goto?url=CAET","link_token":"u","snippet":"snip c"},
+            {"position":5,"title":"D","link":"https://d.example","snippet":"snip d"}
+        ]}"#;
+        let parsed: super::SearchapiSearchResponse =
+            serde_json::from_str(raw).expect("searchapi json");
+        let results = super::searchapi_web_results(parsed, 3).expect("results");
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].title, "A");
+        assert_eq!(results[0].url, "https://a.example/post");
+        assert_eq!(results[0].content, "snip a");
+        assert_eq!(results[0].published_date.as_deref(), Some("Oct 1, 2026"));
+        assert_eq!(results[1].url, "https://www.google.com/goto?url=CAES");
+        assert_eq!(results[1].title, "B (b.example)");
+        assert_eq!(results[1].content, "snip b");
+        assert_eq!(results[1].published_date, None);
+        assert_eq!(results[2].title, "C");
+        assert_eq!(results[2].content, "snip c");
+
+        let no_results: super::SearchapiSearchResponse = serde_json::from_str(
+            r#"{"search_metadata":{"status":"Success"},"error":"Google didn't return any results."}"#,
+        )
+        .expect("no results json");
+        assert!(super::searchapi_web_results(no_results, 5)
+            .expect("no results is not an error")
+            .is_empty());
+        let bare: super::SearchapiSearchResponse =
+            serde_json::from_str(r#"{"search_metadata":{"status":"Success"}}"#).expect("bare json");
+        assert!(super::searchapi_web_results(bare, 5)
+            .expect("bare")
+            .is_empty());
+        let failed: super::SearchapiSearchResponse =
+            serde_json::from_str(r#"{"error":"Something went wrong."}"#).expect("error json");
+        assert!(super::searchapi_web_results(failed, 5)
+            .unwrap_err()
+            .contains("Something went wrong."));
+        let unrelated: super::SearchapiSearchResponse =
+            serde_json::from_str("{}").expect("unrelated json");
+        assert!(super::searchapi_web_results(unrelated, 5).is_err());
+        assert_eq!(
+            serde_json::to_string(&kivio_host_core::settings::WebSearchProvider::Searchapi)
+                .unwrap(),
+            "\"searchapi\""
         );
     }
 

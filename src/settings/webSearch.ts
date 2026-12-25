@@ -67,6 +67,8 @@ export function isProviderConfigured(
       return (webSearch.specstreamApiKey ?? '').trim() !== ''
     case 'sofya':
       return (webSearch.sofyaApiKey ?? '').trim() !== ''
+    case 'searchapi':
+      return (webSearch.searchapiApiKey ?? '').trim() !== ''
     default:
       return false
   }
@@ -96,6 +98,7 @@ export function webSearchKeyField(
   | 'keenableApiKey'
   | 'specstreamApiKey'
   | 'sofyaApiKey'
+  | 'searchapiApiKey'
 > | null {
   switch (provider) {
     case 'tavily':
@@ -126,6 +129,8 @@ export function webSearchKeyField(
       return 'specstreamApiKey'
     case 'sofya':
       return 'sofyaApiKey'
+    case 'searchapi':
+      return 'searchapiApiKey'
     case 'exa_mcp':
     case 'tinyfish_mcp':
     case 'searxng':

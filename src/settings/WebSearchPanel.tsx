@@ -55,6 +55,8 @@ const DEFAULT_WEB_SEARCH: WebSearchConfig = {
   specstreamBaseUrl: 'https://api.specstream.ai',
   sofyaApiKey: '',
   sofyaBaseUrl: 'https://sofya.co',
+  searchapiApiKey: '',
+  searchapiBaseUrl: 'https://www.searchapi.io',
   maxResults: 5,
   searchDepth: 'basic',
 }
@@ -80,6 +82,7 @@ type ProviderDef = {
     | 'keenableApiKey'
     | 'specstreamApiKey'
     | 'sofyaApiKey'
+    | 'searchapiApiKey'
   /** API Key 输入框占位符。 */
   keyPlaceholder?: string
   /** 可编辑的 API base 字段（代理/自建网关可改）；写入对应 *BaseUrl 设置。 */
@@ -99,6 +102,7 @@ type ProviderDef = {
     | 'keenableBaseUrl'
     | 'specstreamBaseUrl'
     | 'sofyaBaseUrl'
+    | 'searchapiBaseUrl'
   /** base 输入框占位符（也是官方默认值）。 */
   baseUrlPlaceholder?: string
   /** 可编辑 MCP endpoint（写入 exaMcpUrl / tinyfishMcpUrl）。 */
@@ -220,6 +224,17 @@ const PROVIDERS: ProviderDef[] = [
     baseUrlField: 'ollamaBaseUrl',
     baseUrlPlaceholder: 'https://ollama.com',
     icon: '/search-icons/ollama.png',
+  },
+  {
+    id: 'searchapi',
+    name: 'SearchApi',
+    site: 'https://www.searchapi.io/docs/google',
+    apiKeyUrl: 'https://www.searchapi.io/api_tokens',
+    keyField: 'searchapiApiKey',
+    keyPlaceholder: 'searchapi key',
+    baseUrlField: 'searchapiBaseUrl',
+    baseUrlPlaceholder: 'https://www.searchapi.io',
+    icon: '/search-icons/searchapi.svg',
   },
   {
     id: 'searxng',
