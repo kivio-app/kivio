@@ -514,51 +514,6 @@ pub(crate) async fn execute_tool_round_with_detector(
                 Err(_) => (declared_tool.clone(), tool_call),
             };
 
-        // Flush pending parallel calls before running `preflight` if this coding call duplicates an
-        // in-batch signature so duplicate parallel coding calls cannot bypass streak circuit breaking,
-        // while preserving full batch concurrency for generic/custom parallel-safe tools.
-        if LoopDetector::is_coding_tool(&resolved_tool.label.name) && !parallel_batch.is_empty() {
-            let incoming_sig = LoopDetector::canonical_signature(
-                &resolved_tool.label.name,
-                &resolved_call.arguments,
-            );
-            let duplicates_in_flight = parallel_batch.iter().any(|queued| {
-                LoopDetector::canonical_signature(&queued.tool.label.name, &queued.call.arguments)
-                    == incoming_sig
-            });
-            if duplicates_in_flight
-                && flush_parallel_batch(
-                    &mut parallel_batch,
-                    &mut response_messages,
-                    &mut tool_records,
-                    host,
-                    executor,
-                    &ctx,
-                    loop_detector.as_deref_mut(),
-                )
-                .await
-            {
-                stopped = true;
-                push_cancelled_tool_call(
-                    host,
-                    &ctx,
-                    tools,
-                    resolved_call,
-                    &mut response_messages,
-                    &mut tool_records,
-                );
-                push_cancelled_tool_calls(
-                    host,
-                    &ctx,
-                    tools,
-                    tool_calls,
-                    &mut response_messages,
-                    &mut tool_records,
-                );
-                break;
-            }
-        }
-
         let preflight = loop_detector
             .as_deref()
             .map(|detector| detector.preflight(&resolved_tool.label.name, &resolved_call.arguments))
