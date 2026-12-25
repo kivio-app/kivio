@@ -13,10 +13,8 @@ export function SidebarToggleIcon({ side, open }: { side: 'left' | 'right'; open
           <path
             d="M2 2h3.5v12H2Z"
             fill="currentColor"
-            className={`opacity-0 transition-[opacity,transform] duration-[var(--kv-dur-normal)] ease-out group-hover:opacity-15 group-focus-visible:opacity-15 motion-reduce:transition-none ${
-              open ? 'group-hover:scale-x-[0.57] group-focus-visible:scale-x-[0.57]' : 'scale-x-[0.57] group-hover:scale-x-100 group-focus-visible:scale-x-100'
-            }`}
-            style={{ transformBox: 'fill-box', transformOrigin: 'left center' }}
+            data-open={open ? 'true' : 'false'}
+            className="kv-sidebar-toggle-fill"
           />
         </g>
         <rect x="2" y="2" width="12" height="12" rx="2.5" stroke="currentColor" strokeWidth="1.25" />
@@ -25,9 +23,8 @@ export function SidebarToggleIcon({ side, open }: { side: 'left' | 'right'; open
           stroke="currentColor"
           strokeWidth="1.25"
           strokeLinecap="round"
-          className={`transition-transform duration-[var(--kv-dur-normal)] ease-out motion-reduce:transition-none ${
-            open ? 'group-hover:-translate-x-[1.5px] group-focus-visible:-translate-x-[1.5px]' : '-translate-x-[1.5px] group-hover:translate-x-0 group-focus-visible:translate-x-0'
-          }`}
+          data-open={open ? 'true' : 'false'}
+          className="kv-sidebar-toggle-divider"
         />
       </g>
     </svg>

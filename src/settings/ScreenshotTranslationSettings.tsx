@@ -308,7 +308,7 @@ function ReplaceTranslationPackPanel({
       <TierSelect tier={tier} t={t} onChangeTier={onChangeTier} />
 
       <div className="flex items-start gap-2">
-        <span className={`mt-1 inline-block w-1.5 h-1.5 rounded-full ${status?.ready ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+        <span className={`mt-1 inline-block w-1.5 h-1.5 rounded-full ${status?.ready ? 'bg-success' : 'bg-warning'}`} />
         <div className="min-w-0 flex-1">
           <div className="kv-panel-title !mb-0">
             {status?.ready ? t.replaceTranslatePackReady : t.replaceTranslatePackMissing}
@@ -337,7 +337,7 @@ function ReplaceTranslationPackPanel({
             <span className="tabular-nums shrink-0">{percent}%</span>
           </div>
           <div className="h-1.5 rounded-full overflow-hidden bg-neutral-900/10">
-            <div className="h-full bg-blue-500 transition-[width]" style={{ width: `${percent}%` }} />
+            <div className="h-full bg-accent transition-[width]" style={{ width: `${percent}%` }} />
           </div>
           <div className="kv-panel-body flex justify-between gap-3">
             <span>{t.replaceTranslatePackProgress}</span>
@@ -353,7 +353,7 @@ function ReplaceTranslationPackPanel({
         <div className="space-y-1 border-t border-neutral-900/[0.06] pt-2">
           {status.files.map(file => (
             <div key={`${file.componentId}:${file.fileName}`} className="flex items-center gap-2 kv-panel-body">
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${file.ready ? 'bg-emerald-500' : file.state === 'invalid' ? 'bg-red-500' : 'bg-amber-500'}`} />
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${file.ready ? 'bg-success' : file.state === 'invalid' ? 'bg-danger' : 'bg-warning'}`} />
               <span className="font-mono truncate flex-1">{file.fileName}</span>
               <span className="tabular-nums shrink-0">{formatBytes(file.installedBytes)}</span>
             </div>
@@ -536,7 +536,7 @@ function RapidOcrStatusPanel({
 
       {available ? (
         <div className="flex items-start gap-2">
-          <span className="mt-0.5 inline-block w-1.5 h-1.5 rounded-full bg-emerald-500" />
+          <span className="mt-0.5 inline-block w-1.5 h-1.5 rounded-full bg-success" />
           <div className="flex-1">
             <div className="kv-panel-title !mb-0">
               {t.rapidOcrModelsFound}
@@ -558,13 +558,12 @@ function RapidOcrStatusPanel({
       ) : (
         <div className="space-y-2.5">
           <div className="flex items-start gap-2">
-            <span className="mt-0.5 inline-block w-1.5 h-1.5 rounded-full bg-amber-500" />
+            <span className="mt-0.5 inline-block w-1.5 h-1.5 rounded-full bg-warning" />
             <div className="flex-1 kv-panel-title !mb-0">
               {t.rapidOcrModelsNotFound}
             </div>
             <IconButton
               size="xs"
-              className="disabled:opacity-40"
               onClick={onRefresh}
               disabled={downloadState === 'downloading'}
               label={t.rapidOcrRefresh}

@@ -352,7 +352,7 @@ function ToolBlock({ td, lang }: { td: unknown; lang: string }) {
           className={`shrink-0 text-neutral-400 transition-transform ${open ? 'rotate-90' : ''}`}
           strokeWidth={2.25}
         />
-        <span className="shrink-0 font-mono text-[12px] font-semibold text-cyan-600 dark:text-cyan-400">{name}</span>
+        <span className="shrink-0 font-mono text-[12px] font-semibold text-info">{name}</span>
         <span className="min-w-0 flex-1 truncate text-[12px] text-neutral-400">{shortDesc}</span>
       </button>
       {open && (
@@ -375,14 +375,14 @@ function ToolBlock({ td, lang }: { td: unknown; lang: string }) {
                   return (
                     <div key={key}>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[12px] font-semibold text-sky-600 dark:text-sky-400">{key}</span>
+                        <span className="font-mono text-[12px] font-semibold text-accent">{key}</span>
                         {type && (
-                          <span className="rounded bg-neutral-100 px-1 py-0.5 font-mono text-[10px] text-neutral-500">
+                          <span className="rounded bg-surface-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
                             {type}
                           </span>
                         )}
                         {required.has(key) && (
-                          <span className="rounded bg-amber-500/10 px-1 py-0.5 text-[10px] font-medium text-warning">
+                          <span className="rounded bg-warning-soft px-1 py-0.5 text-[10px] font-medium text-warning">
                             {lang === 'zh' ? '必填' : 'required'}
                           </span>
                         )}
@@ -523,7 +523,7 @@ function MessageBlock({ block }: { block: MsgBlock }) {
     const id = String(block.id ?? '')
     return (
       <div>
-        <span className="font-mono text-[11px] font-semibold text-cyan-600 dark:text-cyan-400">
+        <span className="font-mono text-[11px] font-semibold text-info">
           {id ? `${name} (${id})` : name}
         </span>
         <InlinePre text={prettyJson(block.input)} />
@@ -542,7 +542,7 @@ function MessageBlock({ block }: { block: MsgBlock }) {
     } else text = prettyJson(rc)
     return (
       <div>
-        <span className="font-mono text-[11px] font-semibold text-cyan-600 dark:text-cyan-400">
+        <span className="font-mono text-[11px] font-semibold text-info">
           {id ? `result (${id})` : 'result'}
         </span>
         <InlinePre text={text} />
@@ -793,7 +793,7 @@ export function RequestDebugPanel({ lang, enabled, onToggleEnabled }: RequestDeb
                       onClick={() => setSelectedId(record.id)}
                       data-tauri-drag-region="false"
                       className={`flex w-full flex-col gap-1 border-b border-l-[3px] border-neutral-100 px-3 py-2.5 text-left last:border-b-0 ${
-                        ok ? sourceAccent(record.source) : 'border-l-red-500'
+                        ok ? sourceAccent(record.source) : 'border-l-danger'
                       } ${
                         active
                           ? 'bg-[var(--accent-soft)]'
@@ -811,7 +811,7 @@ export function RequestDebugPanel({ lang, enabled, onToggleEnabled }: RequestDeb
                         </span>
                         {!ok && (
                           <span
-                            className="size-2 shrink-0 rounded-full bg-red-500 ring-2 ring-red-500/20"
+                            className="size-2 shrink-0 rounded-full bg-danger ring-2 ring-danger/20"
                             title={`status: ${record.status}`}
                           />
                         )}

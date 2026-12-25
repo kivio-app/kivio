@@ -217,10 +217,12 @@ export function PullRequestDetailView({ item, workdir, onBranch, t, onCheckedOut
         </div>
       )}
       {!detail && failed && (
-        <Button size="sm" variant="ghost" className="self-start" onClick={() => { setFailedKey(null); setAttempt((value) => value + 1) }}>
-          <RefreshCw size={12} />
-          {t.prRetry}
-        </Button>
+        <div className="self-start">
+          <Button size="sm" variant="ghost" onClick={() => { setFailedKey(null); setAttempt((value) => value + 1) }}>
+            <RefreshCw size={12} />
+            {t.prRetry}
+          </Button>
+        </div>
       )}
 
       {detail && (
@@ -297,9 +299,11 @@ export function PullRequestDetailView({ item, workdir, onBranch, t, onCheckedOut
                   <ChatMarkdown content={detail.body} />
                 </div>
                 {(bodyClipped || bodyExpanded) && (
-                  <Button size="sm" variant="ghost" className="mt-1" onClick={() => setBodyExpanded((value) => !value)}>
-                    {bodyExpanded ? t.prShowLess : t.prShowMore}
-                  </Button>
+                  <div className="mt-1">
+                    <Button size="sm" variant="ghost" onClick={() => setBodyExpanded((value) => !value)}>
+                      {bodyExpanded ? t.prShowLess : t.prShowMore}
+                    </Button>
+                  </div>
                 )}
               </>
             ) : (

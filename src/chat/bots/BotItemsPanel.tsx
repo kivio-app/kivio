@@ -81,13 +81,13 @@ function statusLabel(status: string | undefined, zh: boolean): string {
 function statusTextTone(status: BotItemStatus): string {
   switch (status) {
     case 'needs_you':
-      return 'text-amber-700 dark:text-amber-300 font-medium'
+      return 'text-warning font-medium'
     case 'working':
-      return 'text-sky-700 dark:text-sky-300'
+      return 'text-info'
     case 'waiting':
-      return 'text-violet-700 dark:text-violet-300'
+      return 'text-pending'
     case 'done':
-      return 'text-emerald-700 dark:text-emerald-400'
+      return 'text-success'
     case 'canceled':
     case 'planned':
     default:
@@ -105,7 +105,7 @@ function ItemStatusGlyph({ status, className = '' }: { status: BotItemStatus; cl
           width={14}
           height={14}
           aria-hidden="true"
-          className={`shrink-0 text-sky-600 dark:text-sky-400 ${className}`.trim()}
+          className={`shrink-0 text-info ${className}`.trim()}
         >
           <circle cx="7" cy="7" r="5.3" fill="none" stroke="currentColor" strokeWidth="1.35" />
           <path d="M7 3.2A3.8 3.8 0 0 1 7 10.8Z" fill="currentColor" />
@@ -118,7 +118,7 @@ function ItemStatusGlyph({ status, className = '' }: { status: BotItemStatus; cl
           width={14}
           height={14}
           aria-hidden="true"
-          className={`shrink-0 text-violet-600 dark:text-violet-400 ${className}`.trim()}
+          className={`shrink-0 text-pending ${className}`.trim()}
         >
           <circle cx="7" cy="7" r="5.3" fill="none" stroke="currentColor" strokeWidth="1.35" />
           <path
@@ -138,7 +138,7 @@ function ItemStatusGlyph({ status, className = '' }: { status: BotItemStatus; cl
           width={14}
           height={14}
           aria-hidden="true"
-          className={`shrink-0 text-amber-600 dark:text-amber-400 ${className}`.trim()}
+          className={`shrink-0 text-warning ${className}`.trim()}
         >
           <circle cx="7" cy="7" r="5.3" fill="none" stroke="currentColor" strokeWidth="1.35" />
           <circle cx="7" cy="7" r="2.6" fill="currentColor" />
@@ -151,13 +151,13 @@ function ItemStatusGlyph({ status, className = '' }: { status: BotItemStatus; cl
           width={14}
           height={14}
           aria-hidden="true"
-          className={`shrink-0 text-emerald-600 dark:text-emerald-400 ${className}`.trim()}
+          className={`shrink-0 text-success ${className}`.trim()}
         >
           <circle cx="7" cy="7" r="5.8" fill="currentColor" />
           <path
             d="M4.6 7.15l1.55 1.55 3.3-3.4"
             fill="none"
-            stroke="#ffffff"
+            className="stroke-blob-eye"
             strokeWidth="1.5"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -213,7 +213,7 @@ function EventTimelineNode({ ev }: { ev: BotItemEvent }) {
     'flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--theme-surface-soft)_88%,transparent)] backdrop-blur-[2px]'
   if (ev.kind === 'made') {
     return (
-      <span className={`${dotBase} text-blue-600 dark:text-blue-400`}>
+      <span className={`${dotBase} text-info`}>
         <Plus size={11} strokeWidth={2.3} />
       </span>
     )
@@ -222,7 +222,7 @@ function EventTimelineNode({ ev }: { ev: BotItemEvent }) {
     const to = typeof data.to === 'string' ? data.to : ''
     if (to === 'done') {
       return (
-        <span className={`${dotBase} text-emerald-600 dark:text-emerald-400`}>
+        <span className={`${dotBase} text-success`}>
           <CheckCircle2 size={11} strokeWidth={2.2} />
         </span>
       )
@@ -235,7 +235,7 @@ function EventTimelineNode({ ev }: { ev: BotItemEvent }) {
       )
     }
     return (
-      <span className={`${dotBase} text-sky-600 dark:text-sky-400`}>
+      <span className={`${dotBase} text-info`}>
         <ArrowRight size={11} strokeWidth={2.2} />
       </span>
     )
@@ -246,7 +246,7 @@ function EventTimelineNode({ ev }: { ev: BotItemEvent }) {
       <span
         className={`${dotBase} ${
           isDecision
-            ? 'text-amber-600 dark:text-amber-400'
+            ? 'text-warning'
             : 'text-[var(--text-muted)]'
         }`}
       >
@@ -256,14 +256,14 @@ function EventTimelineNode({ ev }: { ev: BotItemEvent }) {
   }
   if (ev.kind === 'linked') {
     return (
-      <span className={`${dotBase} text-violet-600 dark:text-violet-400`}>
+      <span className={`${dotBase} text-pending`}>
         <Link2 size={10.5} strokeWidth={2.1} />
       </span>
     )
   }
   if (ev.kind === 'wait_ended') {
     return (
-      <span className={`${dotBase} text-emerald-600 dark:text-emerald-400`}>
+      <span className={`${dotBase} text-success`}>
         <Clock size={10.5} strokeWidth={2.1} />
       </span>
     )
@@ -376,13 +376,13 @@ function ItemLinksRow({
     <div className="flex flex-wrap gap-1.5">
       {links.map((link, idx) => {
         const icon = link.kind === 'delegation' ? (
-          <GitFork size={11} className="shrink-0 text-blue-500" />
+          <GitFork size={11} className="shrink-0 text-info" />
         ) : link.kind === 'schedule' ? (
-          <Clock size={11} className="shrink-0 text-violet-500" />
+          <Clock size={11} className="shrink-0 text-pending" />
         ) : link.kind === 'automation' ? (
-          <Workflow size={11} className="shrink-0 text-amber-600" />
+          <Workflow size={11} className="shrink-0 text-warning" />
         ) : link.kind === 'file' ? (
-          <FileText size={11} className="shrink-0 text-emerald-600" />
+          <FileText size={11} className="shrink-0 text-success" />
         ) : (
           <ExternalLink size={11} className="shrink-0 text-[var(--text-muted)]" />
         )
@@ -529,7 +529,7 @@ function NeedsYouDecisionCard({
 
   return (
     <div
-      className="kv-bot-card-in rounded-xl border border-amber-300/70 bg-amber-50/55 px-3 py-2.5 dark:border-amber-800/60 dark:bg-amber-950/20"
+      className="kv-bot-card-in rounded-xl border border-warning-border bg-warning-soft px-3 py-2.5"
       onKeyDown={(e) => {
         if (submitting || asks.length !== 1) return
         const tag = (e.target as HTMLElement | null)?.tagName
@@ -549,10 +549,10 @@ function NeedsYouDecisionCard({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-2">
-          <AlertCircle size={14} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          <AlertCircle size={14} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text)]">
-              <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
+              <span className="font-mono text-[11px] text-warning">
                 #{item.number}
               </span>
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
@@ -603,7 +603,7 @@ function NeedsYouDecisionCard({
                     {ask.question}
                   </p>
                   {ask.multi && ask.options.length > 0 && (
-                    <span className="text-[10.5px] text-amber-700 dark:text-amber-300">
+                    <span className="text-[10.5px] text-warning">
                       {zh ? '· 可多选' : '· Multi'}
                     </span>
                   )}
@@ -631,6 +631,7 @@ function NeedsYouDecisionCard({
                           <button
                             key={opt}
                             type="button"
+                            aria-pressed={active}
                             disabled={submitting}
                             onClick={() => {
                               if (!ask.multi) {
@@ -640,7 +641,7 @@ function NeedsYouDecisionCard({
                             }}
                             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] transition-colors duration-[var(--kv-dur-fast)] ${
                               active
-                                ? 'border-amber-500 bg-[var(--theme-surface)] font-medium text-amber-900 dark:border-amber-500 dark:text-amber-100'
+                                ? 'border-warning bg-[var(--theme-surface)] font-medium text-foreground'
                                 : 'border-transparent bg-[var(--theme-surface)]/85 text-[var(--text)] hover:bg-[var(--theme-surface)]'
                             }`}
                           >
@@ -648,7 +649,7 @@ function NeedsYouDecisionCard({
                               <Check
                                 size={11.5}
                                 strokeWidth={2.5}
-                                className="shrink-0 text-amber-600 dark:text-amber-400"
+                                className="shrink-0 text-warning"
                               />
                             ) : optIdx < 9 ? (
                               <span
@@ -660,7 +661,7 @@ function NeedsYouDecisionCard({
                             ) : null}
                             <span>{opt}</span>
                             {isRecommended && (
-                              <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                              <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-warning">
                                 <Star size={9.5} className="fill-current" aria-hidden="true" />
                                 <span>{zh ? '推荐' : 'Rec'}</span>
                               </span>
@@ -670,6 +671,7 @@ function NeedsYouDecisionCard({
                       })}
                       <button
                         type="button"
+                        aria-pressed={customActive}
                         disabled={submitting}
                         onClick={() => {
                           setCustomOpenByAsk((prev) => {
@@ -682,7 +684,7 @@ function NeedsYouDecisionCard({
                         }}
                         className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] transition-colors duration-[var(--kv-dur-fast)] ${
                           customActive
-                            ? 'border-amber-500 bg-[var(--theme-surface)] font-medium text-amber-900 dark:text-amber-100'
+                            ? 'border-warning bg-[var(--theme-surface)] font-medium text-foreground'
                             : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--theme-surface)]/70 hover:text-[var(--text)]'
                         }`}
                       >
@@ -1102,9 +1104,9 @@ export function BotItemsPanel({
                   aria-hidden="true"
                   className={`pointer-events-none absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ${
                     bot.needsYouCount > 0
-                      ? 'bg-amber-500'
+                      ? 'bg-warning'
                       : bot.workingCount > 0
-                        ? 'bg-sky-500'
+                        ? 'bg-info'
                         : 'bg-neutral-300 dark:bg-neutral-600'
                   }`}
                 />
@@ -1376,7 +1378,7 @@ export function BotItemsPanel({
                           </span>
                         </div>
                         {item.waitSummary && item.status === 'waiting' && (
-                          <p className="mt-0.5 flex items-center gap-1 truncate text-[11.5px] text-violet-700 dark:text-violet-300">
+                          <p className="mt-0.5 flex items-center gap-1 truncate text-[11.5px] text-pending">
                             <Clock size={11} className="shrink-0" />
                             <span className="truncate">{item.waitSummary}</span>
                           </p>
@@ -1392,26 +1394,28 @@ export function BotItemsPanel({
 
                     <div className="flex shrink-0 items-center gap-1 py-1.5">
                       {!isClosed && (
-                        <IconButton
-                          size="xs"
-                          variant="ghost"
-                          label={zh ? '标记为已完成' : 'Mark done'}
-                          className="opacity-0 transition-opacity duration-[var(--kv-dur-fast)] group-hover/item:opacity-100 focus-visible:opacity-100"
-                          onClick={() => void handleStatusChange(item, 'done')}
-                        >
-                          <Check size={12} className="text-emerald-600 dark:text-emerald-400" />
-                        </IconButton>
+                        <span className="inline-flex opacity-0 transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out focus-within:opacity-100 group-hover/item:opacity-100">
+                          <IconButton
+                            size="xs"
+                            variant="ghost"
+                            label={zh ? '标记为已完成' : 'Mark done'}
+                            onClick={() => void handleStatusChange(item, 'done')}
+                          >
+                            <Check size={12} className="text-success" />
+                          </IconButton>
+                        </span>
                       )}
                       {onOpenConversation && item.conversationId && !expanded && (
-                        <IconButton
-                          size="xs"
-                          variant="ghost"
-                          label={zh ? '定位对话' : 'Open Chat'}
-                          className="opacity-0 transition-opacity duration-[var(--kv-dur-fast)] group-hover/item:opacity-100 focus-visible:opacity-100"
-                          onClick={() => onOpenConversation(item.conversationId)}
-                        >
-                          <MessageSquare size={12} />
-                        </IconButton>
+                        <span className="inline-flex opacity-0 transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out focus-within:opacity-100 group-hover/item:opacity-100">
+                          <IconButton
+                            size="xs"
+                            variant="ghost"
+                            label={zh ? '定位对话' : 'Open Chat'}
+                            onClick={() => onOpenConversation(item.conversationId)}
+                          >
+                            <MessageSquare size={12} />
+                          </IconButton>
+                        </span>
                       )}
                       <span className={`shrink-0 text-[11px] ${statusTextTone(item.status)}`}>
                         {statusLabel(item.status, zh)}
@@ -1477,8 +1481,8 @@ export function BotItemsPanel({
                       )}
 
                       {item.closeNote && (
-                        <div className="select-text border-l-2 border-emerald-500/70 pl-2.5 text-[11.5px] text-[var(--text)]">
-                          <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                        <div className="select-text border-l-2 border-success/70 pl-2.5 text-[11.5px] text-[var(--text)]">
+                          <span className="font-medium text-success">
                             {zh ? '结项结论：' : 'Close note: '}
                           </span>
                           {item.closeNote}

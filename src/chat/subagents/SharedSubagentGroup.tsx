@@ -197,9 +197,9 @@ export function SharedSubagentGroup({ members, live = false, disclosureId, flat 
               : <Elapsed duration={elapsed[index]} decorative />}
             <ChevronRight size={14} className="kv-subagent-chevron" aria-hidden="true" />
           </button>
-          {member.onOpen && member.reportedAt == null && <IconButton label={detailsLabel} variant="ghost" size="xs" className="kv-subagent-details" aria-haspopup="dialog" onClick={showDetails}>
+          {member.onOpen && member.reportedAt == null && <span className="kv-subagent-details inline-flex"><IconButton label={detailsLabel} variant="ghost" size="xs" aria-haspopup="dialog" onClick={showDetails}>
             <List size={14} aria-hidden="true" />
-          </IconButton>}
+          </IconButton></span>}
           {hoverId === member.id && <div className="kv-subagent-hover" aria-hidden="true">
             <strong>{member.name}</strong>
             {member.model && <span>{member.model}</span>}

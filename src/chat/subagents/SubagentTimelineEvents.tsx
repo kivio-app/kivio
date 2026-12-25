@@ -147,10 +147,10 @@ export function SubagentTimelineEvents({ toolCall, conversationId }: { toolCall:
             : <Users size={14} className="shrink-0" aria-hidden="true" />}
           <span>{caption}</span>
         </button>
-        {index === 0 && inspectAgent && <IconButton variant="ghost" className="kv-agent-event-receipt"
+        {index === 0 && inspectAgent && <span className="kv-agent-event-receipt inline-flex"><IconButton variant="ghost"
           label={t('查看派工回执', 'Inspect dispatch receipt')} aria-haspopup="dialog" onClick={() => setInspection('receipt')}>
           <Ellipsis size={14} aria-hidden="true" />
-        </IconButton>}
+        </IconButton></span>}
       </div>
     })}
     {inspection === 'receipt' && <SubagentDialog title={label} onClose={close}>

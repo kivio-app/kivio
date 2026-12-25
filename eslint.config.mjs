@@ -6,105 +6,11 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import globals from 'globals'
 
 // Frozen legacy baselines for @shadcn/lint rules. Do not add new files; see scripts/check-engineering-invariants.mjs.
-export const LEGACY_SHADCN_RESTYLE_FILES = [
-  'src/chat/subagents/AgentHub.tsx',
-  'src/chat/centers/AssistantCenter.tsx',
-  'src/chat/centers/AssistantPicker.tsx',
-  'src/chat/ChatErrorBoundary.tsx',
-  'src/chat/markdown/ChatHeadingOutline.tsx',
-  'src/chat/ChatImageViewer.tsx',
-  'src/chat/ChatTitlebar.tsx',
-  'src/chat/ChatTitlebarActions.tsx',
-  'src/chat/composer/ComposerAddMenu.tsx',
-  'src/chat/ContextIndicator.tsx',
-  'src/chat/ConversationTitlebarControls.tsx',
-  'src/chat/ExternalCliAccount.tsx',
-  'src/chat/InputBar.tsx',
-  'src/chat/knowledge/KnowledgeCenter.tsx',
-  'src/chat/centers/McpCenter.tsx',
-  'src/chat/centers/McpRegistryBrowser.tsx',
-  'src/chat/media/MediaJobViews.tsx',
-  'src/chat/media/MediaStation.tsx',
-  'src/chat/MultiModelSelector.tsx',
-  'src/chat/notes/NotesCenter.tsx',
-  'src/chat/knowledge/RetrievalTestPanel.tsx',
-  'src/chat/centers/SessionCenter.tsx',
-  'src/chat/SetDialog.tsx',
-  'src/chat/subagents/SharedSubagentGroup.tsx',
-  'src/chat/Sidebar.tsx',
-  'src/chat/centers/SkillCenter.tsx',
-  'src/chat/centers/SkillStoreBrowser.tsx',
-  'src/chat/subagents/SubagentTimelineEvents.tsx',
-  'src/chat/ToolCallBlock.tsx',
-  'src/chat/automation/AutomationList.tsx',
-  'src/chat/automation/nodes/FlowNode.tsx',
-  'src/chat/bots/BotDirectHistory.tsx',
-  'src/chat/bots/BotItemsPanel.tsx',
-  'src/chat/bots/BotSoulMemoryPanel.tsx',
-  'src/chat/dock/DiffView.tsx',
-  'src/chat/dock/FileTreePanel.tsx',
-  'src/chat/dock/FileViewer.tsx',
-  'src/chat/dock/GitPanel.tsx',
-  'src/chat/dock/PullRequestBranchCard.tsx',
-  'src/chat/dock/PullRequestRow.tsx',
-  'src/chat/dock/RightDock.tsx',
-  'src/chat/dock/WorkspaceActionsMenu.tsx',
-  'src/chat/scheduledTasks/ScheduledTasksCenter.tsx',
-  'src/onboarding/ProviderSetupPanel.tsx',
-  'src/settings/CliProviderModal.tsx',
-  'src/settings/DocumentProcessingPanel.tsx',
-  'src/settings/ProviderKeyList.tsx',
-  'src/settings/ProviderModelsPicker.tsx',
-  'src/settings/ScreenshotTranslationSettings.tsx',
-  'src/settings/SettingsShell.tsx',
-  'src/settings/components.tsx',
-  'src/settings/tabs/ChatTab.tsx',
-  'src/settings/tabs/ProvidersTab.tsx',
-]
+export const LEGACY_SHADCN_RESTYLE_FILES = []
 
+// Official multi-color provider brand vector marks only.
 export const LEGACY_SHADCN_RAW_COLOR_FILES = [
-  'src/Lens.tsx',
-  'src/chat/subagents/AgentAvatar.tsx',
-  'src/chat/AskUserBlock.tsx',
-  'src/chat/ChatConversationPane.tsx',
-  'src/chat/ChatMarkdown.tsx',
-  'src/chat/CliCommandReport.tsx',
-  'src/chat/composer/ComposerAddMenu.tsx',
-  'src/chat/subagents/GoalCard.tsx',
-  'src/chat/InputBar.tsx',
-  'src/chat/centers/McpRegistryBrowser.tsx',
-  'src/chat/MessageBubble.tsx',
-  'src/chat/MessageGroup.tsx',
-  'src/chat/ModelSelector.tsx',
-  'src/chat/MultiModelSelector.tsx',
-  'src/chat/ReplyWithModelButton.tsx',
-  'src/chat/centers/SkillStoreBrowser.tsx',
-  'src/chat/SourcesButton.tsx',
-  'src/chat/ToolCallBlock.tsx',
-  'src/chat/TurnChangesCard.tsx',
-  'src/chat/bots/BotItemsPanel.tsx',
-  'src/chat/bots/BotSoulMemoryPanel.tsx',
-  'src/chat/bots/BotTemplatesModal.tsx',
-  'src/chat/bots/SidebarBotsSection.tsx',
-  'src/chat/dock/DiffView.tsx',
-  'src/chat/dock/FileTreePanel.tsx',
-  'src/chat/dock/GitHistory.tsx',
-  'src/chat/dock/GitPanel.tsx',
-  'src/chat/dock/RightDock.tsx',
-  'src/chat/dock/WorkspaceActionsMenu.tsx',
-  'src/chat/fileChip.tsx',
-  'src/chat/popout/ChatPopout.tsx',
   'src/components/ModelIcon.tsx',
-  'src/lens/AnnotateToolbar.tsx',
-  'src/lens/ArrowSvg.tsx',
-  'src/lens/WebSearchBlock.tsx',
-  'src/settings/DocumentProcessingPanel.tsx',
-  'src/settings/ModelDetailDrawer.tsx',
-  'src/settings/ProviderRequestPanel.tsx',
-  'src/settings/RequestDebugPanel.tsx',
-  'src/settings/ScreenshotTranslationSettings.tsx',
-  'src/settings/WorkflowHooksPanel.tsx',
-  'src/settings/components.tsx',
 ]
 
 export default [
@@ -311,16 +217,24 @@ export default [
       ],
     },
   },
-  {
-    files: LEGACY_SHADCN_RESTYLE_FILES,
-    rules: {
-      'shadcn/no-restyle': 'off',
-    },
-  },
-  {
-    files: LEGACY_SHADCN_RAW_COLOR_FILES,
-    rules: {
-      'shadcn/no-raw-colors': 'off',
-    },
-  },
+  ...(LEGACY_SHADCN_RESTYLE_FILES.length > 0
+    ? [
+        {
+          files: LEGACY_SHADCN_RESTYLE_FILES,
+          rules: {
+            'shadcn/no-restyle': 'off',
+          },
+        },
+      ]
+    : []),
+  ...(LEGACY_SHADCN_RAW_COLOR_FILES.length > 0
+    ? [
+        {
+          files: LEGACY_SHADCN_RAW_COLOR_FILES,
+          rules: {
+            'shadcn/no-raw-colors': 'off',
+          },
+        },
+      ]
+    : []),
 ]

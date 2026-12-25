@@ -603,14 +603,15 @@ export function NotesCenter() {
               <h1>{t.chatNavNotes}</h1>
             </div>
             <div className="kv-ext-actions" data-tauri-drag-region="false">
-              <SearchInput
-                className="w-[200px]"
-                value={search}
-                onChange={(value) => { setSearch(value); setError('') }}
-                placeholder={t.chatNotesSearchPlaceholder}
-                aria-label={t.chatNotesSearchPlaceholder}
-                clearLabel={t.dialogClear}
-              />
+              <div className="w-[200px]">
+                <SearchInput
+                  value={search}
+                  onChange={(value) => { setSearch(value); setError('') }}
+                  placeholder={t.chatNotesSearchPlaceholder}
+                  aria-label={t.chatNotesSearchPlaceholder}
+                  clearLabel={t.dialogClear}
+                />
+              </div>
               <Button variant="ghost" onClick={() => void openTrash()}>
                 <Trash2 size={14} />{t.chatNotesTrash}
               </Button>
@@ -768,18 +769,19 @@ export function NotesCenter() {
                         </div>
                         <div className="flex shrink-0 items-center gap-0.5">
                           <div className="relative">
-                            <IconButton
-                              size="sm"
-                              variant="ghost"
-                              label={t.chatNotesMoveToFolder}
-                              className={`transition-opacity ${moveMenuFor === note.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setMoveMenuFor((prev) => (prev === note.id ? null : note.id))
-                              }}
-                            >
-                              <FolderInput size={14} />
-                            </IconButton>
+                            <span className={`inline-flex transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out ${moveMenuFor === note.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}>
+                              <IconButton
+                                size="sm"
+                                variant="ghost"
+                                label={t.chatNotesMoveToFolder}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setMoveMenuFor((prev) => (prev === note.id ? null : note.id))
+                                }}
+                              >
+                                <FolderInput size={14} />
+                              </IconButton>
+                            </span>
                             {moveMenuFor === note.id && (
                               <>
                                 <div
@@ -828,18 +830,19 @@ export function NotesCenter() {
                               </>
                             )}
                           </div>
-                          <IconButton
-                            size="sm"
-                            variant="ghost"
-                            label={t.chatDelete}
-                            className={`transition-opacity ${moveMenuFor === note.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              void deleteNote(note.id)
-                            }}
-                          >
-                            <Trash2 size={14} />
-                          </IconButton>
+                          <span className={`inline-flex transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out ${moveMenuFor === note.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}>
+                            <IconButton
+                              size="sm"
+                              variant="ghost"
+                              label={t.chatDelete}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void deleteNote(note.id)
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </IconButton>
+                          </span>
                         </div>
                       </article>
                     ))}

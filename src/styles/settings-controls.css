@@ -57,11 +57,18 @@ html[data-focus-source="keyboard"] .kv-btn.primary:focus-visible {
 
 .kv-seg {
   display: inline-flex;
-  background: var(--bg-input-subtle);
-  border: 1px solid var(--border-input);
+  background: var(--bg-input-subtle, var(--theme-surface-muted));
+  border: 1px solid var(--border-input, var(--theme-surface-border));
   border-radius: var(--kv-control-radius);
   padding: 1px;
   gap: 1px;
+}
+.kv-seg--pill {
+  border-color: transparent;
+  border-radius: 9999px;
+  padding: 2px;
+  gap: 2px;
+  background: var(--theme-surface-muted);
 }
 .kv-seg button {
   border: none;
@@ -74,26 +81,34 @@ html[data-focus-source="keyboard"] .kv-btn.primary:focus-visible {
   color: var(--text-muted);
   font-family: inherit;
   line-height: 1.4;
+  white-space: nowrap;
   transition:
     color var(--kv-dur-fast) var(--kv-ease-out),
     background-color var(--kv-dur-fast) var(--kv-ease-out),
     box-shadow var(--kv-dur-fast) var(--kv-ease-out);
 }
-.kv-seg button:hover:not(:disabled):not(.active) {
+.kv-seg--pill button {
+  border-radius: 9999px;
+  padding: 2px 12px;
+}
+.kv-seg button:hover:not(:disabled):not(.active):not([aria-selected="true"]):not([aria-current="page"]) {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 5%, transparent);
 }
 .kv-seg button:disabled { opacity: 0.5; cursor: not-allowed; }
-.kv-seg button.active {
-  background: var(--bg);
+.kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"]) {
+  background: var(--bg, var(--theme-surface));
   color: var(--text);
-  box-shadow: 0 0 0 0.5px var(--border-strong), 0 1px 2px rgba(0, 0, 0, 0.05);
+  box-shadow: 0 0 0 0.5px var(--border-strong, var(--theme-surface-border-strong)), var(--elevation-xs);
   font-weight: 500;
 }
-.dark .kv-seg button.active,
-.kv[data-theme="dark"] .kv-seg button.active {
-  background: var(--bg-active);
-  box-shadow: 0 0 0 0.5px var(--border-strong);
+.kv-seg--pill button:is(.active, [aria-selected="true"], [aria-current="page"]) {
+  box-shadow: var(--elevation-xs);
+}
+.dark .kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"]),
+.kv[data-theme="dark"] .kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"]) {
+  background: var(--bg-active, var(--theme-surface-active));
+  box-shadow: 0 0 0 0.5px var(--border-strong, var(--theme-surface-border-strong)), var(--surface-rim);
 }
 
 /* 文本类字段（输入、多行、下拉触发器、快捷键框）共用的边框、悬停、聚焦与禁用。 */
@@ -168,19 +183,10 @@ html[data-focus-source="keyboard"] .kv-select:focus-visible,
 .kv-select[aria-expanded="true"] .kv-select-chevron { transform: rotate(180deg); }
 .kv-select-menu {
   padding: 4px;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--theme-surface-border);
-  background: var(--theme-surface);
-  box-shadow:
-    0 0 0 0.5px rgba(24, 24, 27, 0.04),
-    0 4px 12px -4px rgba(24, 24, 27, 0.12),
-    0 12px 28px -12px rgba(24, 24, 27, 0.18);
-}
-.dark .kv-select-menu {
-  box-shadow:
-    0 0 0 0.5px rgba(255, 255, 255, 0.05),
-    0 4px 14px -4px rgba(0, 0, 0, 0.5),
-    0 14px 32px -14px rgba(0, 0, 0, 0.6);
+  background: var(--surface-elevated, var(--theme-surface));
+  box-shadow: var(--elevation-md);
 }
 
 /* 选项行：与 .kv-menu-item 同规格（28px / 12px）。
@@ -290,6 +296,15 @@ input[type="search"]::-webkit-search-decoration {
   border-color: transparent;
   box-shadow: none;
   outline: none;
+}
+
+/* 铺满纸面的无框文档编辑区（如 SOUL.md / MEMORY.md 面板）。 */
+.kv-textarea.sheet {
+  min-height: 220px;
+  flex: 1 1 0%;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.625;
 }
 
 /* 搜索框（SearchInput）：左侧放大镜，有内容时右侧出现清除按钮。 */
@@ -661,15 +676,15 @@ dialog.kv-modal::backdrop {
 /* Portaled to document.body — outside .kv tree; theme tokens need explicit fallbacks */
 .kv-modal-backdrop--portal > .kv-modal,
 dialog.kv-modal {
-  background: var(--bg, var(--theme-surface));
+  background: var(--surface-elevated, var(--bg, var(--theme-surface)));
   border-color: var(--border, var(--theme-surface-border));
   color: var(--text);
-  box-shadow: var(--shadow-md, 0 6px 18px rgba(15, 15, 20, 0.08), 0 1px 1px rgba(15, 15, 20, 0.04));
+  box-shadow: var(--elevation-lg);
 }
 
 .dark .kv-modal-backdrop--portal > .kv-modal,
 .dark dialog.kv-modal {
-  background: var(--bg, var(--theme-surface));
+  background: var(--surface-elevated, var(--bg, var(--theme-surface)));
   border-color: var(--border, var(--theme-surface-border));
   color: var(--text);
 }
@@ -689,11 +704,11 @@ dialog.kv-modal .kv-model-picker-group-head {
 .kv-modal {
   width: 100%;
   max-width: 340px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--border, var(--color-border));
-  background: var(--bg, var(--color-background));
+  background: var(--surface-elevated, var(--bg, var(--color-background)));
   color: var(--text);
-  box-shadow: var(--shadow-md, var(--shadow-sm));
+  box-shadow: var(--elevation-lg);
   padding: 16px;
 }
 
@@ -701,5 +716,45 @@ dialog.kv-modal .kv-model-picker-group-head {
   .kv-btn:active:not(:disabled),
   .kv-icon-btn:active:not(:disabled) {
     transform: none;
+  }
+}
+
+/* 侧栏开合图标（SidebarToggleIcon）：直接响应外层按钮或 .group 的悬停/聚焦，无需给 <IconButton> 额外传 className="group"。 */
+.kv-sidebar-toggle-fill {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: left center;
+  transition:
+    opacity var(--kv-dur-normal) var(--kv-ease-out),
+    transform var(--kv-dur-normal) var(--kv-ease-out);
+}
+.kv-sidebar-toggle-fill[data-open="false"] {
+  transform: scaleX(0.57);
+}
+:is(.kv-icon-btn, .group):is(:hover, :focus-visible) .kv-sidebar-toggle-fill {
+  opacity: 0.15;
+}
+:is(.kv-icon-btn, .group):is(:hover, :focus-visible) .kv-sidebar-toggle-fill[data-open="true"] {
+  transform: scaleX(0.57);
+}
+:is(.kv-icon-btn, .group):is(:hover, :focus-visible) .kv-sidebar-toggle-fill[data-open="false"] {
+  transform: scaleX(1);
+}
+.kv-sidebar-toggle-divider {
+  transition: transform var(--kv-dur-normal) var(--kv-ease-out);
+}
+.kv-sidebar-toggle-divider[data-open="false"] {
+  transform: translateX(-1.5px);
+}
+:is(.kv-icon-btn, .group):is(:hover, :focus-visible) .kv-sidebar-toggle-divider[data-open="true"] {
+  transform: translateX(-1.5px);
+}
+:is(.kv-icon-btn, .group):is(:hover, :focus-visible) .kv-sidebar-toggle-divider[data-open="false"] {
+  transform: translateX(0);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kv-sidebar-toggle-fill,
+  .kv-sidebar-toggle-divider {
+    transition: none;
   }
 }

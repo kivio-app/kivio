@@ -1,21 +1,22 @@
 .kv-market { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; color: var(--text); container-type: inline-size; }
-.kv-market-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 10px clamp(20px, 3vw, 32px) 32px; }
+.kv-market-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 14px clamp(20px, 3vw, 32px) 32px; }
 html.macos .kv-market-scroll { padding-top: 22px; }
 .kv-market-scroll > * { max-width: 960px; margin-left: auto; margin-right: auto; }
 
-/* 标题与工具栏同处第一行，和任务 / 扩展中心保持统一顶栏高度与字号。 */
+/* 标题与工具栏同处第一行，和任务 / 扩展中心 / 设置中心保持统一顶栏高度与字号。 */
 .kv-market-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; margin-bottom: 16px; }
 .kv-market-heading-title { min-width: 0; }
-.kv-market-heading h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.4px; margin: 0; color: var(--text); }
-.kv-market-heading > p { grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); margin: 6px 0 0; }
+.kv-market-heading h1 { font-size: var(--kv-text-title); font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; margin: 0; color: var(--text); }
+.kv-market-heading > p { grid-column: 1 / -1; font-size: var(--kv-text-body); color: var(--text-muted); margin: 6px 0 0; }
 @container (max-width: 680px) { .kv-market-heading { grid-template-columns: minmax(0, 1fr); row-gap: 10px; } .kv-market-heading > p { grid-row: 2; margin-top: -4px; } }
 
 /* Category navigation is a segmented control, separate from action buttons.
    Shared by Plugins, Tasks, Assistants, Media Studio, and Notes headers. */
-.kv-plugin-segments { display: inline-flex; align-items: center; flex: none; gap: 2px; padding: 2px; border-radius: 999px; background: var(--color-muted); }
-.kv-plugin-segment { display: inline-flex; align-items: center; justify-content: center; padding: 2px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--color-muted-foreground); font: inherit; font-size: 12px; font-weight: 400; line-height: 20px; white-space: nowrap; cursor: pointer; transition: background-color var(--kv-dur-fast) var(--kv-ease-out), color var(--kv-dur-fast) var(--kv-ease-out), box-shadow var(--kv-dur-fast) var(--kv-ease-out); }
-.kv-plugin-segment:hover { background: var(--bg-hover); color: var(--text); }
-.kv-plugin-segment[aria-current="page"], .kv-plugin-segment[aria-selected="true"] { background: var(--bg-input); color: var(--text); box-shadow: var(--shadow-sm); }
+.kv-plugin-segments { display: inline-flex; align-items: center; flex: none; gap: 2px; padding: 2px; border-radius: 999px; background: var(--theme-surface-muted); }
+.kv-plugin-segment { display: inline-flex; align-items: center; justify-content: center; padding: 2px 11px; border: 0; border-radius: 999px; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--kv-text-sm); font-weight: 450; line-height: 20px; white-space: nowrap; cursor: pointer; transition: background-color var(--kv-dur-fast) var(--kv-ease-out), color var(--kv-dur-fast) var(--kv-ease-out), box-shadow var(--kv-dur-fast) var(--kv-ease-out); }
+.kv-plugin-segment:hover:not([aria-current="page"]):not([aria-selected="true"]) { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
+.kv-plugin-segment[aria-current="page"], .kv-plugin-segment[aria-selected="true"] { background: var(--theme-surface); color: var(--text); font-weight: 500; box-shadow: var(--elevation-xs); }
+.dark .kv-plugin-segment[aria-current="page"], .dark .kv-plugin-segment[aria-selected="true"] { background: var(--theme-surface-active); box-shadow: 0 0 0 0.5px var(--theme-surface-border-strong), var(--surface-rim); }
 .kv-plugin-segment:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 2px; }
 
 .kv-market-toolbar { display: flex; align-items: center; gap: 8px; flex: none; }
@@ -44,7 +45,8 @@ html.macos .kv-market-scroll { padding-top: 22px; }
 .kv-market-scope { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 999px; background: var(--theme-surface-muted); }
 .kv-market-scope button { padding: 4px 14px; border: 0; border-radius: 999px; background: transparent; color: var(--text-muted); font: inherit; font-size: 12.5px; font-weight: 500; line-height: 20px; cursor: pointer; transition: background-color var(--kv-dur-fast) var(--kv-ease-out), color var(--kv-dur-fast) var(--kv-ease-out), box-shadow var(--kv-dur-fast) var(--kv-ease-out); }
 .kv-market-scope button:hover { color: var(--text); }
-.kv-market-scope button[aria-selected="true"] { background: var(--theme-surface); color: var(--text); box-shadow: var(--shadow-sm); }
+.kv-market-scope button[aria-selected="true"] { background: var(--theme-surface); color: var(--text); box-shadow: var(--elevation-xs); }
+.dark .kv-market-scope button[aria-selected="true"] { background: var(--theme-surface-active); box-shadow: 0 0 0 0.5px var(--theme-surface-border-strong), var(--surface-rim); }
 .kv-market-scope button:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 2px; }
 
 .kv-market-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; padding: 6px; border-radius: 10px; background: var(--theme-surface-muted); color: var(--text-muted); overflow: hidden; }
@@ -78,8 +80,8 @@ html.macos .kv-market-scroll { padding-top: 22px; }
 .kv-market-row-info:focus-visible, .kv-market-installed-item:focus-visible, .kv-market-crumbs button:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 2px; }
 
 /* 慷慨居中空态卡片（与任务 / 扩展中心一致） */
-.kv-market-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 52px 24px; border: 1px solid var(--theme-surface-border); border-radius: 16px; background: var(--theme-surface-soft); color: var(--text-muted); text-align: center; font-size: 13px; }
-.kv-market-empty-icon { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 4px; border: 1px solid var(--theme-surface-border); border-radius: 14px; background: var(--theme-surface); color: var(--text-muted); box-shadow: var(--shadow-sm); }
+.kv-market-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 52px 24px; border: 1px solid var(--theme-surface-border); border-radius: var(--radius-xl); background: var(--theme-surface-soft); color: var(--text-muted); text-align: center; font-size: var(--kv-text-body); }
+.kv-market-empty-icon { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 4px; border: 1px solid var(--theme-surface-border); border-radius: var(--radius-lg); background: var(--surface-elevated, var(--theme-surface)); color: var(--text-muted); box-shadow: var(--elevation-xs); }
 .kv-market-empty p { margin: 0; max-width: 420px; line-height: 1.6; }
 .kv-market-warning { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--theme-surface-border); border-radius: 12px; background: var(--theme-surface-soft); font-size: 12px; color: var(--text); }
 .kv-market-error { margin: 12px 0 0; font-size: 12px; color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }

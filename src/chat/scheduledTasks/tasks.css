@@ -15,7 +15,7 @@
 
 .kv-tasks-header {
   flex-shrink: 0;
-  padding: 10px clamp(20px, 3vw, 32px) 14px;
+  padding: 14px clamp(20px, 3vw, 32px) 14px;
 }
 
 html.macos .kv-tasks-header {
@@ -25,7 +25,7 @@ html.macos .kv-tasks-header {
 .kv-tasks-header-inner,
 .kv-tasks-body-inner {
   width: 100%;
-  max-width: 880px;
+  max-width: 960px;
   margin-left: auto;
   margin-right: auto;
 }
@@ -51,9 +51,10 @@ html.macos .kv-tasks-header {
 
 .kv-tasks-heading h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.4px;
+  font-size: var(--kv-text-title);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
   color: var(--text);
 }
 
@@ -95,7 +96,7 @@ html.macos .kv-tasks-header {
   align-items: center;
   padding: 52px 24px;
   border: 1px solid var(--theme-surface-border);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   background: var(--theme-surface-soft);
   text-align: center;
 }
@@ -107,10 +108,10 @@ html.macos .kv-tasks-header {
   height: 48px;
   margin-bottom: 14px;
   border: 1px solid var(--theme-surface-border);
-  border-radius: 14px;
-  background: var(--theme-surface);
+  border-radius: var(--radius-lg);
+  background: var(--surface-elevated, var(--theme-surface));
   color: var(--text-muted);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--elevation-xs);
 }
 
 .kv-tasks-empty h2 {

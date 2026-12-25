@@ -395,20 +395,21 @@ export function GitPanel({ workdir, active, lang, onRevealInTree }: GitPanelProp
             <div className="fixed inset-0 z-[150]" onClick={() => setBranchOpen(false)} />
             <div className="custom-scrollbar absolute left-1 right-1 top-full z-[160] mt-1 max-h-64 overflow-auto rounded-lg border border-neutral-200 bg-neutral-50 py-1 shadow-lg">
               <div className="flex items-center gap-1 px-2 py-1">
-                <Input
-                  value={newBranch}
-                  onChange={setNewBranch}
-                  placeholder={t.dockGitNewBranchPlaceholder}
-                  aria-label={t.dockGitNewBranchPlaceholder}
-                  className="min-w-0 flex-1"
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && newBranch.trim()) {
-                      mutate(() => dockApi.gitCreateBranch(workdir, newBranch.trim()))
-                      setNewBranch('')
-                      setBranchOpen(false)
-                    }
-                  }}
-                />
+                <div className="min-w-0 flex-1">
+                  <Input
+                    value={newBranch}
+                    onChange={setNewBranch}
+                    placeholder={t.dockGitNewBranchPlaceholder}
+                    aria-label={t.dockGitNewBranchPlaceholder}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newBranch.trim()) {
+                        mutate(() => dockApi.gitCreateBranch(workdir, newBranch.trim()))
+                        setNewBranch('')
+                        setBranchOpen(false)
+                      }
+                    }}
+                  />
+                </div>
                 <IconButton
                   label={t.dockGitNewBranch}
                   size="xs"
@@ -443,7 +444,7 @@ export function GitPanel({ workdir, active, lang, onRevealInTree }: GitPanelProp
                     }}
                   >
                     {branch.current ? (
-                      <Check size={12} strokeWidth={2} className="shrink-0 text-emerald-500" />
+                      <Check size={12} strokeWidth={2} className="shrink-0 text-success" />
                     ) : (
                       <span className="w-3 shrink-0" />
                     )}
@@ -542,16 +543,17 @@ export function GitPanel({ workdir, active, lang, onRevealInTree }: GitPanelProp
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleCommit()
               }}
             />
-            <Button
-              variant="primary"
-              fullWidth
-              className="mt-1.5"
-              disabled={!gitWrite || partitioned.staged.length === 0 || !commitMessage.trim() || busy}
-              onClick={handleCommit}
-            >
-              {busy ? <Loader2 className="animate-spin" /> : <Check strokeWidth={2} />}
-              {t.dockGitCommit}
-            </Button>
+            <div className="mt-1.5">
+              <Button
+                variant="primary"
+                fullWidth
+                disabled={!gitWrite || partitioned.staged.length === 0 || !commitMessage.trim() || busy}
+                onClick={handleCommit}
+              >
+                {busy ? <Loader2 className="animate-spin" /> : <Check strokeWidth={2} />}
+                {t.dockGitCommit}
+              </Button>
+            </div>
           </div>
         </>
       ) : (

@@ -128,28 +128,30 @@ export function RetrievalTestPanel({ libraries }: { libraries: KnowledgeLibrary[
 
             {/* 查询 */}
             <div className="flex items-stretch gap-2">
-              <TextArea
-                value={query}
-                onChange={setQuery}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void run()
-                }}
-                placeholder={t.chatRetrievalQueryPlaceholder}
-                aria-label={t.chatRetrievalQueryPlaceholder}
-                rows={2}
-                maxRows={6}
-                className="min-w-0 flex-1"
-              />
-              <Button
-                variant="primary"
-                onClick={() => void run()}
-                disabled={busy || !query.trim() || selected.length === 0}
-                className="shrink-0 self-end"
-                data-tauri-drag-region="false"
-              >
-                <Search size={14} />
-                {busy ? t.chatRetrievalRunning : t.chatRetrievalRun}
-              </Button>
+              <div className="min-w-0 flex-1">
+                <TextArea
+                  value={query}
+                  onChange={setQuery}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void run()
+                  }}
+                  placeholder={t.chatRetrievalQueryPlaceholder}
+                  aria-label={t.chatRetrievalQueryPlaceholder}
+                  rows={2}
+                  maxRows={6}
+                />
+              </div>
+              <div className="shrink-0 self-end">
+                <Button
+                  variant="primary"
+                  onClick={() => void run()}
+                  disabled={busy || !query.trim() || selected.length === 0}
+                  data-tauri-drag-region="false"
+                >
+                  <Search size={14} />
+                  {busy ? t.chatRetrievalRunning : t.chatRetrievalRun}
+                </Button>
+              </div>
             </div>
           </div>
 

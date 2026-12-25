@@ -106,17 +106,20 @@ function MultiModelSelectorBase({ value, onChange, placement = 'up' }: MultiMode
 
   return (
     <div ref={triggerRef} className="relative flex min-w-0 items-center gap-1" data-tauri-drag-region="false">
-      <IconButton
-        size="sm"
-        shape="circle"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        label={t.chatMultiModelLabel.replace('{max}', String(MAX_REPLY_MODELS))}
-        className={`shrink-0 ${enabled ? 'text-success' : ''}`}
-      >
-        <Layers size={18} strokeWidth={1.75} className="shrink-0" />
-      </IconButton>
+      <span className={`inline-flex shrink-0${enabled ? ' chat-prompt-undo' : ''}`}>
+        <IconButton
+          size="sm"
+          shape="circle"
+          variant="ghost"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-pressed={open}
+          aria-haspopup="menu"
+          label={t.chatMultiModelLabel.replace('{max}', String(MAX_REPLY_MODELS))}
+        >
+          <Layers size={18} strokeWidth={1.75} className="shrink-0" />
+        </IconButton>
+      </span>
 
       {value.length > 0 && (
         <div className="group/stack flex items-center pl-0.5" data-tauri-drag-region="false">
@@ -167,19 +170,19 @@ function MultiModelSelectorBase({ value, onChange, placement = 'up' }: MultiMode
                     type="button"
                     disabled={disabled}
                     onClick={() => toggle(provider.id, model)}
-                    className={`kv-menu-row transition-colors ${
+                    className={`kv-menu-row ${
                       checked
-                        ? 'bg-neutral-100 font-medium text-neutral-900'
+                        ? 'is-selected font-medium'
                         : disabled
-                          ? 'cursor-default text-neutral-300 dark:text-neutral-600'
-                          : 'text-neutral-700 hover:bg-neutral-50'
+                          ? 'cursor-default opacity-45'
+                          : ''
                     }`}
                   >
                     <span
                       className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
                         checked
-                          ? 'border-emerald-500 bg-emerald-500 text-white'
-                          : 'border-neutral-300 dark:border-neutral-600'
+                          ? 'border-success bg-success text-on-accent'
+                          : 'border-border-strong'
                       }`}
                     >
                       {checked && <span className="text-[10px] leading-none">✓</span>}

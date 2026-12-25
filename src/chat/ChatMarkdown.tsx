@@ -432,11 +432,11 @@ function normalizeCodeBlockText(code: string): string {
 function ErrorDetails({ detail }: { detail: string }) {
   const t = useT()
   return (
-    <details className="not-prose my-3 overflow-hidden rounded-md border border-red-200/80 bg-red-50/60 dark:border-red-900/70 dark:bg-red-950/20">
-      <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium text-red-700 marker:text-red-400 dark:text-red-300 dark:marker:text-red-600">
+    <details className="not-prose my-3 overflow-hidden rounded-[var(--radius-md)] border border-danger-border bg-danger-soft">
+      <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium text-danger marker:text-danger/70">
         {t.chatMdErrorDetails}
       </summary>
-      <pre className="custom-scrollbar m-0 max-h-64 overflow-auto border-t border-red-200/70 bg-transparent px-3 py-2 text-xs leading-5 text-red-800 dark:border-red-900/60 dark:text-red-200">
+      <pre className="custom-scrollbar m-0 max-h-64 overflow-auto border-t border-danger-border bg-transparent px-3 py-2 text-xs leading-5 text-danger">
         <code className="whitespace-pre-wrap break-words font-mono">{normalizeCodeBlockText(detail)}</code>
       </pre>
     </details>
@@ -785,7 +785,7 @@ function MermaidDiagramInner({
   if (error) {
     return (
       <>
-        <div className="my-3 -mb-1 rounded-lg border border-red-100 bg-red-50 px-4 py-2 text-[12px] leading-5 text-red-600 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+        <div className="my-3 -mb-1 rounded-[var(--radius-md)] border border-danger-border bg-danger-soft px-4 py-2 text-[12px] leading-5 text-danger">
           {t.chatMdMermaidFailed}{error}
         </div>
         <CodeBlock code={normalizedCode} language="mermaid" />

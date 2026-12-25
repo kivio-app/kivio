@@ -92,9 +92,8 @@ export function ChatTab({
                 onChange={(workingDirectory) => onUpdateNativeTools({ workingDirectory })}
               />
               {!isRemoteWebSession() && (
-                <>
+                <div className="flex shrink-0 items-center gap-2">
                   <Button
-                    className="shrink-0"
                     onClick={async () => {
                       try {
                         const selected = await open({ directory: true, multiple: false })
@@ -110,7 +109,6 @@ export function ChatTab({
                     {lang === 'zh' ? '选择' : 'Choose'}
                   </Button>
                   <Button
-                    className="shrink-0"
                     onClick={async () => {
                       try {
                         const defaultPath = await join(await homeDir(), 'Kivio', 'workspace')
@@ -124,7 +122,7 @@ export function ChatTab({
                     <RefreshCw size={11} />
                     {lang === 'zh' ? '恢复默认' : 'Reset'}
                   </Button>
-                </>
+                </div>
               )}
             </div>
         </SettingRow>

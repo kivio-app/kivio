@@ -575,9 +575,9 @@ function AgentPlanAction({
   const document = planState?.document
   if (!document && !hasAgentPlanText(planState?.plan)) return null
   return (
-    <div className="not-prose mt-3 border-l-2 border-emerald-400/70 pl-3 text-[12px] leading-5 text-neutral-500 dark:border-emerald-500/60">
+    <div className="not-prose mt-3 border-l-2 border-success-border pl-3 text-[12px] leading-5 text-muted-foreground">
       <div className="flex min-w-0 items-center gap-2">
-        <ListChecks size={14} className="shrink-0 text-emerald-600" />
+        <ListChecks size={14} className="shrink-0 text-success" />
         {document ? (
           <button className="min-w-0 flex-1 truncate text-left hover:underline" title={document.path} onClick={() => requestDockPreview(document.path)}>
             {document.title}.md
@@ -1155,7 +1155,7 @@ const TimelineGroupBlock = memo(function TimelineGroupBlock({
           {summary.diffStats && (
             <span className="shrink-0 font-mono text-[13px] tabular-nums">
               <span className="text-success">+{summary.diffStats.additions}</span>
-              <span className="ml-1 text-red-500/80 dark:text-red-400/80">-{summary.diffStats.removals}</span>
+              <span className="ml-1 text-danger/85">-{summary.diffStats.removals}</span>
             </span>
           )}
           {!renderDetails && summary.stoppedCount > 0 && (
@@ -1720,10 +1720,10 @@ export function BotSystemTurnCard({
     const wakeupBody = turn.lines.join('\n')
     const collapsible = wakeupBody.length > 240 || estimateSystemCardLines(wakeupBody) > 5
     return (
-      <div className="kv-bot-card-in my-1.5 rounded-xl border border-amber-200/75 bg-amber-50/55 px-3.5 py-2.5 text-[12px] dark:border-amber-800/50 dark:bg-amber-950/25">
-        <div className="flex items-center gap-2 font-medium text-amber-900 dark:text-amber-200">
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300" aria-hidden="true">
-            <ListChecks size={11.5} />
+      <div className="kv-bot-card-in my-1.5 rounded-[var(--radius-lg)] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12px]">
+        <div className="flex items-center gap-2 font-medium text-warning">
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-warning/15 text-warning" aria-hidden="true">
+            <ListChecks size={12} />
           </span>
           <span>{turn.header}</span>
         </div>
@@ -2949,10 +2949,10 @@ function MessageBubbleComponent({
       if (!isTrailingUserTurn) {
         return (
           <div
-            className="flex items-center gap-2 py-1.5 text-[11.5px] text-[var(--text-muted)]"
+            className="flex items-center gap-2 py-1.5 text-[12px] text-[var(--text-muted)]"
             role="status"
           >
-            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400" aria-hidden="true">
+            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-success-soft text-success" aria-hidden="true">
               <Check size={10} strokeWidth={2.5} />
             </span>
             <span>{zh ? '已完成初始建档引导' : 'Initial setup'}</span>
@@ -2964,10 +2964,10 @@ function MessageBubbleComponent({
         const failedText = zh ? '首轮招呼未完成，请检查智能体或模型配置' : 'Initial setup greeting did not complete'
         return (
           <div
-            className="kv-bot-card-in my-1 flex min-w-0 items-center gap-2 rounded-xl border border-amber-200/80 bg-amber-50/60 px-3 py-2 text-[12px] text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/25 dark:text-amber-200"
+            className="kv-bot-card-in my-1 flex min-w-0 items-center gap-2 rounded-[var(--radius-lg)] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning"
             role="status"
           >
-            <AlertCircle size={13.5} className="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <AlertCircle size={14} className="shrink-0 text-warning" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate whitespace-nowrap" title={failedText}>{failedText}</span>
             {onRegenerateMessage && (
               <Button size="sm" variant="ghost" onClick={() => void onRegenerateMessage(message.id)}>
@@ -2982,7 +2982,7 @@ function MessageBubbleComponent({
           className="flex min-w-0 items-center gap-2 py-2 text-[12px] text-[var(--text-muted)]"
           role="status"
         >
-          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500/85 animate-pulse" aria-hidden="true" />
+          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-success" aria-hidden="true" />
           <span className="min-w-0 truncate whitespace-nowrap">Getting set up…</span>
         </div>
       )

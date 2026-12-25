@@ -255,7 +255,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
     <section
       aria-label={summaryTitle}
       data-turn-changes-card
-      className="not-prose mt-3 overflow-hidden rounded-xl border border-neutral-200/70 bg-[var(--theme-surface-soft)]"
+      className="not-prose mt-3 overflow-hidden rounded-[var(--radius-lg)] border border-border bg-surface-soft shadow-[var(--elevation-xs)]"
     >
       <div className="flex items-center justify-between gap-2 px-3 py-1.5">
         <button
@@ -381,22 +381,22 @@ export const TurnChangesCard = memo(function TurnChangesCard({
                     )}
                     <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
                       {file.status === 'A' && (
-                        <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[10px] leading-none text-success">
+                        <span className="rounded-[var(--radius-xs)] bg-success-soft px-1.5 py-0.5 text-[10px] font-medium leading-none text-success">
                           {t.dockDiffNewFile}
                         </span>
                       )}
                       {file.status === 'D' && (
-                        <span className="rounded bg-red-500/15 px-1 py-0.5 text-[10px] leading-none text-danger">
+                        <span className="rounded-[var(--radius-xs)] bg-danger-soft px-1.5 py-0.5 text-[10px] font-medium leading-none text-danger">
                           {t.dockDiffDeletedFile}
                         </span>
                       )}
                       {file.status === 'R' && (
-                        <span className="rounded bg-sky-500/15 px-1 py-0.5 text-[10px] leading-none text-sky-700 dark:text-sky-300">
+                        <span className="rounded-[var(--radius-xs)] bg-info-soft px-1.5 py-0.5 text-[10px] font-medium leading-none text-info">
                           {t.dockDiffRenamedFile}
                         </span>
                       )}
                       {file.binary && (
-                        <span className="rounded bg-neutral-500/15 px-1 py-0.5 text-[10px] leading-none text-neutral-500">
+                        <span className="rounded-[var(--radius-xs)] bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
                           {t.dockDiffBinary}
                         </span>
                       )}

@@ -628,16 +628,17 @@ export function SessionCenter({
       >
         {/* 一行工具栏：搜索、范围（全部 / 收藏 / 归档）、归属、排序、刷新。 */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 pb-3">
-          <SearchInput
-            ref={searchInputRef}
-            className="min-w-[180px] flex-[1_1_240px]"
-            type="search"
-            value={searchInput}
-            onChange={setSearchInput}
-            placeholder={t.chatSessionSearchPlaceholder}
-            aria-label={t.chatSessionSearchPlaceholder}
-            clearLabel={t.dialogClear}
-          />
+          <div className="min-w-[180px] flex-[1_1_240px]">
+            <SearchInput
+              ref={searchInputRef}
+              type="search"
+              value={searchInput}
+              onChange={setSearchInput}
+              placeholder={t.chatSessionSearchPlaceholder}
+              aria-label={t.chatSessionSearchPlaceholder}
+              clearLabel={t.dialogClear}
+            />
+          </div>
           <div className="kv-seg shrink-0" role="group" aria-label={t.chatLibScope}>
             {scopes.map(({ id, label }) => (
               <button
@@ -652,25 +653,27 @@ export function SessionCenter({
             ))}
           </div>
           {ownerOptions.length > 1 && (
-            <Select
-              className="w-[148px] shrink-0"
-              value={ownerValue}
-              onChange={pickOwner}
-              options={ownerOptions}
-              ariaLabel={t.chatLibColOwner}
-            />
+            <div className="w-[148px] shrink-0">
+              <Select
+                value={ownerValue}
+                onChange={pickOwner}
+                options={ownerOptions}
+                ariaLabel={t.chatLibColOwner}
+              />
+            </div>
           )}
-          <Select
-            className="w-[124px] shrink-0"
-            value={`${sort}:${order}`}
-            onChange={(value) => {
-              const [s, o] = value.split(':') as [ConversationLibrarySort, ConversationLibraryOrder]
-              setSort(s)
-              setOrder(o)
-            }}
-            options={sortOptions}
-            ariaLabel={t.chatLibSort}
-          />
+          <div className="w-[124px] shrink-0">
+            <Select
+              value={`${sort}:${order}`}
+              onChange={(value) => {
+                const [s, o] = value.split(':') as [ConversationLibrarySort, ConversationLibraryOrder]
+                setSort(s)
+                setOrder(o)
+              }}
+              options={sortOptions}
+              ariaLabel={t.chatLibSort}
+            />
+          </div>
           <IconButton label={t.chatSessionRefresh} onClick={() => void loadPage({ append: false })} disabled={state.loading || busy}>
             <RefreshCw size={14} className={state.loading ? 'animate-spin' : ''} />
           </IconButton>
@@ -763,9 +766,11 @@ export function SessionCenter({
                   <Trash2 size={12} />
                   {!compactPad && <span>{t.chatLibDelete}</span>}
                 </Button>
-                <Button size="sm" variant="ghost" className="ml-auto" onClick={clearSelection}>
-                  {t.chatLibClearSelection}
-                </Button>
+                <span className="ml-auto inline-flex">
+                  <Button size="sm" variant="ghost" onClick={clearSelection}>
+                    {t.chatLibClearSelection}
+                  </Button>
+                </span>
               </>
             )}
           </div>
@@ -836,24 +841,24 @@ export function SessionCenter({
                           <div className="flex min-w-0 items-center gap-1.5">
                             {c.pinned && <Star size={12} className="shrink-0 fill-[var(--warn)] text-[var(--warn)]" />}
                             {renameId === c.id ? (
-                              <Input
-                                data-row-chrome
-                                autoFocus
-                                className="min-w-0 flex-1"
-                                value={renameDraft}
-                                onChange={setRenameDraft}
-                                aria-label={t.chatRename}
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') void patchOne(c.id, { title: renameDraft.trim() || c.title })
-                                  if (e.key === 'Escape') setRenameId(null)
-                                }}
-                                onBlur={() => {
-                                  if (renameDraft.trim() && renameDraft.trim() !== c.title) {
-                                    void patchOne(c.id, { title: renameDraft.trim() })
-                                  } else setRenameId(null)
-                                }}
-                              />
+                              <div className="min-w-0 flex-1" data-row-chrome>
+                                <Input
+                                  autoFocus
+                                  value={renameDraft}
+                                  onChange={setRenameDraft}
+                                  aria-label={t.chatRename}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') void patchOne(c.id, { title: renameDraft.trim() || c.title })
+                                    if (e.key === 'Escape') setRenameId(null)
+                                  }}
+                                  onBlur={() => {
+                                    if (renameDraft.trim() && renameDraft.trim() !== c.title) {
+                                      void patchOne(c.id, { title: renameDraft.trim() })
+                                    } else setRenameId(null)
+                                  }}
+                                />
+                              </div>
                             ) : (
                               <span className="min-w-0 truncate text-[13px] font-medium text-[var(--text)]">
                                 {debouncedQ

@@ -208,7 +208,7 @@ function BotContextMenu({
         <ListTodo strokeWidth={1.75} />
         {zh ? '事项看板' : 'Items Board'}
         {bot.needsYouCount > 0 && (
-          <span className="ml-auto rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+          <span className="ml-auto rounded-full bg-warning-soft px-1.5 py-0.5 text-[11px] font-semibold text-warning">
             {bot.needsYouCount}
           </span>
         )}
@@ -1474,11 +1474,11 @@ export const SidebarBotsSection = memo(function SidebarBotsSection({
                               ) : homeRunMark === 'failed' ? (
                                 <span
                                   title={zh ? '主对话上一轮执行异常' : 'Last run failed'}
-                                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500"
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
                                 />
                               ) : hasUnreadDot ? (
                                 <span
-                                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
                                   aria-label={zh ? '有新进展或回复' : 'Unread activity'}
                                 />
                               ) : homeScheduleNames && homeScheduleNames.length > 0 ? (
@@ -1532,7 +1532,7 @@ export const SidebarBotsSection = memo(function SidebarBotsSection({
                               }}
                               disabled={!row.ready}
                               title={zh ? '有事项等待你拍板' : 'Items need your input'}
-                              className="kv-bot-pop mr-1 inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-amber-500/16 px-[5.5px] text-[10.5px] font-semibold leading-none tabular-nums text-amber-700 transition-colors hover:bg-amber-500/25 dark:text-amber-300"
+                              className="kv-bot-pop mr-1 inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full border border-warning-border bg-warning-soft px-[5.5px] text-[11px] font-semibold leading-none tabular-nums text-warning transition-colors hover:border-warning"
                             >
                               {bot.needsYouCount}
                             </button>

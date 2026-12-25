@@ -55,18 +55,18 @@ function actorLabel(actorKind: string, zh: boolean): string {
 function ActorIcon({ actorKind }: { actorKind: string }) {
   switch (actorKind) {
     case 'tidy_up':
-      return <Sparkles size={13} className="shrink-0 text-violet-600 dark:text-violet-400" />
+      return <Sparkles size={13} className="shrink-0 text-pending" />
     case 'chat_kept':
-      return <ShieldCheck size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
+      return <ShieldCheck size={13} className="shrink-0 text-warning" />
     case 'bot_forget':
     case 'forget':
-      return <Trash2 size={12.5} className="shrink-0 text-rose-600 dark:text-rose-400" />
+      return <Trash2 size={12.5} className="shrink-0 text-danger" />
     case 'undo':
-      return <RotateCcw size={12.5} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+      return <RotateCcw size={12.5} className="shrink-0 text-success" />
     case 'owner':
       return <Pencil size={12} className="shrink-0 text-[var(--text-muted)]" />
     default:
-      return <Plus size={13} className="shrink-0 text-sky-600 dark:text-sky-400" />
+      return <Plus size={13} className="shrink-0 text-info" />
   }
 }
 
@@ -464,10 +464,10 @@ function BotMemoryView({
   const capacityRatio = Math.min(100, Math.round((currentLineCount / 200) * 100))
   const capacityBarCls =
     currentLineCount >= 190
-      ? 'bg-rose-500'
+      ? 'bg-danger'
       : currentLineCount >= 150
-        ? 'bg-amber-500'
-        : 'bg-blue-500'
+        ? 'bg-warning'
+        : 'bg-info'
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -571,7 +571,7 @@ function BotMemoryView({
                         {entry.removed.slice(0, 6).map((diff, i) => (
                           <div
                             key={`rm-${i}`}
-                            className="flex items-baseline gap-1.5 truncate border-l-2 border-red-400/80 pl-2 text-red-700 dark:text-red-300"
+                            className="flex items-baseline gap-1.5 truncate border-l-2 border-danger/80 pl-2 text-danger"
                           >
                             <span className="select-none opacity-65" aria-hidden="true">
                               −
@@ -587,7 +587,7 @@ function BotMemoryView({
                         {entry.added.slice(0, 6).map((diff, i) => (
                           <div
                             key={`add-${i}`}
-                            className="flex items-baseline gap-1.5 truncate border-l-2 border-emerald-500/80 pl-2 text-emerald-700 dark:text-emerald-300"
+                            className="flex items-baseline gap-1.5 truncate border-l-2 border-success/80 pl-2 text-success"
                           >
                             <span className="select-none opacity-65" aria-hidden="true">
                               +
@@ -699,7 +699,7 @@ function BotMemoryView({
           )}
 
           {lastTidyOutcome && subTab === 'memory' && (
-            <div className="border-b border-blue-200/70 bg-blue-50/55 px-3.5 py-1.5 text-[11.5px] text-blue-800 dark:border-blue-800/50 dark:bg-blue-950/25 dark:text-blue-200">
+            <div className="border-b border-info-border bg-info-soft px-3.5 py-1.5 text-[11.5px] text-foreground">
               {lastTidyOutcome.appliedOps > 0
                 ? zh
                   ? `整理完成：合并 ${lastTidyOutcome.mergedRemoved} 行 · 归档过期 ${lastTidyOutcome.retiredRemoved} 行 · 下沉专题 ${lastTidyOutcome.demotedMoved} 行`
@@ -711,9 +711,9 @@ function BotMemoryView({
           )}
 
           {conflict && (
-            <div className="flex items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/65 px-3.5 py-1.5 text-[11.5px] text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+            <div className="flex items-center justify-between gap-2 border-b border-warning-border bg-warning-soft px-3.5 py-1.5 text-[11.5px] text-foreground">
               <span className="flex items-center gap-1.5">
-                <AlertTriangle size={13.5} className="shrink-0" />
+                <AlertTriangle size={13.5} className="shrink-0 text-warning" />
                 <span>
                   {zh ? '文件已由最新回合更新' : 'File updated on disk'}
                 </span>
@@ -734,10 +734,9 @@ function BotMemoryView({
               />
             ) : (
               <TextArea
-                variant="plain"
+                variant="sheet"
                 rows={15}
                 mono
-                className="min-h-[220px] flex-1 !px-3.5 !py-3 !text-[12.5px] !leading-relaxed"
                 value={draft}
                 disabled={!doc}
                 onChange={setDraft}
@@ -763,7 +762,7 @@ function BotMemoryView({
               </span>
               {savedKey === key && !dirty && (
                 <span
-                  className="kv-bot-pop inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400"
+                  className="kv-bot-pop inline-flex items-center gap-1 font-medium text-success"
                   role="status"
                 >
                   <Check size={11} />
@@ -771,7 +770,7 @@ function BotMemoryView({
                 </span>
               )}
               {dirty && (
-                <span className="text-amber-700 dark:text-amber-300">
+                <span className="text-warning">
                   {zh ? '未保存' : 'Unsaved'}
                 </span>
               )}

@@ -228,7 +228,7 @@ export function ProviderRequestPanel({
           />
           {/* 后端会把非法版本号清空并退回内置版本，不给提示的话用户只看到自己填的东西消失。 */}
           {versionIssue && (
-            <p className="mt-0.5 text-[11px] text-red-500">{t.headerIssueInvalidValue}</p>
+            <p className="mt-0.5 text-[11px] text-danger">{t.headerIssueInvalidValue}</p>
           )}
         </FieldBlock>
       ) : null}
@@ -273,7 +273,7 @@ export function ProviderRequestPanel({
             rows={5}
             mono
           />
-          {importError && <p className="text-[12px] text-red-500">{importError}</p>}
+          {importError && <p className="text-[12px] text-danger">{importError}</p>}
           <div className="flex justify-end gap-1.5">
             <Button
               size="sm"
@@ -422,7 +422,7 @@ export function ProviderRequestPanel({
                   </IconButton>
                 </div>
                 {issue && (
-                  <p className="mt-0.5 text-[11px] text-red-500">{issueMessage(issue, t)}</p>
+                  <p className="mt-0.5 text-[11px] text-danger">{issueMessage(issue, t)}</p>
                 )}
               </div>
             )

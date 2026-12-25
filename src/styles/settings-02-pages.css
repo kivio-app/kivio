@@ -13,17 +13,15 @@
   --border-strong: var(--theme-surface-border-strong);
   --border-input: var(--theme-surface-border-strong);
   --divider: var(--theme-surface-titlebar);
-  --warn: #b86200;
-  --warn-soft: color-mix(in srgb, var(--warn) 12%, var(--theme-surface));
-  --success: #1f7a4d;
-  --success-soft: color-mix(in srgb, var(--success) 12%, var(--theme-surface));
-  --shadow-sm: 0 1px 1px rgba(15, 15, 20, 0.04);
-  --shadow-md: 0 6px 18px rgba(15, 15, 20, 0.08), 0 1px 1px rgba(15, 15, 20, 0.04);
-  --radius-sm: 5px;
+  --warn: var(--warning);
+  --warn-soft: var(--warning-soft);
+  --shadow-sm: var(--elevation-xs);
+  --shadow-md: var(--elevation-md);
+  --radius-sm: 6px;
   color: var(--text);
   background: var(--bg);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--kv-text-body);
   line-height: 1.4;
 }
 
@@ -35,10 +33,8 @@
   --kv-focus-ring: color-mix(in srgb, var(--text) 42%, transparent);
   --kv-focus-border: color-mix(in srgb, var(--text) 38%, var(--theme-surface-border-strong));
   --kv-focus-halo: color-mix(in srgb, var(--text) 14%, transparent);
-  --warn: #e6a04a;
-  --success: #58c08a;
-  --shadow-sm: 0 1px 1px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.35), 0 1px 1px rgba(0, 0, 0, 0.3);
+  --warn: var(--warning);
+  --warn-soft: var(--warning-soft);
 }
 
 .kv-window {
@@ -392,8 +388,9 @@ summary.kv-group-title {
 .kv-group-body {
   padding: 0 16px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--bg);
+  box-shadow: var(--elevation-xs);
 }
 /* 卡片内的补充说明（放在最后一行之后） */
 .kv-group-note {

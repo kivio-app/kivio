@@ -6,6 +6,7 @@ import { Activity, Brain, Files, FolderTree, GitBranch, GitPullRequest, House, L
 import { environmentReadScope, environmentView, subscribeEnvironmentView } from '../../api/environmentView'
 import { i18n, type Lang } from '../../components/i18n'
 import { IconButton } from '../../components/Button'
+import { StatusPill } from '../../components/StatusPill'
 import { notifyError } from '../../components/appNoticeStore'
 import { scheduleIdleTask } from '../idleTask'
 import { FileTreePanel, type DirectoryStatus } from './FileTreePanel'
@@ -184,9 +185,9 @@ function BotNeedsYouBadge({ botId }: { botId: string }) {
   const count = findBotById(bots, botId)?.needsYouCount ?? 0
   if (count <= 0) return null
   return (
-    <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+    <StatusPill tone="warning" size="sm">
       {count}
-    </span>
+    </StatusPill>
   )
 }
 
@@ -470,16 +471,17 @@ function WorkspaceDock({
           })}
         </div>
         {!toolbarInTitlebar && (
-          <IconButton
-            label={t.dockClose}
-            size="sm"
-            variant="ghost"
-            className="group shrink-0"
-            aria-expanded={open}
-            onClick={onClose}
-          >
-            <SidebarToggleIcon side="right" open={open} />
-          </IconButton>
+          <div className="shrink-0">
+            <IconButton
+              label={t.dockClose}
+              size="sm"
+              variant="ghost"
+              aria-expanded={open}
+              onClick={onClose}
+            >
+              <SidebarToggleIcon side="right" open={open} />
+            </IconButton>
+          </div>
         )}
       </div>
   ) : (
@@ -525,7 +527,7 @@ function WorkspaceDock({
           )
         })}
         </div>
-        {!toolbarInTitlebar && <IconButton label={t.dockClose} size="sm" variant="ghost" className="group" aria-expanded={open} onClick={onClose}>
+        {!toolbarInTitlebar && <IconButton label={t.dockClose} size="sm" variant="ghost" aria-expanded={open} onClick={onClose}>
           <SidebarToggleIcon side="right" open={open} />
         </IconButton>}
       </div>

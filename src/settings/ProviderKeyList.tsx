@@ -47,7 +47,7 @@ export function ProviderKeyList({ provider, t, lang, onUpdateProvider }: {
               transform: itemTransform(i),
               position: 'relative', zIndex: draggingId === ids[i] ? 1 : undefined,
             }}>
-              {rows.length > 1 && <IconButton size="xs" variant="ghost" className="touch-none cursor-grab"
+              {rows.length > 1 && <span className="inline-flex shrink-0 touch-none cursor-grab"><IconButton size="xs" variant="ghost"
                 label={zh ? `调整 ${label} 优先级（拖动或按上下方向键）` : `Reorder ${label} (drag or use arrow keys)`}
                 onPointerDown={event => startDrag(event, ids[i], i)}
                 onKeyDown={event => {
@@ -58,7 +58,7 @@ export function ProviderKeyList({ provider, t, lang, onUpdateProvider }: {
                   listRef.current?.children[to]?.querySelector('button')?.focus()
                 }}>
                 <GripVertical size={14} />
-              </IconButton>}
+              </IconButton></span>}
               <span className="kv-row-desc shrink-0 tabular-nums">{label}</span>
               <div className="relative min-w-0 flex-1">
                 <Input className="peer w-full" type={visible ? 'text' : 'password'} mono

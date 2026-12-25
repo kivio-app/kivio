@@ -59,7 +59,7 @@ export function WebSearchBlock({
         {search.status === 'searching' ? (
           <Loader2 className="animate-spin shrink-0" size={12} />
         ) : search.status === 'error' ? (
-          <AlertCircle className="shrink-0 text-red-500" size={12} strokeWidth={1.9} />
+          <AlertCircle className="shrink-0 text-danger" size={12} strokeWidth={1.9} />
         ) : results.length > 0 ? (
           <CheckCircle2 className="shrink-0 text-accent" size={12} strokeWidth={1.9} />
         ) : (
@@ -78,7 +78,7 @@ export function WebSearchBlock({
       {open && hasDetails && (
         <div className="mt-1.5 ml-1.5 border-l border-neutral-900/[0.08] pl-2.5">
           {search.error && (
-            <div className="text-red-500 whitespace-pre-wrap break-words">
+            <div className="text-danger whitespace-pre-wrap break-words">
               {search.error}
             </div>
           )}

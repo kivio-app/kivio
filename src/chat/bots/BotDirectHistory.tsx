@@ -425,7 +425,9 @@ function BotDirectTranscript({ target, owner, peer, ownerName, peerName }: {
     {!messages && !error && <p className="kv-bot-direct-empty" role="status">{zh ? '正在读取私聊…' : 'Loading private messages…'}</p>}
     {error && <div className="kv-bot-direct-empty" role="alert">
       <p className="text-[var(--danger)]">{error}</p>
-      <Button size="sm" variant="ghost" className="mt-2" onClick={() => void load()}>{zh ? '重新读取' : 'Reload'}</Button>
+      <div className="mt-2 inline-flex">
+        <Button size="sm" variant="ghost" onClick={() => void load()}>{zh ? '重新读取' : 'Reload'}</Button>
+      </div>
     </div>}
     {messages?.length === 0 && <p className="kv-bot-direct-empty">
       {zh ? '暂无私聊消息。' : 'No private messages yet.'}
@@ -485,10 +487,12 @@ function BotDirectTranscript({ target, owner, peer, ownerName, peerName }: {
             </p>}
             {!isRemoteMessage && focused && message.deliveryState === 'delivered' && history?.openTopic
               && message.targetConversationId && history.conversationId !== message.targetConversationId && (
-              <Button size="sm" variant="ghost" className="mt-1" onClick={() => history.openTopic?.(message.targetConversationId, message.messageId)}>
-                <ArrowUpRight size={13} aria-hidden="true" />
-                {zh ? '打开接收话题' : 'Open receiving topic'}
-              </Button>
+              <div className="mt-1">
+                <Button size="sm" variant="ghost" onClick={() => history.openTopic?.(message.targetConversationId, message.messageId)}>
+                  <ArrowUpRight size={13} aria-hidden="true" />
+                  {zh ? '打开接收话题' : 'Open receiving topic'}
+                </Button>
+              </div>
             )}
             {sent && recoverable && (
               <BotDirectRecovery
@@ -573,17 +577,18 @@ function BotDirectRecovery({ botId, message, onChanged }: {
       setChoosing(true)
     })}>{zh ? '选择接收话题' : 'Choose receiving topic'}</Button>}
     {choosing && <div className="flex w-full min-w-0 flex-col gap-2">
-      <Select
-        ref={selectRef}
-        className="w-full min-w-0"
-        menuMinWidth={240}
-        value={topicId}
-        onChange={setTopicId}
-        disabled={busy}
-        ariaLabel={zh ? '接收话题' : 'Receiving topic'}
-        placeholder={zh ? '选择接收话题' : 'Choose receiving topic'}
-        options={options}
-      />
+      <div className="w-full min-w-0">
+        <Select
+          ref={selectRef}
+          menuMinWidth={240}
+          value={topicId}
+          onChange={setTopicId}
+          disabled={busy}
+          ariaLabel={zh ? '接收话题' : 'Receiving topic'}
+          placeholder={zh ? '选择接收话题' : 'Choose receiving topic'}
+          options={options}
+        />
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="primary" disabled={busy || !topicId} onClick={() => void run(async () => {
           await api.botDirectRebind(botId, message.messageId, topicId, message.bindingVersion)

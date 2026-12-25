@@ -83,8 +83,8 @@ export function CliCommandReport({ report }: { report: CliReport }) {
               <span className="text-xs text-neutral-400">{t.chatCliRemaining} <strong className="ml-1 text-lg font-semibold tabular-nums text-neutral-800">{row.remaining}<span className="text-xs">%</span></strong></span>
             </div>
             <div role="progressbar" aria-label={t.chatCliRemainingOf.replace('{name}', `${group} ${row.window}`)} aria-valuenow={row.remaining} aria-valuemin={0} aria-valuemax={100}
-              className="h-1.5 overflow-hidden rounded-full bg-neutral-100">
-              <div className={`h-full rounded-full ${row.remaining <= 10 ? 'bg-amber-500' : 'bg-emerald-500 dark:bg-emerald-400'}`} style={{ width: `${row.remaining}%` }} />
+              className="h-1.5 overflow-hidden rounded-full bg-surface-muted">
+              <div className={`h-full rounded-full ${row.remaining <= 10 ? 'bg-warning' : 'bg-success'}`} style={{ width: `${row.remaining}%` }} />
             </div>
             <p className="mb-0 mt-2 text-[11px] text-neutral-400">{t.chatCliResetsAt} <time dateTime={row.reset} title={row.reset}>{resetLabel(row.reset)}</time></p>
           </div>)}

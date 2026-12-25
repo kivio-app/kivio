@@ -147,10 +147,10 @@ function GroupColumnView({
   const t = useT()
   const { message, streaming } = column
   const wrapperClass = showColumnChrome
-    ? `chat-message-group-col flex max-h-[min(560px,70vh)] min-w-[280px] flex-1 flex-col rounded-2xl border px-3 py-2 ${
+    ? `chat-message-group-col flex max-h-[min(560px,70vh)] min-w-[280px] flex-1 flex-col rounded-[var(--radius-lg)] border px-3 py-2 ${
         isSelected
-          ? 'border-emerald-400/70 bg-emerald-50/40 dark:border-emerald-500/50 dark:bg-emerald-950/20'
-          : 'border-neutral-200/70 bg-neutral-50/40'
+          ? 'border-success-border bg-success-soft/55'
+          : 'border-border bg-surface-soft/55'
       }`
     : 'chat-message-group-tab flex w-full flex-col'
   return (
@@ -178,8 +178,8 @@ function GroupColumnView({
               title={isSelected ? t.chatMsgSelectedAsContext : t.chatMsgContinueWithThis}
               className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
                 isSelected
-                  ? 'bg-emerald-500/90 text-white'
-                  : 'border border-neutral-200 text-neutral-500 hover:bg-neutral-100'
+                  ? 'border border-success-border bg-success-soft text-success'
+                  : 'border border-border text-muted-foreground hover:bg-surface-hover'
               }`}
             >
               <Check size={11} strokeWidth={2.5} />
@@ -304,8 +304,8 @@ function GroupFooter({
                 title={columnModelLabel(message.provider_id, message.model, t.chatMsgModel)}
                 className={`inline-flex max-w-[160px] shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
                   isActive
-                    ? 'bg-emerald-500/10 text-success'
-                    : 'text-neutral-500 hover:bg-neutral-100'
+                    ? 'bg-success-soft text-success'
+                    : 'text-muted-foreground hover:bg-surface-hover'
                 }`}
               >
                 {message.model && <ModelIcon model={message.model} size={13} />}

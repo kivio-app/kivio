@@ -60,21 +60,22 @@ function ToolbarButton({
   children: React.ReactNode
 }) {
   return (
-    <IconButton
-      size="xs"
-      variant={danger ? 'danger' : 'default'}
-      label={label}
-      className="nodrag nopan"
-      disabled={disabled}
-      onClick={(event) => {
-        event.stopPropagation()
-        event.preventDefault()
-        onClick()
-      }}
-      onMouseDown={(event) => event.stopPropagation()}
-    >
-      {children}
-    </IconButton>
+    <span className="nodrag nopan inline-flex">
+      <IconButton
+        size="xs"
+        variant={danger ? 'danger' : 'default'}
+        label={label}
+        disabled={disabled}
+        onClick={(event) => {
+          event.stopPropagation()
+          event.preventDefault()
+          onClick()
+        }}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        {children}
+      </IconButton>
+    </span>
   )
 }
 

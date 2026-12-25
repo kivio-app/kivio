@@ -321,7 +321,7 @@ export function ModelDetailDrawer({
               step={0.1}
               aria-invalid={temperatureInvalid}
             />
-            <p className={`mt-1 text-[11px] ${temperatureInvalid ? 'text-red-500' : 'text-neutral-400 dark:text-neutral-500'}`}>
+            <p className={`mt-1 text-[11px] ${temperatureInvalid ? 'text-danger' : 'text-faint'}`}>
               {temperatureInvalid ? t.temperatureInvalid : t.temperatureHint}
             </p>
           </div>
@@ -450,7 +450,7 @@ export function ModelDetailDrawer({
               data-tauri-drag-region="false"
               aria-invalid={extraBodyInvalid}
             />
-            <p className={`mt-1 text-[11px] ${extraBodyInvalid ? 'text-red-500' : 'text-neutral-400 dark:text-neutral-500'}`}>
+            <p className={`mt-1 text-[11px] ${extraBodyInvalid ? 'text-danger' : 'text-faint'}`}>
               {extraBodyInvalid ? t.extraBodyInvalid : t.extraBodyHint}
             </p>
           </div>

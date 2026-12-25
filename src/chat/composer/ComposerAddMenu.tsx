@@ -155,12 +155,8 @@ export function ComposerAddMenu({
           disabled={disabled}
           tabIndex={-1}
           aria-expanded={openMenu}
+          aria-pressed={active || openMenu}
           aria-haspopup="menu"
-          className={`shrink-0 disabled:opacity-40 ${
-            active || openMenu
-              ? 'bg-neutral-200 text-neutral-700'
-              : ''
-          }`}
         >
           <Plus size={18} strokeWidth={1.75} />
         </IconButton>
@@ -262,7 +258,7 @@ export function ComposerAddMenu({
                       </div>
                     )}
                     {error && (
-                      <div className="px-2.5 py-1 text-[11px] text-rose-600 dark:text-rose-400">{error}</div>
+                      <div className="px-2.5 py-1 text-[11px] text-danger">{error}</div>
                     )}
                   </>
                 )}

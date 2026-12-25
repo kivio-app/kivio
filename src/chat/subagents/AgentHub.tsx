@@ -73,12 +73,11 @@ export function DelegationTaskListRow({ child, conversationId, onOpenConversatio
     {openRow ? <button type="button" className="kv-agent-list-row" title={detail ?? title}
       onClick={openRow}>{content}</button>
       : <div className="kv-agent-list-row" title={detail ?? title}>{content}</div>}
-    {isDelegationPending(child.status) && <IconButton variant="ghost" size="sm" disabled={stopping}
+    {isDelegationPending(child.status) && <span className="inline-flex shrink-0 opacity-0 transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out focus-within:opacity-100 group-hover/agent:opacity-100"><IconButton variant="ghost" size="sm" disabled={stopping}
       label={zh ? `停止 ${title}` : `Stop ${title}`}
-      className="shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/agent:opacity-100"
       onClick={() => void stop()}>
       <Square size={12} strokeWidth={2} aria-hidden="true" />
-    </IconButton>}
+    </IconButton></span>}
   </div>
 }
 
@@ -123,12 +122,11 @@ export function SubagentTaskList({ conversationId, roster, delegated = [], onOpe
         <AgentStatus state={displayStatus(agent)} />
         <ChevronRight size={14} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
       </button>
-      {agent.status === 'running' && <IconButton variant="ghost" size="sm" disabled={stoppingIds.has(agent.id)}
+      {agent.status === 'running' && <span className="inline-flex shrink-0 opacity-0 transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out focus-within:opacity-100 group-hover/agent:opacity-100"><IconButton variant="ghost" size="sm" disabled={stoppingIds.has(agent.id)}
         label={zh ? `停止 ${title}` : `Stop ${title}`}
-        className="shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/agent:opacity-100"
         onClick={() => void stopAgent(agent)}>
         <Square size={12} strokeWidth={2} aria-hidden="true" />
-      </IconButton>}
+      </IconButton></span>}
     </div>
   }
   return <section className="kv-agent-task-list" aria-label={zh ? '子代理任务' : 'Subagent tasks'}>

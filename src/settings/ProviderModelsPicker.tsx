@@ -154,10 +154,10 @@ export function ProviderModelsPicker({
           </IconButton>
           <IconButton
             size="sm"
-            className={manualOpen ? 'is-active' : ''}
             onClick={() => setManualOpen((open) => !open)}
             data-tauri-drag-region="false"
             aria-expanded={manualOpen}
+            aria-pressed={manualOpen}
             label={labels.manualAddModel}
           >
             <Plus size={14} strokeWidth={2.25} />
@@ -167,7 +167,6 @@ export function ProviderModelsPicker({
         {manualOpen && (
           <div className="kv-model-picker-manual">
             <Input
-              className="!text-[12px]"
               value={manualValue}
               onChange={setManualValue}
               placeholder={labels.manualAddModel}
@@ -208,7 +207,6 @@ export function ProviderModelsPicker({
             {addableModels.length > 0 && (
               <IconButton
                 size="sm"
-                className="shrink-0"
                 onClick={() => onAddAll(addableModels)}
                 data-tauri-drag-region="false"
                 label={labels.addAllModels}

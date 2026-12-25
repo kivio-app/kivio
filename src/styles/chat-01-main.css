@@ -468,7 +468,48 @@
 }
 
 .chat-composer-shell {
+  background: var(--surface-elevated, var(--theme-surface));
+  border-color: var(--theme-surface-border);
+  box-shadow: var(--elevation-sm);
+}
+
+.chat-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--text) 22%, var(--theme-surface-border-strong));
+  box-shadow: var(--elevation-sm), 0 0 0 3px color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.chat-composer-shell[data-appearance="embedded"] {
   background: var(--theme-surface);
+  box-shadow: none;
+}
+
+.chat-composer-shell[data-appearance="embedded"]:focus-within {
+  border-color: var(--kv-focus-border);
+  box-shadow: 0 0 0 3px var(--kv-focus-halo);
+}
+
+.chat-composer-shell[data-plan-active="true"] {
+  border-color: var(--success-border);
+  box-shadow: var(--elevation-sm), 0 0 0 1px color-mix(in srgb, var(--success) 20%, transparent);
+}
+
+.chat-composer-shell[data-plan-active="true"]:focus-within {
+  border-color: var(--success);
+  box-shadow: var(--elevation-sm), 0 0 0 3px color-mix(in srgb, var(--success) 16%, transparent);
+}
+
+.chat-composer-shell[data-drag-active="true"] {
+  border-color: var(--accent);
+  box-shadow: var(--elevation-sm), 0 0 0 3px var(--accent-ring);
+}
+
+.chat-prompt-undo > .kv-icon-btn {
+  color: var(--success);
+}
+
+.chat-tool-preview-wrap > .kv-btn {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* 问题优化：两拍，必须看得出「字被换过」。
@@ -526,7 +567,9 @@
 }
 
 .kv-icon-btn.is-prompt-optimizing,
-.kv-icon-btn.is-prompt-optimizing:disabled {
+.kv-icon-btn.is-prompt-optimizing:disabled,
+.chat-prompt-optimizing > .kv-icon-btn,
+.chat-prompt-optimizing > .kv-icon-btn:disabled {
   opacity: 1;
   cursor: default;
   animation: chat-composer-optimize-wand 1.4s var(--kv-ease-inout) infinite;
@@ -547,7 +590,9 @@
     transform: none;
   }
   .kv-icon-btn.is-prompt-optimizing,
-  .kv-icon-btn.is-prompt-optimizing:disabled {
+  .kv-icon-btn.is-prompt-optimizing:disabled,
+  .chat-prompt-optimizing > .kv-icon-btn,
+  .chat-prompt-optimizing > .kv-icon-btn:disabled {
     animation: none;
     transform: none;
   }
@@ -1963,21 +2008,11 @@ button.chat-composer-status-item:hover {
    注意：不含定位/入场动画（那些留在各自的 fixed + chat-motion-* 上）。 */
 .kv-menu {
   padding: 4px;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--theme-surface-border);
-  background: var(--theme-surface);
+  background: var(--surface-elevated, var(--theme-surface));
   color: var(--text);
-  box-shadow:
-    0 0 0 0.5px rgba(24, 24, 27, 0.04),
-    0 4px 12px -4px rgba(24, 24, 27, 0.12),
-    0 12px 28px -12px rgba(24, 24, 27, 0.18);
-}
-
-.dark .kv-menu {
-  box-shadow:
-    0 0 0 0.5px rgba(255, 255, 255, 0.05),
-    0 4px 14px -4px rgba(0, 0, 0, 0.5),
-    0 14px 32px -14px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--elevation-md);
 }
 
 .kv-menu-item {
@@ -1987,19 +2022,26 @@ button.chat-composer-status-item:hover {
   gap: 8px;
   padding: 0 8px;
   height: 28px;
-  border-radius: 6px;
-  font-size: 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--kv-text-sm);
   text-align: left;
   color: var(--text);
   transition: background-color var(--kv-dur-instant) var(--kv-ease-out);
 }
 
-.kv-menu-item:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text) 5%, transparent);
+.kv-menu-item:hover:not(:disabled):not([aria-selected="true"]):not(.is-selected),
+.kv-menu-row:hover:not(:disabled):not([aria-selected="true"]):not(.is-selected) {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
 }
 
+.kv-menu-item:is([aria-selected="true"], .is-selected),
+.kv-menu-row:is([aria-selected="true"], .is-selected) {
+  background: color-mix(in srgb, var(--text) 7.5%, transparent);
+  color: var(--text);
+}
 
-.kv-menu-item:disabled {
+.kv-menu-item:disabled,
+.kv-menu-row:disabled {
   opacity: 0.4;
   cursor: default;
 }
@@ -2012,8 +2054,7 @@ button.chat-composer-status-item:hover {
   color: var(--text-faint);
 }
 
-/* 只管尺寸的变体：给那些自带选中态/hover 条件类的选择器项用（picker 里的模板字符串），
-   套上它统一行高与内距，颜色和 hover 仍归调用方。 */
+/* 只管尺寸与通用选中底色的菜单行：供自动补全、模型选择与列表弹窗复用。 */
 .kv-menu-row {
   display: flex;
   width: 100%;
@@ -2021,15 +2062,18 @@ button.chat-composer-status-item:hover {
   gap: 8px;
   padding: 0 8px;
   min-height: 28px;
-  border-radius: 6px;
-  font-size: 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--kv-text-sm);
   text-align: left;
+  color: var(--text);
+  transition: background-color var(--kv-dur-instant) var(--kv-ease-out);
 }
 
-/* 宽松一档：模型选择这类需要逐行扫读的长列表用 32px / 13px，普通操作菜单仍用 28px。 */
+/* 宽松一档：模型选择与 @ 实体补全这类需要逐行扫读的列表用 32px / 13px，普通操作菜单用 28px。 */
 .kv-menu-row--lg {
   min-height: 32px;
-  font-size: 13px;
+  padding: 0 10px;
+  font-size: var(--kv-text-body);
 }
 
 .kv-menu-item--danger {

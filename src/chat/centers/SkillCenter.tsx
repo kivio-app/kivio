@@ -828,10 +828,12 @@ export function SkillCenter({ onSkillsChanged, projectCwd, heading }: SkillCente
             {t.chatSkillImportZip}
           </Button>
           {!isRemoteWebSession() && (
-            <Button variant="ghost" className="is-end" onClick={() => void handleOpenSkillFolder()}>
-              <ExternalLink size={14} />
-              {t.chatSkillOpenSkillFolder}
-            </Button>
+            <span className="is-end inline-flex">
+              <Button variant="ghost" onClick={() => void handleOpenSkillFolder()}>
+                <ExternalLink size={14} />
+                {t.chatSkillOpenSkillFolder}
+              </Button>
+            </span>
           )}
         </div>
       </section>

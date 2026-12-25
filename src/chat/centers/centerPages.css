@@ -15,7 +15,7 @@
 
 .kv-ext-header {
   flex-shrink: 0;
-  padding: 10px clamp(20px, 3vw, 32px) 14px;
+  padding: 14px clamp(20px, 3vw, 32px) 14px;
 }
 
 html.macos .kv-ext-header {
@@ -46,9 +46,10 @@ html.macos .kv-ext-header {
 
 .kv-ext-heading h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.4px;
+  font-size: var(--kv-text-title);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
   color: var(--text);
 }
 
@@ -105,7 +106,7 @@ html.macos .kv-ext-header {
   align-items: center;
   padding: 52px 24px;
   border: 1px solid var(--theme-surface-border);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   background: var(--theme-surface-soft);
   text-align: center;
 }
@@ -117,10 +118,10 @@ html.macos .kv-ext-header {
   height: 48px;
   margin-bottom: 14px;
   border: 1px solid var(--theme-surface-border);
-  border-radius: 14px;
-  background: var(--theme-surface);
+  border-radius: var(--radius-lg);
+  background: var(--surface-elevated, var(--theme-surface));
   color: var(--text-muted);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--elevation-xs);
 }
 
 .kv-ext-empty h2 {
@@ -174,7 +175,7 @@ html.macos .kv-ext-header {
   min-width: 0;
   padding: 14px 15px;
   border: 1px solid var(--theme-surface-border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   background: var(--theme-surface);
   color: inherit;
   font: inherit;
@@ -189,7 +190,7 @@ html.macos .kv-ext-header {
 .kv-ext-card:hover {
   border-color: var(--theme-surface-border-strong);
   background: color-mix(in srgb, var(--theme-surface-soft) 55%, var(--theme-surface));
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--elevation-xs);
 }
 
 .kv-ext-card:focus-visible {
@@ -324,17 +325,19 @@ html.macos .kv-ext-header {
   min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--theme-surface-border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--theme-surface);
   cursor: pointer;
   transition:
     border-color var(--kv-dur-fast) var(--kv-ease-out),
-    background-color var(--kv-dur-fast) var(--kv-ease-out);
+    background-color var(--kv-dur-fast) var(--kv-ease-out),
+    box-shadow var(--kv-dur-fast) var(--kv-ease-out);
 }
 
 .kv-notes-folder-card:hover {
   border-color: var(--theme-surface-border-strong);
   background: color-mix(in srgb, var(--theme-surface-soft) 60%, var(--theme-surface));
+  box-shadow: var(--elevation-xs);
 }
 
 .kv-notes-folder-card:focus-visible {
@@ -355,17 +358,19 @@ html.macos .kv-ext-header {
   min-width: 0;
   padding: 11px 14px;
   border: 1px solid var(--theme-surface-border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--theme-surface);
   cursor: pointer;
   transition:
     border-color var(--kv-dur-fast) var(--kv-ease-out),
-    background-color var(--kv-dur-fast) var(--kv-ease-out);
+    background-color var(--kv-dur-fast) var(--kv-ease-out),
+    box-shadow var(--kv-dur-fast) var(--kv-ease-out);
 }
 
 .kv-notes-row:hover {
   border-color: var(--theme-surface-border-strong);
   background: color-mix(in srgb, var(--theme-surface-soft) 55%, var(--theme-surface));
+  box-shadow: var(--elevation-xs);
 }
 
 .kv-notes-row:focus-visible {
@@ -379,7 +384,7 @@ html.macos .kv-ext-header {
   width: 34px;
   height: 34px;
   flex-shrink: 0;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   background: var(--theme-surface-muted);
   color: var(--text-muted);
 }

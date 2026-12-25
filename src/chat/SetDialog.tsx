@@ -199,13 +199,14 @@ export function SetDialog({
               </div>
               <p className="kv-row-desc">{t.chatSetDefaultAssistantHint}</p>
             </div>
-            <Select
-              className="w-[180px] shrink-0"
-              value={defaultAssistantId}
-              onChange={setDefaultAssistantId}
-              options={assistantOptions}
-              ariaLabel={t.chatSetDefaultAssistant}
-            />
+            <div className="w-[180px] shrink-0">
+              <Select
+                value={defaultAssistantId}
+                onChange={setDefaultAssistantId}
+                options={assistantOptions}
+                ariaLabel={t.chatSetDefaultAssistant}
+              />
+            </div>
           </div>
 
           {error && <p className="kv-inline-error">{error}</p>}

@@ -111,8 +111,12 @@ function EmbeddingModelPicker({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Select className="w-44" value={providerId} onChange={(pid) => onChange(pid, '')} options={options} />
-        <Select className="w-64" value={model} onChange={(m) => onChange(providerId, m)} options={modelOptions} />
+        <div className="w-44">
+          <Select value={providerId} onChange={(pid) => onChange(pid, '')} options={options} />
+        </div>
+        <div className="w-64">
+          <Select value={model} onChange={(m) => onChange(providerId, m)} options={modelOptions} />
+        </div>
       </div>
       {showBadges && isEmbedding && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -190,7 +194,7 @@ function DocRow({
             <RefreshCw size={13} />
           </IconButton>
         )}
-        <IconButton size="sm" variant="ghost" disabled={busy} className="danger shrink-0" onClick={onDelete} label={`${t.chatDelete} ${doc.name}`} title={t.chatKnowledgeDeleteDocument}>
+        <IconButton size="sm" variant="danger" disabled={busy} onClick={onDelete} label={`${t.chatDelete} ${doc.name}`} title={t.chatKnowledgeDeleteDocument}>
           <Trash2 size={13} />
         </IconButton>
       </div>
@@ -723,7 +727,9 @@ export function KnowledgeCenter() {
                   <div className="min-w-0 flex-1">
                     {renaming ? (
                       <div className="flex flex-wrap items-center gap-2">
-                        <Input value={renameDraft} onChange={setRenameDraft} className="w-56" placeholder={t.chatKnowledgeNamePlaceholder} />
+                        <div className="w-56">
+                          <Input value={renameDraft} onChange={setRenameDraft} placeholder={t.chatKnowledgeNamePlaceholder} />
+                        </div>
                         <Button size="sm" variant="primary" disabled={busy || !renameDraft.trim()} onClick={() => void handleRename(selected.id, renameDraft)}>
                           {t.save}
                         </Button>
@@ -841,9 +847,9 @@ export function KnowledgeCenter() {
                   </p>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative min-w-[220px] flex-1">
-                      <Link2 size={14} className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-[var(--text-faint)]" />
-                      <Input className="!pl-9" value={urlInput} onChange={setUrlInput} placeholder={t.chatKnowledgeUrlPlaceholder} mono />
+                    <div className="kv-search min-w-[220px] flex-1">
+                      <Link2 size={14} className="kv-search-icon" />
+                      <Input value={urlInput} onChange={setUrlInput} placeholder={t.chatKnowledgeUrlPlaceholder} mono />
                     </div>
                     <Button disabled={busy || !urlInput.trim()} onClick={() => void handleImportUrl()}>
                       <Plus size={14} /> {t.chatKnowledgeImportUrl}
@@ -896,7 +902,9 @@ export function KnowledgeCenter() {
                 <div className="kv-ext-panel kv-ext-panel--soft chat-motion-search-reveal">
                   <h3 className="kv-ext-panel-title">{t.chatKnowledgeNewLibrary}</h3>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Input value={newName} onChange={setNewName} placeholder={t.chatKnowledgeNamePlaceholder} className="w-48" />
+                    <div className="w-48">
+                      <Input value={newName} onChange={setNewName} placeholder={t.chatKnowledgeNamePlaceholder} />
+                    </div>
                     <EmbeddingModelPicker
                       providers={providers}
                       providerId={newProviderId}

@@ -27,7 +27,6 @@ export function ChatTitlebarActions({
         variant="ghost"
         size="sm"
         onClick={onToggleSidebar}
-        className="group"
         aria-expanded={sidebarExpanded}
       >
         <SidebarToggleIcon side="left" open={sidebarExpanded} />

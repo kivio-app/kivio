@@ -103,14 +103,16 @@ export function DocumentProcessingPanel({
               label={t(`${s.name} API 密钥`, `${s.name} API key`)}
               description={t(`在 ${s.keyUrl} 获取`, `Get one at ${s.keyUrl}`)}
             >
-              <Input
-                type="password"
-                className={`w-64 ${needsKey ? '!border-amber-400' : ''}`}
-                value={key}
-                onChange={(v) => setProviderKey(s.kind, s.name, v)}
-                placeholder={t('粘贴密钥…', 'Paste key…')}
-                mono
-              />
+              <div className="w-64">
+                <Input
+                  type="password"
+                  aria-invalid={needsKey ? true : undefined}
+                  value={key}
+                  onChange={(v) => setProviderKey(s.kind, s.name, v)}
+                  placeholder={t('粘贴密钥…', 'Paste key…')}
+                  mono
+                />
+              </div>
             </SettingRow>
           )
         })}
@@ -135,16 +137,17 @@ export function DocumentProcessingPanel({
         <SettingRow
           label={t('OCR 引擎', 'OCR engine')}
         >
-          <Select
-            className="w-52"
-            value={cfg.ocrEngine}
-            onChange={(v) => patch({ ocrEngine: v as OcrEngine })}
-            options={[
-              { value: 'off', label: t('关闭', 'Off') },
-              { value: 'system', label: t('系统 OCR', 'System OCR') },
-              { value: 'rapid_ocr', label: t('RapidOCR 离线', 'RapidOCR (offline)') },
-            ]}
-          />
+          <div className="w-52">
+            <Select
+              value={cfg.ocrEngine}
+              onChange={(v) => patch({ ocrEngine: v as OcrEngine })}
+              options={[
+                { value: 'off', label: t('关闭', 'Off') },
+                { value: 'system', label: t('系统 OCR', 'System OCR') },
+                { value: 'rapid_ocr', label: t('RapidOCR 离线', 'RapidOCR (offline)') },
+              ]}
+            />
+          </div>
         </SettingRow>
 
         {cfg.ocrEngine === 'system' && (
@@ -166,19 +169,20 @@ export function DocumentProcessingPanel({
         <SettingRow
           label={t('PDF 处理策略', 'PDF strategy')}
         >
-          <Select
-            className="w-52"
-            value={cfg.pdfStrategy}
-            onChange={(v) => patch({ pdfStrategy: v as PdfStrategy })}
-            options={[
-              { value: 'text', label: t('文字层优先', 'Text layer') },
-              { value: 'force_ocr', label: t('强制 OCR', 'Force OCR') },
-            ]}
-          />
+          <div className="w-52">
+            <Select
+              value={cfg.pdfStrategy}
+              onChange={(v) => patch({ pdfStrategy: v as PdfStrategy })}
+              options={[
+                { value: 'text', label: t('文字层优先', 'Text layer') },
+                { value: 'force_ocr', label: t('强制 OCR', 'Force OCR') },
+              ]}
+            />
+          </div>
         </SettingRow>
 
         {cfg.pdfStrategy === 'force_ocr' && (
-          <p className="px-1 pb-1 text-[11px] text-amber-700 dark:text-amber-200">
+          <p className="px-1 pb-1 text-[11px] text-warning">
             {t(
               '内置仅支持 PDF 文字层，强制 OCR（扫描版）暂未启用。',
               'Built-in only supports the PDF text layer; force OCR (scanned PDFs) is not yet enabled.',
@@ -224,15 +228,16 @@ function RapidOcrWidget({
         <span className="text-sm font-medium text-zinc-700">
           {t('模型档位', 'Model tier')}
         </span>
-        <Select
-          value={tier}
-          onChange={(v) => onChangeTier(v as RapidOcrTier)}
-          options={[
-            { value: 'standard', label: t('标准（快）', 'Standard (fast)') },
-            { value: 'high', label: t('高精度（PP-OCRv6，约 139MB）', 'High precision (PP-OCRv6, ~139MB)') },
-          ]}
-          className="w-56"
-        />
+        <div className="w-56">
+          <Select
+            value={tier}
+            onChange={(v) => onChangeTier(v as RapidOcrTier)}
+            options={[
+              { value: 'standard', label: t('标准（快）', 'Standard (fast)') },
+              { value: 'high', label: t('高精度（PP-OCRv6，约 139MB）', 'High precision (PP-OCRv6, ~139MB)') },
+            ]}
+          />
+        </div>
       </div>
       <p className="mb-2 text-xs text-zinc-400 dark:text-zinc-500">
         {t(
@@ -242,7 +247,7 @@ function RapidOcrWidget({
       </p>
       {available ? (
         <div className="flex items-start gap-2">
-          <span className="mt-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+          <span className="mt-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium text-zinc-700">
               {t('RapidOCR 已就绪', 'RapidOCR ready')}
@@ -258,7 +263,7 @@ function RapidOcrWidget({
       ) : (
         <div className="space-y-2">
           <div className="flex items-start gap-2">
-            <span className="mt-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+            <span className="mt-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
             <div className="flex-1 text-sm font-medium text-zinc-700">
               {t('RapidOCR 模型未下载', 'RapidOCR models not downloaded')}
             </div>
@@ -266,7 +271,6 @@ function RapidOcrWidget({
               size="xs"
               onClick={refresh}
               disabled={downloadState === 'downloading'}
-              className="disabled:opacity-40"
               label={t('刷新', 'Refresh')}
             >
               <RefreshCw size={12} strokeWidth={2.25} />

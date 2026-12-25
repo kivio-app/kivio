@@ -65,7 +65,7 @@ describe('InputBar with real command editor', () => {
       fireEvent.click(await screen.findByText('plan'))
       await act(async () => { fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' }) })
       expect(await screen.findByRole('status')).toHaveTextContent(status)
-      expect(composer()?.className.includes('border-emerald-500')).toBe(on)
+      expect(composer()?.getAttribute('data-plan-active') === 'true').toBe(on)
     }
     expect(send).not.toHaveBeenCalled()
   })

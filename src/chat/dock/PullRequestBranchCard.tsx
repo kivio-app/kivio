@@ -134,7 +134,9 @@ export function PullRequestBranchCard({ list, workdir, lang, t, expanded, onTogg
               <TextArea value={body} onChange={setBody} placeholder={t.prCreateBody} rows={3} maxRows={8} aria-label={t.prCreateBody} />
               <div className="chat-pr-create-row">
                 <span className="shrink-0">{t.prCreateBase}</span>
-                <Select value={target} onChange={setBase} options={baseOptions} size="sm" className="min-w-0 flex-1" ariaLabel={t.prCreateBase} />
+                <div className="min-w-0 flex-1">
+                  <Select value={target} onChange={setBase} options={baseOptions} size="sm" ariaLabel={t.prCreateBase} />
+                </div>
               </div>
               <div className="chat-pr-create-row">
                 <Toggle checked={draft} onChange={setDraft} ariaLabel={t.prCreateDraft} />

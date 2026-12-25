@@ -180,9 +180,9 @@ export function SourcesButton({
                 onClick={() => void onSetWebSearchMode(opt.value)}
                 className={`rounded-md px-2 py-0.5 text-[12px] transition-colors ${
                   active
-                    ? 'bg-emerald-500/15 font-medium text-success'
+                    ? 'bg-success-soft font-medium text-success'
                     : dim
-                      ? 'cursor-not-allowed text-neutral-300 dark:text-neutral-600'
+                      ? 'cursor-not-allowed text-neutral-300'
                       : 'text-neutral-600 hover:bg-neutral-100'
                 }`}
               >

@@ -2471,7 +2471,7 @@ export default function Lens() {
                   {t.rapidOcrModelsMissing}
                 </div>
               ) : (
-                <div className="text-[12px] text-red-500 leading-6 whitespace-pre-wrap break-words">
+                <div className="text-[12px] text-danger leading-6 whitespace-pre-wrap break-words">
                   {t.lensError}: {translateError}
                 </div>
               )

@@ -2,6 +2,7 @@ import { useId, useState } from 'react'
 import { useT, type I18n } from '../../components/i18n'
 import { Check, ChevronDown, ChevronRight, Circle, CirclePause, CirclePlay, Pencil, Target, X } from 'lucide-react'
 import { Button, IconButton } from '../../components/Button'
+import { StatusPill, type StatusTone } from '../../components/StatusPill'
 import { TextArea } from '../../settings/public/controls'
 import type { GoalState } from '../types'
 import { formatTokens } from '../../utils/tokens'
@@ -49,24 +50,31 @@ export function GoalCard({ goal, onEdit, onPause, onResume, onCancel }: {
     await onEdit(objective)
     setEditing(null)
   })
+  const statusTone: StatusTone = running
+    ? 'accent'
+    : goal.status === 'completed'
+      ? 'success'
+      : goal.status === 'paused'
+        ? 'warning'
+        : 'neutral'
   return (
     <div className="min-w-0 flex-1" data-chat-goal-card>
-      <div className="flex w-full items-start gap-2 rounded-md px-1 py-0.5 text-[12px] text-neutral-700">
-        <Target size={15} className="mt-0.5 shrink-0" />
+      <div className="flex w-full items-start gap-2 rounded-md px-1 py-0.5 text-[12px] text-foreground">
+        <Target size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
           <button type="button" onClick={() => setExpandedGoal(expanded ? null : goalKey)}
             aria-label={expanded ? t.chatGoalCollapse : t.chatGoalExpand} aria-expanded={expanded}
             aria-controls={detailsId} className="flex w-full items-center gap-2 text-left">
-            {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
+            {expanded ? <ChevronDown size={13} className="shrink-0 text-muted-foreground" /> : <ChevronRight size={13} className="shrink-0 text-muted-foreground" />}
             <span className="font-semibold">Goal</span>
-            <span className="shrink-0 rounded-full bg-violet-200/70 px-1.5 py-0.5 text-[10px] dark:bg-violet-300/15">{goal.status}</span>
-            {goal.criteria.length > 0 && <span className="shrink-0 whitespace-nowrap text-violet-600 dark:text-violet-300">{t.chatGoalVerified.replace('{done}', String(verified)).replace('{total}', String(goal.criteria.length))}</span>}
-            {usage != null && <span title={`${usage.toLocaleString()} tokens`} className="hidden shrink-0 whitespace-nowrap text-violet-500 sm:inline dark:text-violet-300">{formatTokens(usage)} tokens</span>}
+            <StatusPill size="sm" tone={statusTone} className="shrink-0">{goal.status}</StatusPill>
+            {goal.criteria.length > 0 && <span className="shrink-0 whitespace-nowrap font-medium tabular-nums text-accent">{t.chatGoalVerified.replace('{done}', String(verified)).replace('{total}', String(goal.criteria.length))}</span>}
+            {usage != null && <span title={`${usage.toLocaleString()} tokens`} className="hidden shrink-0 whitespace-nowrap tabular-nums text-muted-foreground sm:inline">{formatTokens(usage)} tokens</span>}
             {completedDate && <time dateTime={completedDate.toISOString()} title={completedDate.toLocaleString()}
-              className="shrink-0 whitespace-nowrap text-neutral-500">
+              className="shrink-0 whitespace-nowrap text-muted-foreground">
               {t.chatGoalCompletedAt} {completedDate.toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}
             </time>}
-            <span className="min-w-0 flex-1 truncate opacity-75" title={goal.objective}>{goal.objective}</span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground" title={goal.objective}>{goal.objective}</span>
           </button>
           {isEditing && <div className="mt-2" role="group" aria-label={t.chatGoalEdit}>
             <label htmlFor={`${detailsId}-editor`} className="mb-1 block text-xs font-medium">{t.chatGoalContent}</label>
@@ -93,20 +101,20 @@ export function GoalCard({ goal, onEdit, onPause, onResume, onCancel }: {
           {goal.criteria.length > 0 && (
             <ul className="mt-1.5 space-y-1" aria-label={t.chatGoalChecklist}>
               {goal.criteria.map((criterion) => (
-                <li key={criterion.id} className="flex items-start gap-1.5 text-[11px] text-violet-800 dark:text-violet-200">
+                <li key={criterion.id} className="flex items-start gap-1.5 text-[11px] text-foreground">
                   {criterion.verified
                     ? <Check size={12} className="mt-0.5 shrink-0 text-success" />
-                    : <Circle size={10} className="mt-0.5 shrink-0 opacity-60" />}
-                  <span className={criterion.verified ? 'line-through opacity-75' : ''}>{criterion.text}</span>
+                    : <Circle size={10} className="mt-0.5 shrink-0 text-faint" />}
+                  <span className={criterion.verified ? 'line-through text-muted-foreground' : ''}>{criterion.text}</span>
                   {criterion.verified && (criterion.evidence_kind ?? criterion.evidenceKind) && (
-                    <span className="shrink-0 opacity-60">{t[evidenceLabels[criterion.evidence_kind ?? criterion.evidenceKind ?? ''] ?? 'chatGoalEvidence']}</span>
+                    <span className="shrink-0 text-faint">{t[evidenceLabels[criterion.evidence_kind ?? criterion.evidenceKind ?? ''] ?? 'chatGoalEvidence']}</span>
                   )}
                 </li>
               ))}
             </ul>
           )}
           {(goal.progress_summary ?? goal.progressSummary ?? goal.status_reason ?? goal.statusReason) && (
-            <div className="mt-1 line-clamp-2 text-[11px] text-violet-700 dark:text-violet-200">
+            <div className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">
               {goal.progress_summary ?? goal.progressSummary ?? goal.status_reason ?? goal.statusReason}
             </div>
           )}

@@ -1174,7 +1174,7 @@ function InlineDiffStats({ additions, removals }: { additions: number; removals:
   return (
     <span className="shrink-0 font-mono text-[11px] tabular-nums">
       <span className="text-success">+{additions}</span>
-      <span className="ml-1 text-red-500/80 dark:text-red-400/80">-{removals}</span>
+      <span className="ml-1 text-danger/85">-{removals}</span>
     </span>
   )
 }
@@ -1205,7 +1205,7 @@ function FileMutationDetails({ mutation }: { mutation: FileMutationStructuredCon
                 <span className="shrink-0 tabular-nums text-success">
                   +{file.additions}
                 </span>
-                <span className="shrink-0 tabular-nums text-red-500/80 dark:text-red-400/80">
+                <span className="shrink-0 tabular-nums text-danger/85">
                   -{file.removals}
                 </span>
               </div>
@@ -2422,17 +2422,18 @@ function DefaultToolCallBlock({
           {hasDetails && <ChevronDown aria-hidden size={12} className={`shrink-0 text-neutral-400 transition-transform ${open ? 'rotate-180' : ''}`} />}
         </button>
         {canPreview ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="min-w-0"
-            aria-label={`${hasDiff ? t.toolCardOpenDiff : t.chatMsgOpenFile} ${target}`.trim()}
-            title={previewPath || target || t.toolCardOpenDiff}
-            onClick={hasDiff ? openDiff : () => requestDockPreview(previewPath)}
-          >
-            {target && <span className="min-w-0 truncate">{target}</span>}
-            {stats}
-          </Button>
+          <div className="chat-tool-preview-wrap min-w-0 shrink">
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={`${hasDiff ? t.toolCardOpenDiff : t.chatMsgOpenFile} ${target}`.trim()}
+              title={previewPath || target || t.toolCardOpenDiff}
+              onClick={hasDiff ? openDiff : () => requestDockPreview(previewPath)}
+            >
+              {target && <span className="min-w-0 truncate">{target}</span>}
+              {stats}
+            </Button>
+          </div>
         ) : stats}
       </div>
 
@@ -2510,10 +2511,10 @@ function DefaultToolCallBlock({
                         key={index}
                         className={
                           line.startsWith('+')
-                            ? 'bg-emerald-500/10 px-2 text-emerald-800 dark:text-emerald-200'
+                            ? 'bg-success-soft px-2 text-success'
                             : line.startsWith('-')
-                              ? 'bg-red-500/10 px-2 text-red-800 dark:text-red-200'
-                              : 'px-2 text-neutral-500'
+                              ? 'bg-danger-soft px-2 text-danger'
+                              : 'px-2 text-muted-foreground'
                         }
                       >
                         {line || ' '}

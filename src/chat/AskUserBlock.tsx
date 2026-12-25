@@ -776,7 +776,7 @@ export function AskUserBlock({ toolCall, interactionId, variant = 'inline', onRe
       )}
 
       {submitError && (
-        <div className="flex items-start gap-1.5 px-3.5 pb-2.5 text-[11px] leading-4 text-red-500">
+        <div className="flex items-start gap-1.5 px-3.5 pb-2.5 text-[11px] leading-4 text-danger">
           <XCircle size={13} strokeWidth={1.9} className="mt-0.5 shrink-0" />
           <span>{compactText(submitError, 180)}</span>
         </div>

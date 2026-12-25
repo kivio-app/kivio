@@ -612,12 +612,14 @@ test('full Bot lifecycle in real browser: create from template, kickoff folding,
   await expect(page.getByText('确认周报分发范围与图表形式')).toBeVisible()
   const fullSyncOption = page.getByRole('button', { name: /全员同步（含亮色 HTML 看板）/ })
   await fullSyncOption.click()
-  await expect(fullSyncOption).toHaveClass(/border-amber-500/)
+  await expect(fullSyncOption).toHaveClass(/border-warning/)
+  await expect(fullSyncOption).toHaveAttribute('aria-pressed', 'true')
   // 单选项支持再次点击取消选中，再重新选中
   await fullSyncOption.click()
-  await expect(fullSyncOption).not.toHaveClass(/border-amber-500/)
+  await expect(fullSyncOption).not.toHaveClass(/border-warning/)
+  await expect(fullSyncOption).toHaveAttribute('aria-pressed', 'false')
   await fullSyncOption.click()
-  await expect(fullSyncOption).toHaveClass(/border-amber-500/)
+  await expect(fullSyncOption).toHaveClass(/border-warning/)
   await page.getByPlaceholder('补充说明或直接输入指令…').fill('顺便附上上周对比曲线')
   await page.screenshot({ path: testInfo.outputPath('04-bot-items-needs-you.png') })
 

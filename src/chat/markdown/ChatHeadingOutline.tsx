@@ -104,20 +104,21 @@ function ChatHeadingOutlineBase({
         onBlurCapture={handleBlurCapture}
       >
         {hasChildren && open && (
-          <IconButton
-            className="chat-heading-navigator-level-toggle"
-            size="xs"
-            variant="ghost"
-            label={showChildren ? t.chatHeadingCollapseLevels : t.chatHeadingExpandLevels}
-            aria-pressed={showChildren}
-            onClick={() => setShowChildren((value) => {
-              const next = !value
-              rememberChatHeadingOutlineExpanded(conversationId, next)
-              return next
-            })}
-          >
-            {showChildren ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          </IconButton>
+          <span className="chat-heading-navigator-level-toggle inline-flex">
+            <IconButton
+              size="xs"
+              variant="ghost"
+              label={showChildren ? t.chatHeadingCollapseLevels : t.chatHeadingExpandLevels}
+              aria-pressed={showChildren}
+              onClick={() => setShowChildren((value) => {
+                const next = !value
+                rememberChatHeadingOutlineExpanded(conversationId, next)
+                return next
+              })}
+            >
+              {showChildren ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </IconButton>
+          </span>
         )}
         {visibleItems.map((item) => {
           const active = item.anchorId === activeAnchorId

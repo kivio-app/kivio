@@ -20,8 +20,7 @@ export function AnnotationSvg({ annotation }: { annotation: Annotation }) {
           width={w}
           height={h}
           rx={3}
-          fill="rgba(120,120,128,0.35)"
-          stroke="rgba(255,255,255,0.8)"
+          className="fill-foreground/30 stroke-background/85"
           strokeWidth={1.5}
           strokeDasharray="6 4"
         />

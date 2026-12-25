@@ -44,8 +44,10 @@ export function JobDetails({ job, text, zh, statusLabel, onCancel, cancelling, h
     {job.error && <p role="status" className="kv-panel warn kv-media-job-error">{job.error}</p>}
     <div className="kv-media-prompt-block">
       <p className="kv-media-prompt">{request.prompt}</p>
-      <IconButton size="xs" variant="ghost" className="kv-media-copy" label={copied ? text('已复制', 'Copied') : text('复制描述', 'Copy prompt')}
-        onClick={() => void copyToClipboard(request.prompt).then(setCopied)}>{copied ? <Check size={12} /> : <Copy size={12} />}</IconButton>
+      <span className="kv-media-copy inline-flex">
+        <IconButton size="xs" variant="ghost" label={copied ? text('已复制', 'Copied') : text('复制描述', 'Copy prompt')}
+          onClick={() => void copyToClipboard(request.prompt).then(setCopied)}>{copied ? <Check size={12} /> : <Copy size={12} />}</IconButton>
+      </span>
     </div>
     <dl className="kv-media-specs">
       <div><dt>{text('模型', 'Model')}</dt><dd title={request.model}>{request.model}</dd></div>

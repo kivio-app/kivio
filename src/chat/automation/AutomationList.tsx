@@ -445,15 +445,16 @@ export function AutomationList({
                           onChange={(enabled) => onToggle(item.id, enabled)}
                           ariaLabel={t.chatAutomationEnabled}
                         />
-                        <IconButton
-                          size="sm"
-                          variant="ghost"
-                          className="kv-task-card-reveal"
-                          label={t.chatAutomationDelete}
-                          onClick={() => onDelete(item.id)}
-                        >
-                          <Trash2 size={14} strokeWidth={1.75} />
-                        </IconButton>
+                        <span className="kv-task-card-reveal inline-flex">
+                          <IconButton
+                            size="sm"
+                            variant="ghost"
+                            label={t.chatAutomationDelete}
+                            onClick={() => onDelete(item.id)}
+                          >
+                            <Trash2 size={14} strokeWidth={1.75} />
+                          </IconButton>
+                        </span>
                       </div>
                     </li>
                   )

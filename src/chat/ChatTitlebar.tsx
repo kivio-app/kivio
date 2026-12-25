@@ -113,7 +113,7 @@ export const ChatTitlebar = memo(function ChatTitlebar({
       >
         {onToggleDock && <div aria-hidden className={panelBgClass('dock', dockVisible)} />}
         {dockVisible && <div ref={dockToolbarRef} className="chat-titlebar-dock-tools" data-tauri-drag-region />}
-        {onToggleDock && <IconButton label={t.dockToggle} size="sm" variant="ghost" className="group" aria-expanded={dockVisible} onClick={onToggleDock} data-tauri-drag-region="false">
+        {onToggleDock && <IconButton label={t.dockToggle} size="sm" variant="ghost" aria-expanded={dockVisible} onClick={onToggleDock} data-tauri-drag-region="false">
           <SidebarToggleIcon side="right" open={dockVisible} />
         </IconButton>}
         <WindowControls />

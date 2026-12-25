@@ -455,7 +455,6 @@ function ConversationTitlebarControlsBody({
               size="sm"
               variant="ghost"
               onClick={onToggleDock}
-              className="group"
               aria-expanded={dockOpen}
             >
               <SidebarToggleIcon side="right" open={dockOpen} />

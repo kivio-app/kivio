@@ -21,9 +21,17 @@
   --color-foreground: var(--text);
   --color-card: var(--theme-surface);
   --color-card-foreground: var(--text);
+  --color-surface: var(--theme-surface);
+  --color-surface-soft: var(--theme-surface-soft);
+  --color-surface-muted: var(--theme-surface-muted);
+  --color-surface-hover: var(--theme-surface-hover);
+  --color-surface-active: var(--theme-surface-active);
+  --color-surface-elevated: var(--surface-elevated);
   --color-muted: var(--theme-surface-muted);
   --color-muted-foreground: var(--text-muted);
+  --color-faint: var(--text-faint);
   --color-border: var(--theme-surface-border);
+  --color-border-strong: var(--theme-surface-border-strong);
   --color-input: var(--theme-surface-border-strong);
   /* primary 跟随前景/纸面，不是 accent：Streamdown 的 bg-primary 是高对比按钮。 */
   --color-primary: var(--text);
@@ -33,12 +41,25 @@
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-border: var(--accent-border);
+  --color-on-accent: var(--text-onaccent);
+  --color-blob-eye: #ffffff;
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
-  /* 状态色：text-success / text-warning / text-danger。明暗两套值在下方 :root 与 .dark 里各定义一次，
-     调用处不再成对写 text-emerald-600 dark:text-emerald-400 这类原色。 */
+  --color-danger-border: var(--danger-border);
+  /* 状态色：随当前纸面 --theme-surface 动态混色，亮/暗与冷/暖自定义主题均自然融合，无需重复写 dark:* 原色。 */
   --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-success-border: var(--success-border);
   --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-border: var(--warning-border);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-info-border: var(--info-border);
+  --color-pending: var(--pending);
+  --color-pending-soft: var(--pending-soft);
+  --color-pending-border: var(--pending-border);
 
   /* 动效 token → Tailwind：ease-kv-standard 等工具类；未写时长/曲线的 transition-* 默认走 fast + kv-ease-out。 */
   --ease-kv-standard: var(--kv-ease-standard);
@@ -171,12 +192,24 @@ html.windows body {
   --accent: #2b60ce;
   --accent-hover: #2353b8;
   --accent-soft: #e7efff;
+  --accent-border: color-mix(in srgb, var(--accent) 28%, var(--theme-surface-border));
   --text-onaccent: #ffffff;
   --danger: #c4341c;
   --danger-soft: #fdecea;
-  /* 成功 / 警告不随主题色板变化，只分明暗（值取自原先成对使用的 emerald-600/400、amber-700/400）。 */
+  --danger-border: color-mix(in srgb, var(--danger) 26%, var(--theme-surface-border));
+  /* 成功 / 警告 / 信息软底随当前 --theme-surface 动态混色，暖纸/冷纸主题自动继承底色色温。 */
   --success: #059669;
+  --success-soft: color-mix(in srgb, var(--success) 10%, var(--theme-surface));
+  --success-border: color-mix(in srgb, var(--success) 26%, var(--theme-surface-border));
   --warning: #b45309;
+  --warning-soft: color-mix(in srgb, var(--warning) 10%, var(--theme-surface));
+  --warning-border: color-mix(in srgb, var(--warning) 28%, var(--theme-surface-border));
+  --info: #2563eb;
+  --info-soft: color-mix(in srgb, var(--info) 10%, var(--theme-surface));
+  --info-border: color-mix(in srgb, var(--info) 26%, var(--theme-surface-border));
+  --pending: #7c3aed;
+  --pending-soft: color-mix(in srgb, var(--pending) 10%, var(--theme-surface));
+  --pending-border: color-mix(in srgb, var(--pending) 26%, var(--theme-surface-border));
   --accent-ring: color-mix(in srgb, var(--accent) 16%, transparent);
   /* 全局焦点与输入聚焦令牌：中性墨灰柔环，避免高饱和蓝框打断纸面秩序。 */
   --kv-focus-ring: color-mix(in srgb, var(--text) 46%, transparent);
@@ -185,25 +218,65 @@ html.windows body {
   --bg-input: var(--theme-surface);
   --bg-hover: var(--theme-surface-hover);
   --border-input: var(--theme-surface-border-strong);
-  --shadow-sm: 0 1px 1px color-mix(in srgb, var(--text) 8%, transparent);
-  /* 弹窗等浮层的抬升阴影；设置域 .kv 内有自己的明暗取值。 */
-  --shadow-md: 0 6px 18px rgba(15, 15, 20, 0.08), 0 1px 1px rgba(15, 15, 20, 0.04);
+  /* 四级表面抬升与顶光边缘（亮色轻阴影，暗色微提亮表面 + 0.5px 顶光描边）。 */
+  --surface-elevated: var(--theme-surface);
+  --surface-rim: inset 0 0.5px 0 rgba(255, 255, 255, 0.72);
+  --elevation-xs: 0 1px 1.5px rgba(15, 18, 24, 0.045);
+  --elevation-sm: 0 1px 2px rgba(15, 18, 24, 0.04), 0 4px 12px -4px rgba(15, 18, 24, 0.07);
+  --elevation-md: 0 0 0 0.5px rgba(15, 18, 24, 0.04), 0 6px 16px -4px rgba(15, 18, 24, 0.10), 0 14px 32px -12px rgba(15, 18, 24, 0.14);
+  --elevation-lg: 0 0 0 0.5px rgba(15, 18, 24, 0.05), 0 12px 28px -6px rgba(15, 18, 24, 0.14), 0 24px 56px -16px rgba(15, 18, 24, 0.22);
+  --shadow-sm: var(--elevation-xs);
+  --shadow-md: var(--elevation-md);
+  /* 7 阶排版标尺（Type Scale） */
+  --kv-text-xs: 11px;
+  --kv-text-sm: 12px;
+  --kv-text-body: 13px;
+  --kv-text-prose: 14px;
+  --kv-text-subhead: 16px;
+  --kv-text-title: 20px;
+  --kv-text-display: 24px;
+  /* 5 阶同心圆角标尺（R_outer = R_inner + padding） */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-menu: var(--radius-md);
   /* 共享基础控件的尺寸（按钮、输入、下拉、分段）。同一行的控件等高，改这里即可全局调密度。 */
   --kv-control-h: 28px;
   --kv-control-h-sm: 24px;
-  --kv-control-radius: 6px;
-  --kv-control-font: 12px;
+  --kv-control-radius: var(--radius-sm);
+  --kv-control-font: var(--kv-text-sm);
   color: var(--text);
 }
 
 .dark {
+  --accent-border: color-mix(in srgb, var(--accent) 34%, var(--theme-surface-border));
+  --danger-border: color-mix(in srgb, var(--danger) 32%, var(--theme-surface-border));
   --success: #34d399;
+  --success-soft: color-mix(in srgb, var(--success) 14%, var(--theme-surface));
+  --success-border: color-mix(in srgb, var(--success) 30%, var(--theme-surface-border));
   --warning: #fbbf24;
+  --warning-soft: color-mix(in srgb, var(--warning) 13%, var(--theme-surface));
+  --warning-border: color-mix(in srgb, var(--warning) 30%, var(--theme-surface-border));
+  --info: #60a5fa;
+  --info-soft: color-mix(in srgb, var(--info) 14%, var(--theme-surface));
+  --info-border: color-mix(in srgb, var(--info) 30%, var(--theme-surface-border));
+  --pending: #a78bfa;
+  --pending-soft: color-mix(in srgb, var(--pending) 14%, var(--theme-surface));
+  --pending-border: color-mix(in srgb, var(--pending) 30%, var(--theme-surface-border));
   --accent-ring: color-mix(in srgb, var(--accent) 22%, transparent);
   --kv-focus-ring: color-mix(in srgb, var(--text) 42%, transparent);
   --kv-focus-border: color-mix(in srgb, var(--text) 38%, var(--theme-surface-border-strong));
   --kv-focus-halo: color-mix(in srgb, var(--text) 14%, transparent);
-  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.35), 0 1px 1px rgba(0, 0, 0, 0.3);
+  --surface-elevated: color-mix(in srgb, var(--text) 2.5%, var(--theme-surface));
+  --surface-rim: inset 0 0.5px 0 rgba(255, 255, 255, 0.065);
+  --elevation-xs: inset 0 0.5px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --elevation-sm: inset 0 0.5px 0 rgba(255, 255, 255, 0.055), 0 2px 8px -2px rgba(0, 0, 0, 0.42), 0 10px 24px -10px rgba(0, 0, 0, 0.52);
+  --elevation-md: inset 0 0.5px 0 rgba(255, 255, 255, 0.065), 0 0 0 0.5px rgba(0, 0, 0, 0.45), 0 8px 20px -4px rgba(0, 0, 0, 0.52), 0 18px 38px -12px rgba(0, 0, 0, 0.65);
+  --elevation-lg: inset 0 0.5px 0 rgba(255, 255, 255, 0.075), 0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 16px 36px -8px rgba(0, 0, 0, 0.62), 0 28px 64px -16px rgba(0, 0, 0, 0.76);
+  --shadow-sm: var(--elevation-xs);
+  --shadow-md: var(--elevation-md);
 }
 
 /* ===== Motion tokens =====

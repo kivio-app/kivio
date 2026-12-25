@@ -310,17 +310,18 @@ export function ContextIndicator({
         <span className="min-w-0 truncate text-[12px] font-semibold text-[var(--text)]">
           {t.contextPanelTitle}
         </span>
-        <IconButton
-          variant="ghost"
-          size="xs"
-          label={t.contextRefreshAria}
-          title={t.contextRefresh}
-          onClick={onRefresh}
-          disabled={loading}
-          className="-my-1 -mr-1"
-        >
-          <RefreshCw size={12} strokeWidth={1.9} className={loading ? 'animate-spin' : ''} />
-        </IconButton>
+        <span className="-my-1 -mr-1 inline-flex">
+          <IconButton
+            variant="ghost"
+            size="xs"
+            label={t.contextRefreshAria}
+            title={t.contextRefresh}
+            onClick={onRefresh}
+            disabled={loading}
+          >
+            <RefreshCw size={12} strokeWidth={1.9} className={loading ? 'animate-spin' : ''} />
+          </IconButton>
+        </span>
       </div>
 
       <div

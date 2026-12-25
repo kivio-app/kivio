@@ -686,7 +686,7 @@ export function FileTreePanel({
             placeholder={t.dockNamePlaceholder}
             className={`min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5 text-[12px] outline-none ${
               editing.error
-                ? 'border-red-400 dark:border-red-500'
+                ? 'border-danger'
                 : 'border-neutral-300 focus:border-neutral-500 dark:border-neutral-600 dark:focus:border-neutral-400'
             }`}
             onChange={(e) => setEditing({ ...editing, value: e.target.value, error: undefined })}
@@ -719,18 +719,19 @@ export function FileTreePanel({
       {/* 工具栏 */}
       {!checkingAccess && !tree.accessDenied && !fileWrite && workdir && <p className="px-3 py-1 text-xs text-muted-foreground">{t.dockDevelopmentReadOnly}</p>}
       <div className="flex items-center gap-1 px-3 pb-2 pt-1">
-        <SearchInput
-          className="flex-1"
-          disabled={!workdir || tree.accessDenied}
-          value={tree.searchQuery}
-          onChange={tree.setSearchQuery}
-          placeholder={t.dockSearchPlaceholder}
-          aria-label={t.dockSearchPlaceholder}
-          clearLabel={t.dockSearchClear}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && tree.searchQuery) tree.setSearchQuery('')
-          }}
-        />
+        <div className="min-w-0 flex-1">
+          <SearchInput
+            disabled={!workdir || tree.accessDenied}
+            value={tree.searchQuery}
+            onChange={tree.setSearchQuery}
+            placeholder={t.dockSearchPlaceholder}
+            aria-label={t.dockSearchPlaceholder}
+            clearLabel={t.dockSearchClear}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && tree.searchQuery) tree.setSearchQuery('')
+            }}
+          />
+        </div>
         <IconButton
           label={t.dockRefresh}
           size="sm"
@@ -750,7 +751,7 @@ export function FileTreePanel({
           label={t.dockToggleHidden}
           size="sm"
           variant="ghost"
-          className={showHidden ? 'text-neutral-800' : ''}
+          aria-pressed={showHidden}
           onClick={() => setShowHidden((prev) => !prev)}
         >
           {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
@@ -875,7 +876,7 @@ export function FileTreePanel({
                   ) : row.kind === 'error' ? (
                     <button
                       type="button"
-                      className="flex h-full w-full items-center gap-1.5 pr-2 text-left text-[11px] text-red-500/90 hover:bg-red-500/5 dark:text-red-300/90"
+                      className="flex h-full w-full items-center gap-1.5 pr-2 text-left text-[11px] text-danger/90 hover:bg-danger-soft"
                       style={{ paddingLeft: 6 + row.depth * 14 + 16 }}
                       onClick={() => void tree.loadChildren(row.path, { force: true })}
                     >

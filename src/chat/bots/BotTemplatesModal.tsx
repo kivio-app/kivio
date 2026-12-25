@@ -234,7 +234,7 @@ export function BotTemplatesModal({
                   <h2 className="truncate text-[17px] font-semibold text-[var(--text)]">
                     {activeTemplate.name}
                   </h2>
-                  <BadgeCheck size={15} className="shrink-0 text-blue-500" aria-label="内置精选模板" />
+                  <BadgeCheck size={15} className="shrink-0 text-accent" aria-label="内置精选模板" />
                 </div>
                 <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
                   {CATEGORY_LABELS[activeTemplate.category]}

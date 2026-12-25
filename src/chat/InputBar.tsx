@@ -1991,7 +1991,7 @@ export const InputBar = memo(function InputBar({
                 )}
 
                 {(sendDisabledReason || toolStatusHint) && (
-                  <p className="rounded-md bg-amber-50 px-2 py-1 text-[11px] leading-4 text-amber-700 dark:bg-amber-400/10 dark:text-amber-200">
+                  <p className="rounded-md border border-warning-border bg-warning-soft px-2.5 py-1 text-[11px] leading-4 text-warning">
                     {sendDisabledReason || toolStatusHint}
                   </p>
                 )}
@@ -2053,11 +2053,7 @@ export const InputBar = memo(function InputBar({
                         onMouseMove={() => hoverSuggestion(index)}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => selectSuggestion(item)}
-                        className={`flex h-[32px] w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left transition-colors ${
-                          selected
-                            ? 'bg-neutral-100 text-neutral-900 dark:bg-white/10 dark:text-neutral-100'
-                            : 'text-neutral-800 hover:bg-neutral-50 dark:text-neutral-200 dark:hover:bg-white/5'
-                        }`}
+                        className="kv-menu-row kv-menu-row--lg"
                       >
                         {item.bot ? (
                           <BotAvatar
@@ -2108,11 +2104,7 @@ export const InputBar = memo(function InputBar({
                       onMouseMove={() => hoverSuggestion(index)}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => selectSuggestion(item)}
-                      className={`flex h-[28px] w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left transition-colors ${
-                        selected
-                          ? 'bg-neutral-100 text-neutral-900 dark:bg-white/10 dark:text-neutral-100'
-                          : 'text-neutral-700 hover:bg-neutral-50 dark:text-neutral-200 dark:hover:bg-white/5'
-                      }`}
+                      className="kv-menu-row"
                     >
                       {item.isSkill ? (
                         <SkillIcon size={14} strokeWidth={1.85} className="shrink-0 text-[var(--text-muted)]" />
@@ -2179,15 +2171,10 @@ export const InputBar = memo(function InputBar({
 
         <div
           data-chat-composer="true"
-          className={`chat-composer-shell relative select-none z-10 rounded-2xl border px-3 pb-2 pt-4 transition-[box-shadow,border-color] duration-[var(--kv-dur-normal)] ease-[var(--kv-ease-out)] ${
-            dragActive
-              ? 'border-accent shadow-[0_2px_12px_rgba(0,0,0,0.06)] ring-2 ring-[var(--accent)]/25 dark:shadow-none'
-              : agentPlanActive
-                ? 'border-emerald-500 shadow-[0_1px_2px_rgba(0,0,0,0.04),0_4px_10px_-4px_rgba(0,0,0,0.06),0_12px_32px_-14px_rgba(0,0,0,0.14)] focus-within:border-emerald-500 focus-within:shadow-[0_1px_3px_rgba(0,0,0,0.05),0_6px_14px_-6px_rgba(0,0,0,0.07),0_18px_44px_-16px_rgba(16,185,129,0.22)] dark:border-emerald-400 dark:shadow-none dark:focus-within:border-emerald-400'
-                : appearance === 'embedded'
-                  ? 'border-[var(--theme-surface-border)] shadow-none focus-within:border-[var(--kv-focus-border)]'
-                  : 'border-black/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.05)] dark:border-white/[0.06] dark:shadow-none'
-          }`}
+          data-appearance={appearance}
+          data-plan-active={agentPlanActive ? 'true' : undefined}
+          data-drag-active={dragActive ? 'true' : undefined}
+          className="chat-composer-shell relative z-10 select-none rounded-[var(--radius-lg)] border px-3 pb-2 pt-4 transition-[box-shadow,border-color,background-color] duration-[var(--kv-dur-normal)] ease-[var(--kv-ease-out)]"
         >
           {dragActive && (
             <div className="chat-motion-fade-up mb-2 rounded-2xl border border-dashed border-[var(--accent)]/70 bg-[var(--accent)]/10 px-3 py-2 text-center text-[13px] font-medium text-accent-hover">
@@ -2364,32 +2351,28 @@ export const InputBar = memo(function InputBar({
               </div>
             )}
 
-            <IconButton
-              size="sm"
-              shape="circle"
-              label={
-                optimizing
-                  ? t.chatOptimizePrompt
-                  : canUndoOptimize
-                    ? t.chatOptimizePromptUndo
-                    : !input.trim()
-                      ? t.chatOptimizePromptEmpty
-                      : input.trim().startsWith('/')
-                        ? t.chatOptimizePromptSlash
-                        : t.chatOptimizePrompt
-              }
-              onClick={() => void handleOptimizePrompt()}
-              disabled={composerLocked || optimizeBusy || (!canUndoOptimize && !canOptimizeComposerText(input))}
-              className={`shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300/60 disabled:opacity-50 dark:focus-visible:ring-neutral-600 ${
-                optimizing ? 'is-prompt-optimizing' : ''
-              } ${
-                canUndoOptimize
-                  ? 'text-success'
-                  : 'text-neutral-500'
-              }`}
-            >
-              <WandSparkles size={18} strokeWidth={1.75} />
-            </IconButton>
+            <span className={`inline-flex shrink-0${optimizing ? ' chat-prompt-optimizing' : ''}${canUndoOptimize ? ' chat-prompt-undo' : ''}`}>
+              <IconButton
+                size="sm"
+                shape="circle"
+                variant="ghost"
+                label={
+                  optimizing
+                    ? t.chatOptimizePrompt
+                    : canUndoOptimize
+                      ? t.chatOptimizePromptUndo
+                      : !input.trim()
+                        ? t.chatOptimizePromptEmpty
+                        : input.trim().startsWith('/')
+                          ? t.chatOptimizePromptSlash
+                          : t.chatOptimizePrompt
+                }
+                onClick={() => void handleOptimizePrompt()}
+                disabled={composerLocked || optimizeBusy || (!canUndoOptimize && !canOptimizeComposerText(input))}
+              >
+                <WandSparkles size={18} strokeWidth={1.75} />
+              </IconButton>
+            </span>
             {layout === 'inline' && workspacePicker && (
               <ComposerWorkspacePicker key={workspacePicker.project?.id ?? ''} {...workspacePicker}
                 disabled={Boolean(disabled) || sendPending || changingBranch} onBranchBusy={setChangingBranch} />
@@ -2440,11 +2423,7 @@ export const InputBar = memo(function InputBar({
                             aria-checked={active}
                             disabled={presetLocked && !active}
                             onClick={() => void pickPreset(option.value)}
-                            className={`kv-menu-row transition-colors ${
-                              active
-                                ? 'bg-neutral-100 text-neutral-950'
-                                : 'text-neutral-800 hover:bg-neutral-100'
-                            } disabled:cursor-default disabled:opacity-50`}
+                            className={`kv-menu-row ${active ? 'is-selected' : ''} disabled:cursor-default disabled:opacity-50`}
                           >
                             <span className="min-w-0 flex-1 leading-tight">
                               <span className="block truncate text-[12px] font-semibold">{option.label}</span>

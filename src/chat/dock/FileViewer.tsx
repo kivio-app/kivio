@@ -239,14 +239,16 @@ function OwnedFileViewer({ workdir, path, line, requestNonce, readOnly, lang, on
                 {saveError}
               </span>
             )}
-            <Button size="sm" variant="ghost" className="ml-auto" disabled={saving} onClick={() => {
-              drafts.delete(fileKey)
-              setConflict(false)
-              setSaveError('')
-              setMode('view')
-            }}>
-              {t.dockViewerCancel}
-            </Button>
+            <span className="ml-auto inline-flex">
+              <Button size="sm" variant="ghost" disabled={saving} onClick={() => {
+                drafts.delete(fileKey)
+                setConflict(false)
+                setSaveError('')
+                setMode('view')
+              }}>
+                {t.dockViewerCancel}
+              </Button>
+            </span>
             <Button size="sm" variant="primary" disabled={saving || !fileWrite || readOnly || conflict} onClick={() => void save()}>
               {saving ? <Loader2 size={13} className="animate-spin" /> : t.dockViewerSave}
             </Button>

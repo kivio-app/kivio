@@ -351,7 +351,6 @@ export function ProvidersTab({
               />
               <IconButton
                 size="sm"
-                className={presetSortAz ? 'is-active' : ''}
                 onClick={() => setPresetSortAz((on) => !on)}
                 data-tauri-drag-region="false"
                 aria-pressed={presetSortAz}

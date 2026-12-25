@@ -163,8 +163,8 @@ export function ReplyWithModelButton({ occupied, onSelect }: ReplyWithModelButto
           }}
           className={`shrink-0 rounded-md p-1.5 transition-colors ${
             isFav
-              ? 'text-amber-500'
-              : 'text-neutral-300 opacity-0 group-hover:opacity-100 hover:text-amber-500 dark:text-neutral-600'
+              ? 'text-warning'
+              : 'text-neutral-300 opacity-0 group-hover:opacity-100 hover:text-warning'
           }`}
         >
           <Star size={12} strokeWidth={2} fill={isFav ? 'currentColor' : 'none'} />

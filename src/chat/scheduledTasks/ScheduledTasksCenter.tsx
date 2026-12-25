@@ -812,16 +812,17 @@ export function ScheduledTasksCenter({ onOpenConversation, onCreateByChat, rende
                               <Square size={13} strokeWidth={1.8} />
                             </IconButton>
                           ) : (
-                            <IconButton
-                              size="sm"
-                              variant="ghost"
-                              className="kv-task-card-reveal"
-                              disabled={busy !== null}
-                              label={`${t.chatSchedulesRunNow} · ${task.name}`}
-                              onClick={() => { void mutate(task.id, () => api.scheduledTaskRunNow(task.id)) }}
-                            >
-                              <Play size={14} strokeWidth={1.75} />
-                            </IconButton>
+                            <span className="kv-task-card-reveal inline-flex">
+                              <IconButton
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy !== null}
+                                label={`${t.chatSchedulesRunNow} · ${task.name}`}
+                                onClick={() => { void mutate(task.id, () => api.scheduledTaskRunNow(task.id)) }}
+                              >
+                                <Play size={14} strokeWidth={1.75} />
+                              </IconButton>
+                            </span>
                           )}
                           <Toggle
                             checked={task.enabled}

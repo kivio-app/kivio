@@ -101,24 +101,26 @@ export function SkillStoreBrowser() {
     <div className="flex min-h-0 flex-1 flex-col">
       {/* 工具行：搜索为主（与已安装 tab 同规格），排序退居右侧紧凑控件 */}
       <div className="flex items-center gap-2 pb-4">
-        <SearchInput
-          className="flex-1"
-          value={queryInput}
-          onChange={setQueryInput}
-          placeholder={t.chatSkillSearchPlaceholder}
-          aria-label={t.chatSkillSearchPlaceholder}
-          clearLabel={t.dialogClear}
-        />
+        <div className="min-w-0 flex-1">
+          <SearchInput
+            value={queryInput}
+            onChange={setQueryInput}
+            placeholder={t.chatSkillSearchPlaceholder}
+            aria-label={t.chatSkillSearchPlaceholder}
+            clearLabel={t.dialogClear}
+          />
+        </div>
         {/* 排序：用共享 Select（自绘菜单）而非原生 <select> —— 原生弹层由系统绘制，
             样式无法统一，跟应用里其他所有下拉长得完全不同。 */}
-        <Select
-          className="w-[132px] shrink-0"
-          value={sort}
-          onChange={(value) => setSort(value as ClawHubSort)}
-          disabled={Boolean(query)}
-          options={sortOptions}
-          title={query ? t.chatSkillSortRelevanceHint : undefined}
-        />
+        <div className="w-[132px] shrink-0">
+          <Select
+            value={sort}
+            onChange={(value) => setSort(value as ClawHubSort)}
+            disabled={Boolean(query)}
+            options={sortOptions}
+            title={query ? t.chatSkillSortRelevanceHint : undefined}
+          />
+        </div>
       </div>
 
       <ErrorNotice message={banner} />
@@ -178,7 +180,7 @@ export function SkillStoreBrowser() {
                         </span>
                       )}
                       {done ? (
-                        <span className="chat-motion-pop inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-[12px] font-medium text-success"><Check size={13} />{t.chatSkillInstalled}</span>
+                        <span className="chat-motion-pop inline-flex items-center gap-1 rounded-md bg-success-soft px-2 py-1 text-[12px] font-medium text-success"><Check size={13} />{t.chatSkillInstalled}</span>
                       ) : (
                         <Button
                           size="sm"
@@ -199,7 +201,7 @@ export function SkillStoreBrowser() {
 
         {cursor && !query && !loading && (
           <div className="pt-3">
-            <Button size="sm" variant="ghost" onClick={loadMore} disabled={loadingMore} className="w-full">
+            <Button size="sm" variant="ghost" fullWidth onClick={loadMore} disabled={loadingMore}>
               {loadingMore ? <Loader2 size={12} className="animate-spin" /> : t.chatSkillLoadMore}
             </Button>
           </div>

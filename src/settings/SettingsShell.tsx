@@ -885,7 +885,6 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
           <div className="flex gap-2 justify-center">
             <Button variant="primary" size="sm"
               onClick={() => setReloadKey((k) => k + 1)}
-              className="flex items-center gap-1.5"
               data-tauri-drag-region="false"
             >
               <RefreshCw size={12} />

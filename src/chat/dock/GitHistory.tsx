@@ -138,7 +138,7 @@ export function GitHistory({ workdir, lang, active, refreshKey }: { workdir: str
         ]}
       />
     </div>
-    {error && <button className="px-3 py-2 text-left text-[11px] text-red-500" onClick={() => setRevision((value) => value + 1)}>{error} · {t.dockRetry}</button>}
+    {error && <button className="px-3 py-2 text-left text-[11px] text-danger" onClick={() => setRevision((value) => value + 1)}>{error} · {t.dockRetry}</button>}
     <div className="min-h-0 flex-1">
       {!commits.length && !loading && !error ? <div className="p-6 text-center text-[12px] text-neutral-400">{t.dockGitHistoryEmpty}</div> :
         <FixedVirtualList
@@ -154,10 +154,10 @@ export function GitHistory({ workdir, lang, active, refreshKey }: { workdir: str
                 aria-pressed={selected?.sha === commit.sha}
                 title={`${commit.subject}\n${commit.authorName} · ${relativeTime(commit.authorDate, lang)}\n${commit.sha}\n${commit.refs.join(', ')}`}
                 onClick={() => setSelected(selected?.sha === commit.sha ? null : commit)}
-                className={`flex h-7 w-full items-center gap-1 pr-2 text-left text-[12px] ${selected?.sha === commit.sha ? 'bg-violet-500/10' : 'hover:bg-neutral-500/5'}`}
+                className={`flex h-7 w-full items-center gap-1 pr-2 text-left text-[12px] ${selected?.sha === commit.sha ? 'bg-accent-soft' : 'hover:bg-neutral-500/5'}`}
               >
                 <GraphCell row={rows[index]} columns={columns} />
-                {commit.refs.length > 0 && <span title={commit.refs.join(', ')} className="max-w-[35%] shrink-0 truncate rounded bg-violet-500/10 px-1 text-[10px] text-violet-700 dark:text-violet-300">{commit.refs.map((ref) => ref.replace('HEAD -> ', '● ')).join(', ')}</span>}
+                {commit.refs.length > 0 && <span title={commit.refs.join(', ')} className="max-w-[35%] shrink-0 truncate rounded bg-accent-soft px-1 text-[10px] text-accent">{commit.refs.map((ref) => ref.replace('HEAD -> ', '● ')).join(', ')}</span>}
                 <span className="min-w-0 flex-1 truncate text-neutral-700">{commit.subject}</span>
               </button>
             )
@@ -176,13 +176,13 @@ export function GitHistory({ workdir, lang, active, refreshKey }: { workdir: str
         </IconButton>
         <button aria-label={zh ? '关闭提交详情' : 'Close commit details'} onClick={() => setSelected(null)} className="rounded p-0.5 text-neutral-500 hover:bg-neutral-500/10"><X size={13} /></button>
       </div>
-      {detailError ? <div className="p-2 text-[11px] text-red-500">{detailError}</div> : !detail ? <Loader2 size={14} className="m-3 animate-spin text-neutral-400" /> : <>
+      {detailError ? <div className="p-2 text-[11px] text-danger">{detailError}</div> : !detail ? <Loader2 size={14} className="m-3 animate-spin text-neutral-400" /> : <>
         {!detail.fileStats?.length && <div className="p-3 text-[11px] text-neutral-400">{t.dockDiffEmpty}</div>}
         {detail.fileStats?.map((stat) => <button key={stat.path} title={stat.path} onClick={() => setFile(file === stat.path ? null : stat.path)} className={`flex w-full items-center gap-2 px-2 py-1 text-left text-[11px] hover:bg-neutral-500/5 ${file === stat.path ? 'bg-neutral-500/10' : ''}`}>
           <span className="min-w-0 flex-1 truncate">{stat.path}</span>
-          {detail.binaryFiles.includes(stat.path) ? <span className="text-neutral-400">{zh ? '二进制' : 'Binary'}</span> : <span className="shrink-0 tabular-nums"><span className="text-success">+{stat.additions}</span><span className="ml-2 text-red-500">−{stat.deletions}</span></span>}
+          {detail.binaryFiles.includes(stat.path) ? <span className="text-neutral-400">{zh ? '二进制' : 'Binary'}</span> : <span className="shrink-0 tabular-nums"><span className="text-success">+{stat.additions}</span><span className="ml-2 text-danger">−{stat.deletions}</span></span>}
         </button>)}
-        {file && <div className="px-2 pb-2">{fileError ? <div className="text-[11px] text-red-500">{fileError}</div> : fileDiff ? <DiffView patch={fileDiff.patch} truncated={fileDiff.truncated} lang={lang} emptyText={t.dockDiffEmpty} /> : <Loader2 size={13} className="m-2 animate-spin" />}</div>}
+        {file && <div className="px-2 pb-2">{fileError ? <div className="text-[11px] text-danger">{fileError}</div> : fileDiff ? <DiffView patch={fileDiff.patch} truncated={fileDiff.truncated} lang={lang} emptyText={t.dockDiffEmpty} /> : <Loader2 size={13} className="m-2 animate-spin" />}</div>}
       </>}
     </div>}
   </div>

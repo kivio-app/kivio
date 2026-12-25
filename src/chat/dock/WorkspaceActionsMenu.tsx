@@ -108,17 +108,16 @@ function WorkspaceTaskRow({ task, conversationId, lang, onOpen }: {
         <span className="truncate leading-4">{task.title}</span>
         {task.summary && <span className="truncate text-[11px] font-normal leading-4 text-neutral-400">{task.summary}</span>}
       </span>
-      <span className={`shrink-0 text-[11px] font-normal tabular-nums ${task.status === 'failed' ? 'text-red-500' : 'text-neutral-400'}`}>
+      <span className={`shrink-0 text-[11px] font-normal tabular-nums ${task.status === 'failed' ? 'text-danger' : 'text-neutral-400'}`}>
         {running ? formatTaskElapsed(task.elapsedSecs) : status}
       </span>
     </PanelRow>
-    {running && <IconButton
+    {running && <span className="inline-flex shrink-0 opacity-0 transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out focus-within:opacity-100 group-hover/task:opacity-100"><IconButton
       label={t.chatKillNamed.replace('{name}', task.title)} size="sm" variant="ghost" disabled={stopping}
-      className="shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/task:opacity-100"
       onClick={() => void stop()}
     >
       {stopping ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} strokeWidth={2} />}
-    </IconButton>}
+    </IconButton></span>}
   </div>
 }
 const ITEM = 'kv-menu-row w-full text-neutral-800 transition-colors hover:bg-neutral-100 disabled:opacity-50'
@@ -539,18 +538,19 @@ function WorkspaceActionsPanel({
         <AgentStatus state={agent.status} />
       </PanelRow>
       {agent.status === 'running' && conversationId && (
-        <IconButton
-          label={t.workspaceStopSubagent.replace('{name}', agent.displayName || agent.id)}
-          size="sm"
-          variant="ghost"
-          className="shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/agent:opacity-100"
-          onClick={() => void run(async () => {
-            await subagentsApi.kill({ conversationId, agentId: agent.id, expectedGeneration: agent.generation })
-            refreshRoster()
-          })}
-        >
-          <Square size={12} strokeWidth={2} />
-        </IconButton>
+        <span className="inline-flex shrink-0 opacity-0 transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out focus-within:opacity-100 group-hover/agent:opacity-100">
+          <IconButton
+            label={t.workspaceStopSubagent.replace('{name}', agent.displayName || agent.id)}
+            size="sm"
+            variant="ghost"
+            onClick={() => void run(async () => {
+              await subagentsApi.kill({ conversationId, agentId: agent.id, expectedGeneration: agent.generation })
+              refreshRoster()
+            })}
+          >
+            <Square size={12} strokeWidth={2} />
+          </IconButton>
+        </span>
       )}
     </div>
   )
@@ -572,16 +572,15 @@ function WorkspaceActionsPanel({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-pressed={open && !inline}
-        className="relative"
       >
         <SquareMenu size={15} strokeWidth={1.75} />
-        {activeWorkCount > 0 && !open && (
-          <span aria-hidden className="absolute right-1 top-1 flex size-1.5">
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-75 motion-reduce:hidden" />
-            <span className="relative inline-flex size-1.5 rounded-full bg-emerald-500" />
-          </span>
-        )}
       </IconButton>
+      {activeWorkCount > 0 && !open && (
+        <span aria-hidden className="pointer-events-none absolute right-1 top-1 flex size-1.5">
+          <span className="absolute inline-flex size-full animate-ping rounded-full bg-success/75 opacity-75 motion-reduce:hidden" />
+          <span className="relative inline-flex size-1.5 rounded-full bg-success" />
+        </span>
+      )}
 
       {presence.present && createPortal(
         <div
@@ -718,7 +717,7 @@ function WorkspaceActionsPanel({
               />}
               {show.gitActions && <SplitRow
                 key={`git-actions:${conversationId}`}
-                icon={done ? <Check className={`${PANEL_ICON} !text-emerald-500`} /> : busy && busy !== 'branch' && busy !== 'init' ? <Loader2 className={`${PANEL_ICON} animate-spin`} /> : quick.action === 'publish' ? <Globe className={PANEL_ICON} /> : quick.action === 'pull' ? <CloudDownload className={PANEL_ICON} /> : quick.action === 'commit' ? <GitCommitHorizontal className={PANEL_ICON} /> : <CloudUpload className={PANEL_ICON} />}
+                icon={done ? <Check className={`${PANEL_ICON} !text-success`} /> : busy && busy !== 'branch' && busy !== 'init' ? <Loader2 className={`${PANEL_ICON} animate-spin`} /> : quick.action === 'publish' ? <Globe className={PANEL_ICON} /> : quick.action === 'pull' ? <CloudDownload className={PANEL_ICON} /> : quick.action === 'commit' ? <GitCommitHorizontal className={PANEL_ICON} /> : <CloudUpload className={PANEL_ICON} />}
                 label={done ? <span role="status" aria-live="polite">{done}</span> : busy && busy !== 'branch' && busy !== 'init' ? busyLabel[busy] : actionLabel[quick.action]}
                 meta={!done && quick.kind === 'hint' && quick.hint !== 'busy' && !busy ? hintShort[quick.hint] : undefined}
                 disabled={gitDisabled || Boolean(done) || quick.kind === 'hint'}
@@ -824,7 +823,7 @@ function WorkspaceActionsPanel({
                 <span>{t.workspaceSubagents}</span>
                 {runningAgentCount > 0 && (
                   <span className="inline-flex items-center gap-1.5 font-normal text-success">
-                    <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-emerald-500 motion-reduce:animate-none" />
+                    <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-success motion-reduce:animate-none" />
                     {t.workspaceSubagentsRunningShort.replace('{n}', String(runningAgentCount))}
                   </span>
                 )}

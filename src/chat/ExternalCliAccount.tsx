@@ -170,16 +170,17 @@ export function ExternalCliAccount({ agent, conversation, draftProjectId, select
                   </p>
                 </div>
               </div>
-              <IconButton
-                size="xs"
-                variant="ghost"
-                label={zh ? '刷新账号与额度' : 'Refresh account and usage'}
-                disabled={loading}
-                onClick={() => void refresh()}
-                className="-mr-1 -mt-0.5 shrink-0"
-              >
-                <RefreshCw size={12} strokeWidth={1.9} className={loading ? 'animate-spin' : ''} />
-              </IconButton>
+              <span className="-mr-1 -mt-0.5 inline-flex shrink-0">
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  label={zh ? '刷新账号与额度' : 'Refresh account and usage'}
+                  disabled={loading}
+                  onClick={() => void refresh()}
+                >
+                  <RefreshCw size={12} strokeWidth={1.9} className={loading ? 'animate-spin' : ''} />
+                </IconButton>
+              </span>
             </header>
 
             <div className="kv-cli-account-body custom-scrollbar">

@@ -765,10 +765,12 @@ export function McpCenter({ heading, conversationId }: { heading?: ReactNode; co
           <span className={`kv-mcp-feedback ${feedback.ok ? 'is-ok' : 'is-error'}`}>{feedback.message}</span>
         )}
         {!manageLocked && (
-          <Button size="sm" variant="danger" className="is-end" onClick={() => void handleDeleteServer(server)}>
-            <Trash2 size={13} />
-            {t.chatMcpDeleteTitle}
-          </Button>
+          <span className="is-end inline-flex">
+            <Button size="sm" variant="danger" onClick={() => void handleDeleteServer(server)}>
+              <Trash2 size={13} />
+              {t.chatMcpDeleteTitle}
+            </Button>
+          </span>
         )}
       </div>
     )
@@ -995,7 +997,7 @@ export function McpCenter({ heading, conversationId }: { heading?: ReactNode; co
         {desc && <p className="mt-0.5 text-[12px] text-neutral-500">{desc}</p>}
       </div>
       <div className="mt-auto">
-        <Select className="w-full" value={value} onChange={onChange} options={options} ariaLabel={label} />
+        <Select value={value} onChange={onChange} options={options} ariaLabel={label} />
       </div>
     </div>
   )

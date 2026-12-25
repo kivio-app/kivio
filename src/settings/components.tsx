@@ -361,11 +361,17 @@ export const Select = forwardRef<HTMLButtonElement, {
   return (
     <div className={`relative ${className}`}>
       {triggerLabel !== undefined ? (
-        <Button {...triggerProps} variant="ghost" size={size} className="max-w-full min-w-0" aria-label={ariaLabel} aria-labelledby={!ariaLabel ? rowLabelId : undefined}>
+        <button
+          {...triggerProps}
+          type="button"
+          className={`kv-btn ghost ${size === 'sm' ? 'sm' : ''} max-w-full min-w-0`.trim()}
+          aria-label={ariaLabel}
+          aria-labelledby={!ariaLabel ? rowLabelId : undefined}
+        >
           {triggerIcon && <span className="flex shrink-0 items-center">{triggerIcon}</span>}
           <span className="min-w-0 truncate">{triggerLabel}</span>
           <ChevronDown size={14} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
-        </Button>
+        </button>
       ) : triggerIcon ? (
         <IconButton {...triggerProps} size="sm" label={ariaLabel ?? displayLabel}>
           {triggerIcon}
@@ -627,7 +633,7 @@ export function TextArea({
   placeholder?: string
   rows?: number
   mono?: boolean
-  variant?: 'default' | 'plain'
+  variant?: 'default' | 'plain' | 'sheet'
   /** 设置后随内容增长，rows 为最小行数，maxRows 为上限。 */
   maxRows?: number
 } & Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'>) {
@@ -688,7 +694,7 @@ export function TextArea({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         rows={rows}
-        className={`kv-textarea custom-scrollbar ${variant === 'plain' ? 'plain' : ''} ${mono ? 'mono' : ''} ${className}`}
+        className={`kv-textarea custom-scrollbar ${variant === 'plain' ? 'plain' : variant === 'sheet' ? 'plain sheet' : ''} ${mono ? 'mono' : ''} ${className}`}
         style={props.style}
         data-tauri-drag-region="false"
         onContextMenu={(event) => {
@@ -894,11 +900,11 @@ export function PermissionItem({
   return (
     <div className="kv-row">
       <div className="kv-row-text flex items-center gap-2.5">
-        <span className={`relative flex h-2 w-2 shrink-0`}>
+        <span className="relative flex h-2 w-2 shrink-0">
           {!granted && (
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-50" />
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-warning opacity-50" />
           )}
-          <span className={`relative inline-flex rounded-full h-2 w-2 ${granted ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+          <span className={`relative inline-flex rounded-full h-2 w-2 ${granted ? 'bg-success' : 'bg-warning'}`} />
         </span>
         <div className="min-w-0">
           <p className="kv-row-label">{label}</p>
@@ -992,7 +998,7 @@ export function HotkeyInput({
           ) : value ? (
             <HotkeyDisplay hotkey={value} />
           ) : (
-            <span className="min-w-0 truncate text-[12px] leading-[19px] text-neutral-400 dark:text-neutral-500">
+            <span className="min-w-0 truncate text-[12px] leading-[19px] text-faint">
               {placeholder}
             </span>
           )}
@@ -1011,7 +1017,7 @@ export function HotkeyInput({
         </div>
         <Button
           onClick={onToggleRecording}
-          className={recording ? 'accent' : ''}
+          variant={recording ? 'accent' : 'default'}
           data-tauri-drag-region="false"
         >
           {recording ? recordingLabel : recordLabel}

@@ -90,21 +90,16 @@ export function AssistantPicker({
       <IconButton
         size="sm"
         shape="circle"
+        variant="ghost"
         disabled={disabled}
         onClick={() => setOpen((value) => !value)}
-        className={`focus-visible:ring-2 focus-visible:ring-neutral-300/60 dark:focus-visible:ring-neutral-600 ${
-          open
-            ? 'bg-neutral-200 text-neutral-700'
-            : currentAssistant
-              ? 'text-accent! hover:bg-neutral-100'
-              : 'text-neutral-500 hover:bg-neutral-100'
-        }`}
+        aria-pressed={open}
         aria-expanded={open}
         aria-haspopup="menu"
         label={assistantChipLabel}
         title={assistantChipLabel}
       >
-        <Award size={18} strokeWidth={1.75} />
+        <Award size={18} strokeWidth={1.75} className={currentAssistant ? 'text-accent' : undefined} />
       </IconButton>
       {open && (
         <div

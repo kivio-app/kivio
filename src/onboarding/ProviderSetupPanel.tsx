@@ -462,17 +462,18 @@ export function ProviderSetupPanel({ t, lang, settings, onChange }: ProviderSetu
             {testFeedback?.providerId === provider.id ? (
               <span className={`kv-tag ${testFeedback.ok ? 'ok' : 'danger'}`}>{testFeedback.message}</span>
             ) : null}
-            <IconButton
-              variant="danger"
-              size="xs"
-              className="onboarding-action-trailing"
-              onClick={() => setConfirmDelete(true)}
-              data-tauri-drag-region="false"
-              title={t.deleteProvider}
-              label={t.deleteProvider}
-            >
-              <Trash2 size={13} />
-            </IconButton>
+            <span className="onboarding-action-trailing inline-flex">
+              <IconButton
+                variant="danger"
+                size="xs"
+                onClick={() => setConfirmDelete(true)}
+                data-tauri-drag-region="false"
+                title={t.deleteProvider}
+                label={t.deleteProvider}
+              >
+                <Trash2 size={13} />
+              </IconButton>
+            </span>
           </div>
 
           {provider.enabledModels.length > 0 ? (

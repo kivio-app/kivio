@@ -177,10 +177,10 @@ export function BuiltinModelList({
     const isEnterTarget = enterTarget?.providerId === providerId && enterTarget.model === model
     // 收藏组里每行都是收藏，常亮的星标是重复信息，只在悬停时出现（用来取消收藏）。
     const starClass = isFav && !inFavorites
-      ? 'text-amber-500'
+      ? 'text-warning'
       : isFav
-        ? 'text-amber-500 opacity-0 focus-visible:opacity-100 group-hover:opacity-100'
-        : 'text-neutral-400 opacity-0 hover:text-amber-500 focus-visible:opacity-100 group-hover:opacity-100 dark:text-neutral-500'
+        ? 'text-warning opacity-0 focus-visible:opacity-100 group-hover:opacity-100'
+        : 'text-faint opacity-0 hover:text-warning focus-visible:opacity-100 group-hover:opacity-100'
     return (
       <div key={`${providerId}:${model}:${inFavorites ? 'fav' : 'grp'}`} className={modelRowClass(isEnterTarget, selected)}>
         <button
@@ -240,7 +240,7 @@ export function BuiltinModelList({
             {/* 吸顶组名：滚动时始终知道当前在哪个服务商下，底部也不会只露一个孤立组名。 */}
             <div className="sticky top-0 z-[1] flex h-8 items-end gap-1 bg-[var(--theme-surface)] px-2 pb-1.5 text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
               <span className="inline-flex min-w-0 items-center gap-1">
-                {section.favorite && <Star size={10} fill="currentColor" className="shrink-0 text-amber-500" />}
+                {section.favorite && <Star size={10} fill="currentColor" className="shrink-0 text-warning" />}
                 <span className="min-w-0 truncate">{section.title}</span>
               </span>
             </div>

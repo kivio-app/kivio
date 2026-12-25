@@ -1837,16 +1837,17 @@ export const Sidebar = memo(function Sidebar({
               onClick={newListedConversation}
             />
           </div>
-          <IconButton
-            size="md"
-            variant="ghost"
-            className="kv-nav-motion"
-            label={t.chatSearch}
-            aria-expanded={searchOpen}
-            onClick={() => onSearchOpenChange(true)}
-          >
-            <SearchNavIcon size={18} strokeWidth={1.75} />
-          </IconButton>
+          <span className="kv-nav-motion inline-flex shrink-0">
+            <IconButton
+              size="md"
+              variant="ghost"
+              label={t.chatSearch}
+              aria-expanded={searchOpen}
+              onClick={() => onSearchOpenChange(true)}
+            >
+              <SearchNavIcon size={18} strokeWidth={1.75} />
+            </IconButton>
+          </span>
         </div>
         <NavRow
           icon={<TasksIcon size={18} strokeWidth={1.75} />}
@@ -1922,19 +1923,20 @@ export const Sidebar = memo(function Sidebar({
           <>
             <div className={flatView ? 'flex items-center justify-between px-2 py-1' : 'flex flex-wrap items-center justify-between gap-y-1 px-2 pt-1.5'}>
               {flatView ? (
-                <Select
-                  className="min-w-0 flex-1"
-                  ariaLabel={t.chatSidebarScope}
-                  value={effectiveFlatScope}
-                  onChange={openFlatScope}
-                  options={flatScopeOptions}
-                  triggerLabel={flatScopeLabel}
-                  triggerIcon={flatProject
-                    ? <ProjectIcon workdir={flatProject.root_path ?? flatProject.rootPath} color={flatProject.color} name={flatProject.name} />
-                    : flatSet
-                      ? <Layers size={16} style={flatSet.color ? { color: flatSet.color } : undefined} />
-                      : undefined}
-                />
+                <div className="min-w-0 flex-1">
+                  <Select
+                    ariaLabel={t.chatSidebarScope}
+                    value={effectiveFlatScope}
+                    onChange={openFlatScope}
+                    options={flatScopeOptions}
+                    triggerLabel={flatScopeLabel}
+                    triggerIcon={flatProject
+                      ? <ProjectIcon workdir={flatProject.root_path ?? flatProject.rootPath} color={flatProject.color} name={flatProject.name} />
+                      : flatSet
+                        ? <Layers size={16} style={flatSet.color ? { color: flatSet.color } : undefined} />
+                        : undefined}
+                  />
+                </div>
               ) : (
               <div className="flex shrink-0 items-center gap-1 whitespace-nowrap text-[13px] font-semibold">
                 {([
@@ -1986,8 +1988,8 @@ export const Sidebar = memo(function Sidebar({
                   <IconButton
                     ref={sectionMenuButtonRef}
                     size="sm"
+                    variant="ghost"
                     onClick={openSectionMenu}
-                    className={sectionMenuAnchor ? 'bg-neutral-900/[0.06] text-neutral-600' : ''}
                     label={t.chatConversationListActions}
                     aria-haspopup="menu"
                     aria-expanded={sectionMenuAnchor !== null}

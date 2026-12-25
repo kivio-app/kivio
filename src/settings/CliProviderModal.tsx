@@ -1848,7 +1848,6 @@ export function CliProviderModal({
                       <IconButton
                         size="sm"
                         variant="ghost"
-                        className={model.id.trim() === nativeForm.defaultModel.trim() ? 'is-default' : ''}
                         label={model.id.trim() === nativeForm.defaultModel.trim()
                           ? t.externalAgentsOpenCodeCurrentDefault
                           : t.externalAgentsOpenCodeSetDefault}
@@ -1868,9 +1867,9 @@ export function CliProviderModal({
                     <IconButton
                       size="sm"
                       variant="ghost"
-                      className={expanded ? 'active' : ''}
                       label={t.externalAgentsPiModelAdvanced}
                       aria-expanded={expanded}
+                      aria-pressed={expanded}
                       onClick={() => setExpandedNativeModels((previous) => {
                         const next = new Set(previous)
                         if (next.has(idx)) next.delete(idx)

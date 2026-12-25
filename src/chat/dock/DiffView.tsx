@@ -75,7 +75,7 @@ function diffFileKey(file: DiffFile, index: number): string {
 function LineContent({ line, range }: { line: DiffLine; range?: [number, number] }) {
   if (!range) return <>{line.content || ' '}</>
   const [start, end] = range
-  const mark = line.type === 'add' ? 'rounded-[2px] bg-emerald-500/25' : 'rounded-[2px] bg-red-500/25'
+  const mark = line.type === 'add' ? 'rounded-[2px] bg-success/25' : 'rounded-[2px] bg-danger/25'
   return (
     <>
       {line.content.slice(0, start)}
@@ -215,39 +215,41 @@ function DiffFileCard({
 
         <div className="flex shrink-0 items-center gap-1">
           {primaryPath && (
-            <IconButton
-              size="xs"
-              variant="ghost"
-              label={copied ? t.chatMessageCopied : t.dockCopyPath}
-              className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-              onClick={() => void handleCopyPath()}
-            >
-              {copied ? <Check size={11} strokeWidth={2} /> : <Copy size={11} strokeWidth={1.85} />}
-            </IconButton>
+            <span className="inline-flex opacity-0 transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out focus-within:opacity-100 group-hover:opacity-100">
+              <IconButton
+                size="xs"
+                variant="ghost"
+                label={copied ? t.chatMessageCopied : t.dockCopyPath}
+                onClick={() => void handleCopyPath()}
+              >
+                {copied ? <Check size={11} strokeWidth={2} /> : <Copy size={11} strokeWidth={1.85} />}
+              </IconButton>
+            </span>
           )}
           {onOpenFile && !file.isDeleted && primaryPath && (
-            <IconButton
-              size="xs"
-              variant="ghost"
-              label={t.chatTurnOpenPreview}
-              className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-              onClick={() => onOpenFile(primaryPath)}
-            >
-              <Eye size={11} strokeWidth={1.85} />
-            </IconButton>
+            <span className="inline-flex opacity-0 transition-opacity duration-[var(--kv-dur-fast)] ease-kv-out focus-within:opacity-100 group-hover:opacity-100">
+              <IconButton
+                size="xs"
+                variant="ghost"
+                label={t.chatTurnOpenPreview}
+                onClick={() => onOpenFile(primaryPath)}
+              >
+                <Eye size={11} strokeWidth={1.85} />
+              </IconButton>
+            </span>
           )}
           {file.isNew && (
-            <span className="shrink-0 rounded bg-emerald-500/15 px-1 text-[10px] text-success">
+            <span className="shrink-0 rounded bg-success-soft px-1 text-[10px] text-success">
               {t.dockDiffNewFile}
             </span>
           )}
           {file.isDeleted && (
-            <span className="shrink-0 rounded bg-red-500/15 px-1 text-[10px] text-danger">
+            <span className="shrink-0 rounded bg-danger-soft px-1 text-[10px] text-danger">
               {t.dockDiffDeletedFile}
             </span>
           )}
           {file.isRenamed && !file.isNew && !file.isDeleted && (
-            <span className="shrink-0 rounded bg-sky-500/15 px-1 text-[10px] text-sky-700 dark:text-sky-300">
+            <span className="shrink-0 rounded bg-info-soft px-1 text-[10px] text-info">
               {t.dockDiffRenamedFile}
             </span>
           )}
@@ -269,7 +271,7 @@ function DiffFileCard({
           {file.hunks.map((hunk, hunkIndex) => (
             <div key={hunkIndex}>
               {/^@@ -\d/.test(hunk.header) && hunkIndex > 0 && (
-                <div className="bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300">
+                <div className="bg-info-soft px-2 py-0.5 font-mono text-[10px] text-info">
                   {hunk.header}
                 </div>
               )}
@@ -284,7 +286,7 @@ function DiffFileCard({
                         <div
                           className={
                             pair.left?.line.type === 'del'
-                              ? 'flex min-w-0 bg-red-500/10 text-red-900 dark:text-red-100'
+                              ? 'flex min-w-0 bg-danger/10 text-foreground'
                               : pair.left
                                 ? 'flex min-w-0 text-neutral-600'
                                 : 'flex min-w-0 bg-neutral-500/[0.04]'
@@ -293,7 +295,7 @@ function DiffFileCard({
                           <span
                             className={`w-8 shrink-0 select-none border-r pr-1 text-right tabular-nums ${
                               pair.left?.line.type === 'del'
-                                ? 'border-red-500/20 text-red-700/60 dark:text-red-300/50'
+                                ? 'border-danger/20 text-danger/65'
                                 : 'border-neutral-500/15 text-neutral-400/80 dark:text-neutral-500/80'
                             }`}
                           >
@@ -307,7 +309,7 @@ function DiffFileCard({
                         <div
                           className={
                             pair.right?.line.type === 'add'
-                              ? 'flex min-w-0 bg-emerald-500/10 text-emerald-900 dark:text-emerald-100'
+                              ? 'flex min-w-0 bg-success/10 text-foreground'
                               : pair.right
                                 ? 'flex min-w-0 text-neutral-600'
                                 : 'flex min-w-0 bg-neutral-500/[0.04]'
@@ -316,7 +318,7 @@ function DiffFileCard({
                           <span
                             className={`w-8 shrink-0 select-none border-r pr-1 text-right tabular-nums ${
                               pair.right?.line.type === 'add'
-                                ? 'border-emerald-500/20 text-emerald-700/60 dark:text-emerald-300/50'
+                                ? 'border-success/20 text-success/70'
                                 : 'border-neutral-500/15 text-neutral-400/80 dark:text-neutral-500/80'
                             }`}
                           >
@@ -337,16 +339,16 @@ function DiffFileCard({
                       key={lineIndex}
                       className={
                         line.type === 'add'
-                          ? 'flex bg-emerald-500/10 text-emerald-900 dark:text-emerald-100'
+                          ? 'flex bg-success/10 text-foreground'
                           : line.type === 'del'
-                            ? 'flex bg-red-500/10 text-red-900 dark:text-red-100'
+                            ? 'flex bg-danger/10 text-foreground'
                             : 'flex text-neutral-600'
                       }
                     >
                       <span
                         className={`w-8 shrink-0 select-none pr-1 text-right tabular-nums ${
                           line.type === 'del'
-                            ? 'text-red-700/60 dark:text-red-300/50'
+                            ? 'text-danger/65'
                             : 'text-neutral-400/80 dark:text-neutral-500/80'
                         }`}
                       >
@@ -355,9 +357,9 @@ function DiffFileCard({
                       <span
                         className={`w-8 shrink-0 select-none border-r pr-1.5 text-right tabular-nums ${
                           line.type === 'add'
-                            ? 'border-emerald-500/20 text-emerald-700/60 dark:text-emerald-300/50'
+                            ? 'border-success/20 text-success/70'
                             : line.type === 'del'
-                              ? 'border-red-500/20 text-red-700/60 dark:text-red-300/50'
+                              ? 'border-danger/20 text-danger/65'
                               : 'border-neutral-500/15 text-neutral-400/80 dark:text-neutral-500/80'
                         }`}
                       >
@@ -409,7 +411,7 @@ export function DiffView({
   return (
     <div className="flex flex-col gap-2">
       {truncated && (
-        <div className="rounded-md bg-amber-500/10 px-2 py-1.5 text-[11px] text-warning">
+        <div className="rounded-md bg-warning-soft px-2 py-1.5 text-[11px] text-warning">
           {t.dockDiffTruncated}
         </div>
       )}
@@ -747,7 +749,7 @@ export function DiffReviewPane({
               size="sm"
               variant="ghost"
               label={t.dockDiffFileTree}
-              className={treeOpen ? 'bg-neutral-500/12 text-foreground' : ''}
+              aria-pressed={treeOpen}
               onClick={() => setTreeOpen((prev) => !prev)}
             >
               <FolderTree size={13} strokeWidth={1.8} />
@@ -767,7 +769,7 @@ export function DiffReviewPane({
             size="sm"
             variant="ghost"
             label={layout === 'unified' ? t.dockDiffSplitView : t.dockDiffUnifiedView}
-            className={layout === 'split' ? 'bg-neutral-500/12 text-foreground' : ''}
+            aria-pressed={layout === 'split'}
             onClick={() => setLayout((prev) => (prev === 'unified' ? 'split' : 'unified'))}
           >
             {layout === 'split' ? <Columns2 size={13} strokeWidth={1.8} /> : <Rows3 size={13} strokeWidth={1.8} />}
@@ -776,7 +778,7 @@ export function DiffReviewPane({
             size="sm"
             variant="ghost"
             label={t.dockDiffWordWrap}
-            className={wordWrap ? 'bg-neutral-500/12 text-foreground' : ''}
+            aria-pressed={wordWrap}
             onClick={() => setWordWrap((prev) => !prev)}
           >
             <WrapText size={13} strokeWidth={1.8} />

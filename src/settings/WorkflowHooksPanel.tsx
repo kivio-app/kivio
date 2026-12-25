@@ -18,7 +18,7 @@ export function WorkflowHooksPanel({ lang }: { lang: Lang }) {
       : 'These hooks await results to inject context, deny tools or update arguments. Existing lifecycle hooks below remain notifications. Saved separately; applies on the next built-in Agent run.'}</p>
     <textarea className="kv-textarea mono custom-scrollbar" rows={10} aria-label={zh ? '工作流 Hook JSON' : 'Workflow hook JSON'} value={text} onChange={e => { setText(e.target.value); setSaved(false) }} disabled={busy} spellCheck={false} />
     {error && <ErrorNotice message={error} />}
-    {saved && <p role="status" className="text-xs text-green-600">{zh ? '已保存' : 'Saved'}</p>}
+    {saved && <p role="status" className="text-xs text-success">{zh ? '已保存' : 'Saved'}</p>}
     <Button disabled={busy || !text.trim()} onClick={() => { setBusy(true); setError(''); setSaved(false); void (async () => {
       try { await packageApi.saveHooks(JSON.parse(text)); setSaved(true) } catch (e) { setError(String(e)) } finally { setBusy(false) }
     })() }}>{zh ? '保存工作流 Hooks' : 'Save workflow hooks'}</Button>

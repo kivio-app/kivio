@@ -8,25 +8,25 @@
 [data-nav-motion="extensions"] { transform-origin: 17px 7px; }
 [data-nav-motion="media"] { transform-origin: 18.5px 5px; }
 /* Plugin changes state instead of moving: the corner module fills while hovered. */
-.kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="plugin"] { fill-opacity: 1; }
+:is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="plugin"] { fill-opacity: 1; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion] {
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion] {
     animation-duration: calc(var(--kv-dur-slow) * 2.5);
     animation-timing-function: var(--kv-ease-standard);
     animation-iteration-count: 1;
   }
   [data-nav-motion="plugin"] { transition: fill-opacity var(--kv-dur-slow) var(--kv-ease-standard); }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="compose"] { animation-name: kv-nav-compose; }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="search"] { animation-name: kv-nav-search; }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="automation"] { animation-name: kv-nav-automation; }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="extensions"] { animation-name: kv-nav-extensions; }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="tasks"],
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion^="notes"] { animation-name: kv-nav-draw; }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="notes-b"] { animation-delay: calc(var(--kv-dur-slow) * 1.2); animation-fill-mode: backwards; }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="agent"] { animation-name: kv-nav-blink; }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="knowledge"] { animation-name: kv-nav-page; }
-  .kv-nav-motion:is(:hover, :focus-visible):not(:disabled) [data-nav-motion="media"] { animation-name: kv-nav-sparkle; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="compose"] { animation-name: kv-nav-compose; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="search"] { animation-name: kv-nav-search; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="automation"] { animation-name: kv-nav-automation; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="extensions"] { animation-name: kv-nav-extensions; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="tasks"],
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion^="notes"] { animation-name: kv-nav-draw; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="notes-b"] { animation-delay: calc(var(--kv-dur-slow) * 1.2); animation-fill-mode: backwards; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="agent"] { animation-name: kv-nav-blink; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="knowledge"] { animation-name: kv-nav-page; }
+  :is(.kv-nav-motion:is(:hover, :focus-visible):not(:disabled), .kv-nav-motion > button:is(:hover, :focus-visible):not(:disabled)) [data-nav-motion="media"] { animation-name: kv-nav-sparkle; }
 }
 
 @keyframes kv-nav-compose { from { transform: rotate(0); } to { transform: rotate(90deg); } }

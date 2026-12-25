@@ -31,9 +31,11 @@ export class ChatErrorBoundary extends Component<ChatErrorBoundaryProps, ChatErr
             <p className="mt-2 break-all text-sm text-danger">
               {this.state.error.message}
             </p>
-            <Button className="mt-4" onClick={() => this.setState({ error: null })}>
-              重试
-            </Button>
+            <div className="mt-4 flex justify-center">
+              <Button onClick={() => this.setState({ error: null })}>
+                重试
+              </Button>
+            </div>
           </div>
         </div>
       )

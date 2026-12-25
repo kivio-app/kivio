@@ -201,20 +201,20 @@ export function checkAppStateEncapsulation(root) {
 
 export function checkLegacyLintCeilings(root) {
   const violations = []
-  if (LEGACY_SHADCN_RESTYLE_FILES.length > 53) {
+  if (LEGACY_SHADCN_RESTYLE_FILES.length > 0) {
     violations.push({
       kind: 'legacy_restyle_ceiling_exceeded',
       file: 'eslint.config.mjs',
       line: 1,
-      detail: `LEGACY_SHADCN_RESTYLE_FILES grew to ${LEGACY_SHADCN_RESTYLE_FILES.length} (max 53). Fix new files instead of allowlisting.`,
+      detail: `LEGACY_SHADCN_RESTYLE_FILES grew to ${LEGACY_SHADCN_RESTYLE_FILES.length} (max 0). Fix new files instead of allowlisting.`,
     })
   }
-  if (LEGACY_SHADCN_RAW_COLOR_FILES.length > 42) {
+  if (LEGACY_SHADCN_RAW_COLOR_FILES.length > 1) {
     violations.push({
       kind: 'legacy_raw_color_ceiling_exceeded',
       file: 'eslint.config.mjs',
       line: 1,
-      detail: `LEGACY_SHADCN_RAW_COLOR_FILES grew to ${LEGACY_SHADCN_RAW_COLOR_FILES.length} (max 42). Use semantic theme tokens instead of allowlisting.`,
+      detail: `LEGACY_SHADCN_RAW_COLOR_FILES grew to ${LEGACY_SHADCN_RAW_COLOR_FILES.length} (max 1). Use semantic theme tokens instead of allowlisting.`,
     })
   }
   for (const rel of [...new Set([...LEGACY_SHADCN_RESTYLE_FILES, ...LEGACY_SHADCN_RAW_COLOR_FILES])]) {

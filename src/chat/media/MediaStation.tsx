@@ -495,14 +495,15 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
             </button>)}
         </div>
         <span className="kv-media-bar-fill" />
-        <SearchInput
-          className="kv-media-search"
-          value={query}
-          onChange={setQuery}
-          clearLabel={text('清除搜索', 'Clear search')}
-          aria-label={text('搜索描述', 'Search prompts')}
-          placeholder={text('搜索创作描述…', 'Search prompts…')}
-        />
+        <div className="kv-media-search">
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            clearLabel={text('清除搜索', 'Clear search')}
+            aria-label={text('搜索描述', 'Search prompts')}
+            placeholder={text('搜索创作描述…', 'Search prompts…')}
+          />
+        </div>
         <IconButton size="sm" variant="ghost" label={text('刷新记录', 'Refresh')} onClick={refreshHistory} disabled={!desktop}><RefreshCw size={15} /></IconButton>
         <Button size="sm" variant="ghost" disabled={deleting || !deletableVisible.length} onClick={() => setMedia((state) => ({ ...state, selection: [...new Set([...state.selection, ...deletableVisible.map((job) => job.id)])] }))}>{text('全选当前结果', 'Select all filtered results')}</Button>
       </div>
@@ -574,19 +575,25 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
         </div>}
         <label className="kv-media-prompt-field">
           <span className="sr-only">{text('创作描述', 'Prompt')}</span>
-          <TextArea variant="plain" value={form.prompt} onChange={(prompt) => update({ prompt })} rows={2} maxRows={10} className="kv-media-prompt-input"
+          <TextArea variant="plain" value={form.prompt} onChange={(prompt) => update({ prompt })} rows={2} maxRows={10}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.currentTarget.form?.requestSubmit() } }}
             placeholder={form.kind === 'image' ? text('你想看见怎样的画面？描述主体、光线、风格，或从一张参考图开始…', 'What would you like to see? Describe the subject, light and style…') : text('让画面如何运动？描述动作、镜头与节奏，或添加一张首帧…', 'Describe the motion, camera and rhythm, or add a first frame…')} />
         </label>
         <div className="kv-media-toolbar">
           <IconButton size="sm" variant="ghost" label={form.kind === 'image' ? text('添加参考图（最多 4 张）', 'Add references (up to 4)') : text('添加首帧图片', 'Add first frame')} onClick={() => void pickReferences()} disabled={!desktop}><ImagePlus size={16} /></IconButton>
           <span className="kv-media-toolbar-sep" aria-hidden="true" />
-          <Select className="kv-media-provider" size="sm" triggerLabel={capableProviders.find((p) => p.id === form.providerId)?.name ?? text('供应商', 'Provider')} ariaLabel={text('供应商', 'Provider')} value={form.providerId} options={capableProviders.map((p) => ({ value: p.id, label: p.name }))} onChange={(providerId) => update({ providerId, model: '' })} />
-          <Select className="kv-media-model" size="sm" triggerLabel={form.model || text('模型', 'Model')} ariaLabel={text('模型', 'Model')} value={form.model} onChange={(model) => update({ model })}
-            options={modelChoices.map((model) => ({ value: model, label: model }))} />
+          <div className="kv-media-provider">
+            <Select size="sm" triggerLabel={capableProviders.find((p) => p.id === form.providerId)?.name ?? text('供应商', 'Provider')} ariaLabel={text('供应商', 'Provider')} value={form.providerId} options={capableProviders.map((p) => ({ value: p.id, label: p.name }))} onChange={(providerId) => update({ providerId, model: '' })} />
+          </div>
+          <div className="kv-media-model">
+            <Select size="sm" triggerLabel={form.model || text('模型', 'Model')} ariaLabel={text('模型', 'Model')} value={form.model} onChange={(model) => update({ model })}
+              options={modelChoices.map((model) => ({ value: model, label: model }))} />
+          </div>
           <span className="kv-media-toolbar-sep" aria-hidden="true" />
-          <Select className="kv-media-ratio" size="sm" triggerIcon={<RatioGlyph ratio={form.aspectRatio} />} triggerLabel={form.aspectRatio} ariaLabel={text('画幅', 'Aspect ratio')} value={form.aspectRatio} onChange={(aspectRatio) => update({ aspectRatio })} options={RATIOS.map((value) => ({ value, label: value }))} />
-          {form.kind === 'video' && <Select className="kv-media-duration" size="sm" triggerIcon={<Timer size={14} />} triggerLabel={`${form.duration} ${text('秒', 'sec')}`} ariaLabel={text('时长', 'Duration')} value={String(form.duration)} onChange={(duration) => update({ duration: Number(duration) })} options={[5, 10, 15].map((n) => ({ value: String(n), label: `${n} ${text('秒', 'sec')}` }))} />}
+          <div className="kv-media-ratio">
+            <Select size="sm" triggerIcon={<RatioGlyph ratio={form.aspectRatio} />} triggerLabel={form.aspectRatio} ariaLabel={text('画幅', 'Aspect ratio')} value={form.aspectRatio} onChange={(aspectRatio) => update({ aspectRatio })} options={RATIOS.map((value) => ({ value, label: value }))} />
+          </div>
+          {form.kind === 'video' && <div className="kv-media-duration"><Select size="sm" triggerIcon={<Timer size={14} />} triggerLabel={`${form.duration} ${text('秒', 'sec')}`} ariaLabel={text('时长', 'Duration')} value={String(form.duration)} onChange={(duration) => update({ duration: Number(duration) })} options={[5, 10, 15].map((n) => ({ value: String(n), label: `${n} ${text('秒', 'sec')}` }))} /></div>}
           <span className="kv-media-toolbar-fill" />
           {form.prompt.length > PROMPT_LIMIT - 1000 && <span className={`kv-media-counter${form.prompt.length > PROMPT_LIMIT ? ' is-over' : ''}`}>{form.prompt.length} / {PROMPT_LIMIT}</span>}
           {/* Like the chat composer's send key, generating is the composer's own control rather than a shared action button. */}

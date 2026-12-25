@@ -15,6 +15,7 @@ import { composerGoal } from '../subagents/goalPresentation'
 import { ChatTitlebar } from '../ChatTitlebar'
 import { usesNativeTitlebar } from '../platform'
 import { IconButton } from '../../components/Button'
+import { StatusBanner } from '../../components/StatusPill'
 import { ensureLocale, isLocaleLoaded, LangContext, useLocale, type Lang } from '../../components/i18n'
 import { getPopoutConversationId } from './popoutRoutes'
 import { PopoutTitlebar } from './PopoutTitlebar'
@@ -33,7 +34,7 @@ const MessageList = lazy(() => import('../MessageList').then((module) => ({
 function MessageListLoading() {
   return (
     <div className="chat-themed-surface flex flex-1 items-center justify-center">
-      <div className="h-5 w-5 animate-spin rounded-full border-2 border-neutral-300 border-t-neutral-800 dark:border-t-neutral-200" />
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-border-strong border-t-foreground" />
     </div>
   )
 }
@@ -100,19 +101,24 @@ function ChatPopoutBody({
           .replace('{event}', session.hookWarning.event)} · ${session.hookWarning.message}`
         return (
           <div className="flex items-center gap-2 px-4 pt-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-amber-50 px-2.5 py-1.5 text-[11px] leading-4 text-amber-700 dark:bg-amber-400/10 dark:text-amber-200">
-              <span className="min-w-0 flex-1 truncate whitespace-nowrap" title={hookText}>
+            <StatusBanner
+              tone="warning"
+              className="flex-1 px-2.5 py-1.5 text-[11px] leading-4"
+              action={
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  label={t.chatHookDismiss}
+                  onClick={session.dismissHookWarning}
+                >
+                  <X size={12} />
+                </IconButton>
+              }
+            >
+              <span className="block truncate whitespace-nowrap" title={hookText}>
                 {hookText}
               </span>
-              <IconButton
-                size="xs"
-                variant="ghost"
-                label={t.chatHookDismiss}
-                onClick={session.dismissHookWarning}
-              >
-                <X size={12} />
-              </IconButton>
-            </div>
+            </StatusBanner>
           </div>
         )
       })()}

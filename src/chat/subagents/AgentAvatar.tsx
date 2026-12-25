@@ -24,7 +24,7 @@ export const AgentAvatar = memo(function AgentAvatar({ agentId }: { agentId: str
   const color = main ? BLOB_BLUE : palette[(hash >>> 21) % palette.length]
   return <svg aria-hidden="true" width={20} height={20} viewBox="0 0 24 24" className="shrink-0">
     <path d={silhouette} fill={color} />
-    <g fill="white">
+    <g className="fill-blob-eye">
       <rect x="9.5" y="7.5" width="3.4" height="6.4" rx="1.7" transform="rotate(-34 11.2 10.7)" />
       <rect x="15" y="5.2" width="2.2" height="4.8" rx="1.1" transform="rotate(-34 16.1 7.6)" />
     </g>

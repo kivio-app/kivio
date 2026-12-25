@@ -208,9 +208,8 @@ export function ChatImageViewer({
             onClick={() => setZoom(1)}
             aria-label={t.chatImageZoomReset}
             title={t.chatImageZoomReset}
-            className="tabular-nums"
           >
-            {Math.round(zoom * 100)}%
+            <span className="tabular-nums">{Math.round(zoom * 100)}%</span>
           </Button>
           <IconButton
             size="sm"
