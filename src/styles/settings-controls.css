@@ -63,13 +63,6 @@ html[data-focus-source="keyboard"] .kv-btn.primary:focus-visible {
   padding: 1px;
   gap: 1px;
 }
-.kv-seg--pill {
-  border-color: transparent;
-  border-radius: 9999px;
-  padding: 2px;
-  gap: 2px;
-  background: var(--theme-surface-muted);
-}
 .kv-seg button {
   border: none;
   background: transparent;
@@ -87,26 +80,19 @@ html[data-focus-source="keyboard"] .kv-btn.primary:focus-visible {
     background-color var(--kv-dur-fast) var(--kv-ease-out),
     box-shadow var(--kv-dur-fast) var(--kv-ease-out);
 }
-.kv-seg--pill button {
-  border-radius: 9999px;
-  padding: 2px 12px;
-}
-.kv-seg button:hover:not(:disabled):not(.active):not([aria-selected="true"]):not([aria-current="page"]) {
+.kv-seg button:hover:not(:disabled):not(.active):not([aria-selected="true"]):not([aria-current="page"]):not([aria-pressed="true"]) {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 5%, transparent);
 }
 .kv-seg button:disabled { opacity: 0.5; cursor: not-allowed; }
-.kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"]) {
+.kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"], [aria-pressed="true"]) {
   background: var(--bg, var(--theme-surface));
   color: var(--text);
   box-shadow: 0 0 0 0.5px var(--border-strong, var(--theme-surface-border-strong)), var(--elevation-xs);
   font-weight: 500;
 }
-.kv-seg--pill button:is(.active, [aria-selected="true"], [aria-current="page"]) {
-  box-shadow: var(--elevation-xs);
-}
-.dark .kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"]),
-.kv[data-theme="dark"] .kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"]) {
+.dark .kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"], [aria-pressed="true"]),
+.kv[data-theme="dark"] .kv-seg button:is(.active, [aria-selected="true"], [aria-current="page"], [aria-pressed="true"]) {
   background: var(--bg-active, var(--theme-surface-active));
   box-shadow: 0 0 0 0.5px var(--border-strong, var(--theme-surface-border-strong)), var(--surface-rim);
 }
@@ -269,12 +255,8 @@ input[type="search"]::-webkit-search-decoration {
   -webkit-appearance: none;
   appearance: none;
 }
-.kv-input.mono,
-.kv-textarea.mono {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 12px;
-}
 .kv-textarea {
+  display: block;
   padding: 7px 9px;
   resize: none;
   line-height: 1.5;
@@ -282,7 +264,6 @@ input[type="search"]::-webkit-search-decoration {
 
 /* 无框正文编辑器：保留共享输入行为，适用于轻量浮层。 */
 .kv-textarea.plain {
-  display: block;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -305,6 +286,14 @@ input[type="search"]::-webkit-search-decoration {
   padding: 12px 14px;
   font-size: 12.5px;
   line-height: 1.625;
+}
+.kv-input.mono,
+.kv-textarea.mono {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.kv-textarea.sheet.mono {
+  font-size: 12.5px;
 }
 
 /* 搜索框（SearchInput）：左侧放大镜，有内容时右侧出现清除按钮。 */
@@ -419,6 +408,16 @@ input[type="search"]::-webkit-search-decoration {
   color: var(--text);
   cursor: default;
 }
+.kv-check--row {
+  display: flex;
+  width: 100%;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--kv-dur-fast) var(--kv-ease-out);
+}
+.kv-check--row:hover:not(:has(.kv-checkbox:disabled)) {
+  background: var(--bg-hover, var(--theme-surface-hover));
+}
 .kv-check:has(.kv-checkbox:disabled) {
   color: var(--text-muted);
   cursor: not-allowed;
@@ -505,13 +504,49 @@ input[type="search"]::-webkit-search-decoration {
   background: color-mix(in srgb, var(--text) 10%, transparent);
   transform: scale(0.95);
 }
+.kv-icon-btn:is([aria-pressed="true"], [aria-expanded="true"], .is-active):not(:disabled) {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+.kv-icon-btn:is([aria-pressed="true"], [aria-expanded="true"], .is-active):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  color: var(--text);
+}
+.kv-icon-btn:is([aria-pressed="true"], [aria-expanded="true"], .is-active):active:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 15%, transparent);
+}
+.kv-icon-btn.tone-accent:is([aria-pressed="true"], [aria-expanded="true"], .is-active):not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.kv-icon-btn.tone-accent:is([aria-pressed="true"], [aria-expanded="true"], .is-active):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--theme-surface));
+  color: var(--accent);
+}
+.kv-icon-btn.tone-success:not(:disabled),
+.kv-icon-btn.tone-success:hover:not(:disabled) {
+  color: var(--success);
+}
+.kv-icon-btn.tone-success:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+.kv-icon-btn.tone-warning:is([aria-pressed="true"], .is-active):not(:disabled) {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.kv-icon-btn.tone-warning:is([aria-pressed="true"], .is-active):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning) 18%, var(--theme-surface));
+  color: var(--warning);
+}
 .kv-icon-btn.danger:hover:not(:disabled) {
   background: var(--danger-soft);
   color: var(--danger);
 }
-.kv-icon-btn[aria-pressed="true"]:not(:disabled) {
-  background: var(--accent-soft);
-  color: var(--accent);
+.kv-drag-handle > .kv-icon-btn:not(:disabled) {
+  cursor: grab;
+}
+.kv-drag-handle > .kv-icon-btn:active:not(:disabled) {
+  cursor: grabbing;
 }
 .kv-icon-btn svg { width: 13px; height: 13px; }
 /* 尺寸/形状修饰（供 <IconButton> 使用）；无修饰时保持 22×22 基类给设置域既有用法 */
@@ -586,11 +621,19 @@ input[type="search"]::-webkit-search-decoration {
   background: color-mix(in srgb, var(--accent-hover) 88%, #000);
   border-color: color-mix(in srgb, var(--accent-hover) 88%, #000);
 }
-.kv-btn.accent,
-.kv-btn.accent:hover:not(:disabled) {
+.kv-btn.accent {
   border-color: var(--accent);
   color: var(--accent);
   background: var(--accent-soft);
+}
+.kv-btn.accent:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--theme-surface));
+}
+.kv-btn.shrinkable {
+  min-width: 0;
+  max-width: 100%;
 }
 .kv-btn.ghost {
   border-color: transparent;

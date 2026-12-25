@@ -309,7 +309,8 @@ export const ChatConversationPane = memo(function ChatConversationPane() {
                         <div className="chat-content-inset flex items-center gap-2 px-4 pt-2">
                           <StatusBanner
                             tone="warning"
-                            className="flex-1 px-2.5 py-1.5 text-[11px] leading-4"
+                            size="sm"
+                            className="flex-1"
                             action={
                               <IconButton
                                 size="xs"

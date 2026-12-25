@@ -14,9 +14,9 @@ html.macos .kv-market-scroll { padding-top: 22px; }
    Shared by Plugins, Tasks, Assistants, Media Studio, and Notes headers. */
 .kv-plugin-segments { display: inline-flex; align-items: center; flex: none; gap: 2px; padding: 2px; border-radius: 999px; background: var(--theme-surface-muted); }
 .kv-plugin-segment { display: inline-flex; align-items: center; justify-content: center; padding: 2px 11px; border: 0; border-radius: 999px; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--kv-text-sm); font-weight: 450; line-height: 20px; white-space: nowrap; cursor: pointer; transition: background-color var(--kv-dur-fast) var(--kv-ease-out), color var(--kv-dur-fast) var(--kv-ease-out), box-shadow var(--kv-dur-fast) var(--kv-ease-out); }
-.kv-plugin-segment:hover:not([aria-current="page"]):not([aria-selected="true"]) { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
-.kv-plugin-segment[aria-current="page"], .kv-plugin-segment[aria-selected="true"] { background: var(--theme-surface); color: var(--text); font-weight: 500; box-shadow: var(--elevation-xs); }
-.dark .kv-plugin-segment[aria-current="page"], .dark .kv-plugin-segment[aria-selected="true"] { background: var(--theme-surface-active); box-shadow: 0 0 0 0.5px var(--theme-surface-border-strong), var(--surface-rim); }
+.kv-plugin-segment:hover:not([aria-current="page"]):not([aria-selected="true"]):not([aria-pressed="true"]) { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
+.kv-plugin-segment:is([aria-current="page"], [aria-selected="true"], [aria-pressed="true"]) { background: var(--theme-surface); color: var(--text); font-weight: 500; box-shadow: var(--elevation-xs); }
+.dark .kv-plugin-segment:is([aria-current="page"], [aria-selected="true"], [aria-pressed="true"]) { background: var(--theme-surface-active); box-shadow: 0 0 0 0.5px var(--theme-surface-border-strong), var(--surface-rim); }
 .kv-plugin-segment:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 2px; }
 
 .kv-market-toolbar { display: flex; align-items: center; gap: 8px; flex: none; }
@@ -142,7 +142,6 @@ html.macos .kv-market-scroll { padding-top: 22px; }
 
 /* ===== Skill / MCP 页（PluginCenterParts）=====
    与插件页同一套语言：紧凑页头、二级标签、分组卡片、浅色轨道分段控件。 */
-.kv-plugin-segment[aria-pressed="true"] { background: var(--bg-input); color: var(--text); box-shadow: var(--shadow-sm); }
 .kv-plugin-segment-count { margin-left: 4px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
 
 .kv-center-tabs { display: flex; align-items: center; gap: 2px; margin-bottom: 16px; border-bottom: 1px solid var(--theme-surface-border); }

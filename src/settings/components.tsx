@@ -361,17 +361,18 @@ export const Select = forwardRef<HTMLButtonElement, {
   return (
     <div className={`relative ${className}`}>
       {triggerLabel !== undefined ? (
-        <button
+        <Button
           {...triggerProps}
-          type="button"
-          className={`kv-btn ghost ${size === 'sm' ? 'sm' : ''} max-w-full min-w-0`.trim()}
+          variant="ghost"
+          size={size}
+          shrink
           aria-label={ariaLabel}
           aria-labelledby={!ariaLabel ? rowLabelId : undefined}
         >
           {triggerIcon && <span className="flex shrink-0 items-center">{triggerIcon}</span>}
           <span className="min-w-0 truncate">{triggerLabel}</span>
           <ChevronDown size={14} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
-        </button>
+        </Button>
       ) : triggerIcon ? (
         <IconButton {...triggerProps} size="sm" label={ariaLabel ?? displayLabel}>
           {triggerIcon}
@@ -581,12 +582,24 @@ export const SearchInput = forwardRef<HTMLInputElement, {
  * 复选框：多选列表、批量选择与「同时执行某项」这类附加选项使用；即时生效的开关用 Toggle。
  * 方框直接绘制在原生 input 上（kv-checkbox），跟随主题强调色；行内已有 label 的列表可直接给 input 加该类。
  */
-export function Checkbox({ checked, onChange, disabled, indeterminate = false, children, className = '', ariaLabel, title }: {
+export function Checkbox({
+  checked,
+  onChange,
+  disabled,
+  indeterminate = false,
+  variant = 'inline',
+  children,
+  className = '',
+  ariaLabel,
+  title,
+}: {
   checked: boolean
   onChange: (v: boolean, event: React.ChangeEvent<HTMLInputElement>) => void
   disabled?: boolean
   /** 部分选中（全选框）；点击后由调用方决定下一状态。 */
   indeterminate?: boolean
+  /** row 铺满整行并带悬停底色（多选列表项），使整行空白区均属于原生 <label> 点击热区。 */
+  variant?: 'inline' | 'row'
   /** 标签文字；省略时须提供 ariaLabel。 */
   children?: ReactNode
   className?: string
@@ -598,7 +611,7 @@ export function Checkbox({ checked, onChange, disabled, indeterminate = false, c
     if (inputRef.current) inputRef.current.indeterminate = indeterminate
   }, [indeterminate])
   return (
-    <label className={`kv-check ${className}`.trim()} title={title} data-tauri-drag-region="false">
+    <label className={`kv-check ${variant === 'row' ? 'kv-check--row' : ''} ${className}`.trim()} title={title} data-tauri-drag-region="false">
       <input
         ref={inputRef}
         type="checkbox"

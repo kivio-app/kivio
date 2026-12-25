@@ -37,6 +37,22 @@
   --warn-soft: var(--warning-soft);
 }
 
+.kv[data-theme="dark"]:not(.dark *) {
+  --success: #34d399;
+  --on-success: #062c1e;
+  --success-soft: color-mix(in srgb, var(--success) 14%, var(--theme-surface));
+  --success-border: color-mix(in srgb, var(--success) 30%, var(--theme-surface-border));
+  --warning: #fbbf24;
+  --warning-soft: color-mix(in srgb, var(--warning) 13%, var(--theme-surface));
+  --warning-border: color-mix(in srgb, var(--warning) 30%, var(--theme-surface-border));
+  --info: #60a5fa;
+  --info-soft: color-mix(in srgb, var(--info) 14%, var(--theme-surface));
+  --info-border: color-mix(in srgb, var(--info) 30%, var(--theme-surface-border));
+  --pending: #a78bfa;
+  --pending-soft: color-mix(in srgb, var(--pending) 14%, var(--theme-surface));
+  --pending-border: color-mix(in srgb, var(--pending) 30%, var(--theme-surface-border));
+}
+
 .kv-window {
   width: 100%;
   height: 100%;

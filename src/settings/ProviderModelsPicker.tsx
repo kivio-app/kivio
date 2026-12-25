@@ -157,7 +157,6 @@ export function ProviderModelsPicker({
             onClick={() => setManualOpen((open) => !open)}
             data-tauri-drag-region="false"
             aria-expanded={manualOpen}
-            aria-pressed={manualOpen}
             label={labels.manualAddModel}
           >
             <Plus size={14} strokeWidth={2.25} />

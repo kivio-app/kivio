@@ -2,33 +2,15 @@ import type { HTMLAttributes, ReactNode } from 'react'
 
 export type StatusTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info'
 
-export function StatusDot({
-  tone = 'neutral',
-  className = '',
-}: {
-  tone?: StatusTone
-  className?: string
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      data-tone={tone}
-      className={`kv-status-dot ${className}`.trim()}
-    />
-  )
-}
-
 export function StatusPill({
   tone = 'neutral',
   size = 'md',
-  dot = false,
   className = '',
   children,
   ...props
 }: {
   tone?: StatusTone
   size?: 'sm' | 'md'
-  dot?: boolean
   children: ReactNode
 } & HTMLAttributes<HTMLSpanElement>) {
   const classes = [
@@ -41,7 +23,6 @@ export function StatusPill({
 
   return (
     <span data-tone={tone} className={classes} {...props}>
-      {dot && <StatusDot tone={tone} />}
       {children}
     </span>
   )
@@ -49,6 +30,7 @@ export function StatusPill({
 
 export function StatusBanner({
   tone = 'neutral',
+  size = 'md',
   flush = false,
   icon,
   action,
@@ -57,6 +39,7 @@ export function StatusBanner({
   ...props
 }: {
   tone?: StatusTone
+  size?: 'sm' | 'md'
   flush?: boolean
   icon?: ReactNode
   action?: ReactNode
@@ -64,6 +47,7 @@ export function StatusBanner({
 } & HTMLAttributes<HTMLDivElement>) {
   const classes = [
     'kv-status-banner',
+    size === 'sm' && 'kv-status-banner--sm',
     flush && 'kv-status-banner--flush',
     className,
   ]

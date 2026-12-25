@@ -43,7 +43,9 @@
   --color-accent-soft: var(--accent-soft);
   --color-accent-border: var(--accent-border);
   --color-on-accent: var(--text-onaccent);
+  --color-on-success: var(--on-success);
   --color-blob-eye: #ffffff;
+  --color-overlay-neutral: #787880;
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
   --color-danger-border: var(--danger-border);
@@ -199,9 +201,11 @@ html.windows body {
   --danger-border: color-mix(in srgb, var(--danger) 26%, var(--theme-surface-border));
   /* 成功 / 警告 / 信息软底随当前 --theme-surface 动态混色，暖纸/冷纸主题自动继承底色色温。 */
   --success: #059669;
+  --on-success: #ffffff;
   --success-soft: color-mix(in srgb, var(--success) 10%, var(--theme-surface));
   --success-border: color-mix(in srgb, var(--success) 26%, var(--theme-surface-border));
   --warning: #b45309;
+  --warn: var(--warning);
   --warning-soft: color-mix(in srgb, var(--warning) 10%, var(--theme-surface));
   --warning-border: color-mix(in srgb, var(--warning) 28%, var(--theme-surface-border));
   --info: #2563eb;
@@ -254,6 +258,7 @@ html.windows body {
   --accent-border: color-mix(in srgb, var(--accent) 34%, var(--theme-surface-border));
   --danger-border: color-mix(in srgb, var(--danger) 32%, var(--theme-surface-border));
   --success: #34d399;
+  --on-success: #062c1e;
   --success-soft: color-mix(in srgb, var(--success) 14%, var(--theme-surface));
   --success-border: color-mix(in srgb, var(--success) 30%, var(--theme-surface-border));
   --warning: #fbbf24;

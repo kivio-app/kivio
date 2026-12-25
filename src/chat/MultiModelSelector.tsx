@@ -106,14 +106,14 @@ function MultiModelSelectorBase({ value, onChange, placement = 'up' }: MultiMode
 
   return (
     <div ref={triggerRef} className="relative flex min-w-0 items-center gap-1" data-tauri-drag-region="false">
-      <span className={`inline-flex shrink-0${enabled ? ' chat-prompt-undo' : ''}`}>
+      <span className="inline-flex shrink-0">
         <IconButton
           size="sm"
           shape="circle"
           variant="ghost"
+          tone={enabled ? 'success' : 'default'}
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          aria-pressed={open}
           aria-haspopup="menu"
           label={t.chatMultiModelLabel.replace('{max}', String(MAX_REPLY_MODELS))}
         >
@@ -170,7 +170,7 @@ function MultiModelSelectorBase({ value, onChange, placement = 'up' }: MultiMode
                     type="button"
                     disabled={disabled}
                     onClick={() => toggle(provider.id, model)}
-                    className={`kv-menu-row ${
+                    className={`kv-menu-row kv-menu-option ${
                       checked
                         ? 'is-selected font-medium'
                         : disabled
@@ -181,7 +181,7 @@ function MultiModelSelectorBase({ value, onChange, placement = 'up' }: MultiMode
                     <span
                       className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
                         checked
-                          ? 'border-success bg-success text-on-accent'
+                          ? 'border-success bg-success text-on-success'
                           : 'border-border-strong'
                       }`}
                     >

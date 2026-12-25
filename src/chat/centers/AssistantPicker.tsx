@@ -93,7 +93,6 @@ export function AssistantPicker({
         variant="ghost"
         disabled={disabled}
         onClick={() => setOpen((value) => !value)}
-        aria-pressed={open}
         aria-expanded={open}
         aria-haspopup="menu"
         label={assistantChipLabel}

@@ -128,7 +128,7 @@ export function RetrievalTestPanel({ libraries }: { libraries: KnowledgeLibrary[
 
             {/* 查询 */}
             <div className="flex items-stretch gap-2">
-              <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-1">
                 <TextArea
                   value={query}
                   onChange={setQuery}

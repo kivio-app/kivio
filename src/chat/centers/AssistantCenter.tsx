@@ -865,14 +865,14 @@ export function AssistantCenter({
                     {mcpServers.length === 0 ? (
                       <div className="px-1.5 py-2 text-[12px] text-[var(--text-muted)]">{t.chatAssistantNoMcpConfigured}</div>
                     ) : mcpServers.map((server) => (
-                      <div key={server.id} className="flex w-full rounded px-1.5 py-1.5 hover:bg-[var(--theme-surface-hover)]">
-                        <Checkbox
-                          checked={draftMcpIds.includes(server.id)}
-                          onChange={() => updateDraft('mcp_server_ids', toggleId(draftMcpIds, server.id))}
-                        >
-                          <span className="block truncate">{server.name}</span>
-                        </Checkbox>
-                      </div>
+                      <Checkbox
+                        key={server.id}
+                        variant="row"
+                        checked={draftMcpIds.includes(server.id)}
+                        onChange={() => updateDraft('mcp_server_ids', toggleId(draftMcpIds, server.id))}
+                      >
+                        <span className="block truncate">{server.name}</span>
+                      </Checkbox>
                     ))}
                   </div>
                 </div>
@@ -885,14 +885,14 @@ export function AssistantCenter({
                     {skills.length === 0 ? (
                       <div className="px-1.5 py-2 text-[12px] text-[var(--text-muted)]">{t.chatAssistantNoAvailableSkills}</div>
                     ) : skills.map((skill) => (
-                      <div key={skill.id} className="flex w-full rounded px-1.5 py-1.5 hover:bg-[var(--theme-surface-hover)]">
-                        <Checkbox
-                          checked={draftSkillIds.includes(skill.id)}
-                          onChange={() => updateDraft('skill_ids', toggleId(draftSkillIds, skill.id))}
-                        >
-                          <span className="block truncate">{skill.name}</span>
-                        </Checkbox>
-                      </div>
+                      <Checkbox
+                        key={skill.id}
+                        variant="row"
+                        checked={draftSkillIds.includes(skill.id)}
+                        onChange={() => updateDraft('skill_ids', toggleId(draftSkillIds, skill.id))}
+                      >
+                        <span className="block truncate">{skill.name}</span>
+                      </Checkbox>
                     ))}
                   </div>
                 </div>
@@ -901,14 +901,14 @@ export function AssistantCenter({
                   <div className="custom-scrollbar max-h-48 space-y-1 overflow-y-auto rounded-lg border border-[var(--theme-surface-border)] bg-[var(--theme-surface-soft)] p-2">
                     {libraries.length === 0 && <div className="px-1.5 py-2 text-[12px] text-[var(--text-muted)]">{t.chatKnowledgeEmptyTitle}</div>}
                     {libraries.map((library) => (
-                      <div key={library.id} className="flex w-full rounded px-1.5 py-1.5 hover:bg-[var(--theme-surface-hover)]">
-                        <Checkbox
-                          checked={draftLibraryIds.includes(library.id)}
-                          onChange={() => updateDraft('knowledge_base_ids', toggleId(draftLibraryIds, library.id))}
-                        >
-                          <span className="block truncate">{library.name}</span>
-                        </Checkbox>
-                      </div>
+                      <Checkbox
+                        key={library.id}
+                        variant="row"
+                        checked={draftLibraryIds.includes(library.id)}
+                        onChange={() => updateDraft('knowledge_base_ids', toggleId(draftLibraryIds, library.id))}
+                      >
+                        <span className="block truncate">{library.name}</span>
+                      </Checkbox>
                     ))}
                   </div>
                 </div>

@@ -134,7 +134,7 @@ export function AnnotateToolbar({
           onClick={onCopy}
           className={`h-9 px-3.5 rounded-[10px] flex items-center gap-1.5 text-[13px] font-medium transition-[background-color,color,box-shadow,transform] active:scale-95 ${
             copied
-              ? 'bg-success text-on-accent'
+              ? 'bg-success text-on-success'
               : 'bg-neutral-900 text-neutral-50 hover:bg-neutral-700'
           }`}
         >

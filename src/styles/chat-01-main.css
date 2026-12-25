@@ -498,13 +498,10 @@
   box-shadow: var(--elevation-sm), 0 0 0 3px color-mix(in srgb, var(--success) 16%, transparent);
 }
 
-.chat-composer-shell[data-drag-active="true"] {
+.chat-composer-shell[data-drag-active="true"],
+.chat-composer-shell[data-drag-active="true"]:focus-within {
   border-color: var(--accent);
   box-shadow: var(--elevation-sm), 0 0 0 3px var(--accent-ring);
-}
-
-.chat-prompt-undo > .kv-icon-btn {
-  color: var(--success);
 }
 
 .chat-tool-preview-wrap > .kv-btn {
@@ -566,8 +563,6 @@
   }
 }
 
-.kv-icon-btn.is-prompt-optimizing,
-.kv-icon-btn.is-prompt-optimizing:disabled,
 .chat-prompt-optimizing > .kv-icon-btn,
 .chat-prompt-optimizing > .kv-icon-btn:disabled {
   opacity: 1;
@@ -589,8 +584,6 @@
     filter: none;
     transform: none;
   }
-  .kv-icon-btn.is-prompt-optimizing,
-  .kv-icon-btn.is-prompt-optimizing:disabled,
   .chat-prompt-optimizing > .kv-icon-btn,
   .chat-prompt-optimizing > .kv-icon-btn:disabled {
     animation: none;
@@ -2029,19 +2022,16 @@ button.chat-composer-status-item:hover {
   transition: background-color var(--kv-dur-instant) var(--kv-ease-out);
 }
 
-.kv-menu-item:hover:not(:disabled):not([aria-selected="true"]):not(.is-selected),
-.kv-menu-row:hover:not(:disabled):not([aria-selected="true"]):not(.is-selected) {
+.kv-menu-item:hover:not(:disabled):not([aria-selected="true"]):not(.is-selected) {
   background: color-mix(in srgb, var(--text) 4.5%, transparent);
 }
 
-.kv-menu-item:is([aria-selected="true"], .is-selected),
-.kv-menu-row:is([aria-selected="true"], .is-selected) {
+.kv-menu-item:is([aria-selected="true"], .is-selected) {
   background: color-mix(in srgb, var(--text) 7.5%, transparent);
   color: var(--text);
 }
 
-.kv-menu-item:disabled,
-.kv-menu-row:disabled {
+.kv-menu-item:disabled {
   opacity: 0.4;
   cursor: default;
 }
@@ -2054,7 +2044,7 @@ button.chat-composer-status-item:hover {
   color: var(--text-faint);
 }
 
-/* 只管尺寸与通用选中底色的菜单行：供自动补全、模型选择与列表弹窗复用。 */
+/* 只管几何尺寸的菜单行：供自动补全、模型选择与列表弹窗复用，不覆写调用方在 @layer utilities 中的配色与禁用态。 */
 .kv-menu-row {
   display: flex;
   width: 100%;
@@ -2065,8 +2055,6 @@ button.chat-composer-status-item:hover {
   border-radius: var(--radius-sm);
   font-size: var(--kv-text-sm);
   text-align: left;
-  color: var(--text);
-  transition: background-color var(--kv-dur-instant) var(--kv-ease-out);
 }
 
 /* 宽松一档：模型选择与 @ 实体补全这类需要逐行扫读的列表用 32px / 13px，普通操作菜单用 28px。 */
@@ -2074,6 +2062,19 @@ button.chat-composer-status-item:hover {
   min-height: 32px;
   padding: 0 10px;
   font-size: var(--kv-text-body);
+}
+
+/* 独立可选项（如 @ / / 补全与多模型下拉）显式叠加 .kv-menu-option，避免污染共享 .kv-menu-row 的既有调用方。 */
+.kv-menu-option {
+  color: var(--text);
+  transition: background-color var(--kv-dur-instant) var(--kv-ease-out);
+}
+.kv-menu-option:hover:not(:disabled):not([aria-selected="true"]):not(.is-selected) {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+}
+.kv-menu-option:is([aria-selected="true"], .is-selected) {
+  background: color-mix(in srgb, var(--text) 7.5%, transparent);
+  color: var(--text);
 }
 
 .kv-menu-item--danger {

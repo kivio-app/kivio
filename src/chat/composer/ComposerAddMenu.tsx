@@ -150,12 +150,12 @@ export function ComposerAddMenu({
         <IconButton
           size="sm"
           shape="circle"
+          active={active}
           label={t.chatComposerAdd}
           onClick={toggleMenu}
           disabled={disabled}
           tabIndex={-1}
           aria-expanded={openMenu}
-          aria-pressed={active || openMenu}
           aria-haspopup="menu"
         >
           <Plus size={18} strokeWidth={1.75} />

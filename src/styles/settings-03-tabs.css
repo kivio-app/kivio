@@ -545,17 +545,6 @@ html[data-focus-source="keyboard"] .kv-provider-card:focus-visible {
   justify-content: flex-end;
   gap: 2px;
 }
-.kv-native-model-row-actions .active {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-.kv-native-model-row-actions .is-default {
-  color: #b7791f;
-  background: color-mix(in srgb, #f6c453 14%, transparent);
-}
-.dark .kv-native-model-row-actions .is-default {
-  color: #f6c453;
-}
 .kv-native-model-advanced {
   margin: 10px 38px 1px 36px;
   padding-top: 10px;
@@ -2125,10 +2114,6 @@ html[data-focus-source="keyboard"] .kv-cli-entry:focus-visible {
   flex: 1;
   min-width: 0;
 }
-.kv-provider-preset-picker-toolbar .kv-icon-btn.is-active {
-  background: var(--bg-hover);
-  color: var(--text);
-}
 .kv-provider-preset-picker-body {
   min-height: 0;
   overflow-y: auto;
@@ -2206,11 +2191,6 @@ html[data-focus-source="keyboard"] .kv-cli-entry:focus-visible {
 .kv-model-picker-search {
   flex: 1;
   min-width: 0;
-}
-
-.kv-model-picker-toolbar .kv-icon-btn.is-active {
-  background: var(--bg-hover);
-  color: var(--text);
 }
 
 .kv-model-picker-manual {

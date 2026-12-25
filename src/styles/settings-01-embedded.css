@@ -85,10 +85,6 @@
   background: var(--bg);
 }
 
-.settings-embedded-header {
-  padding: 20px var(--settings-content-inset) 12px;
-}
-
 .settings-embedded-header .kv-page-title {
   font-size: var(--kv-text-title);
   font-weight: 650;

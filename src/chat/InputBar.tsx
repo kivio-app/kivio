@@ -2053,7 +2053,7 @@ export const InputBar = memo(function InputBar({
                         onMouseMove={() => hoverSuggestion(index)}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => selectSuggestion(item)}
-                        className="kv-menu-row kv-menu-row--lg"
+                        className="kv-menu-row kv-menu-row--lg kv-menu-option"
                       >
                         {item.bot ? (
                           <BotAvatar
@@ -2104,7 +2104,7 @@ export const InputBar = memo(function InputBar({
                       onMouseMove={() => hoverSuggestion(index)}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => selectSuggestion(item)}
-                      className="kv-menu-row"
+                      className="kv-menu-row kv-menu-option"
                     >
                       {item.isSkill ? (
                         <SkillIcon size={14} strokeWidth={1.85} className="shrink-0 text-[var(--text-muted)]" />
@@ -2351,11 +2351,12 @@ export const InputBar = memo(function InputBar({
               </div>
             )}
 
-            <span className={`inline-flex shrink-0${optimizing ? ' chat-prompt-optimizing' : ''}${canUndoOptimize ? ' chat-prompt-undo' : ''}`}>
+            <span className={`inline-flex shrink-0${optimizing ? ' chat-prompt-optimizing' : ''}`}>
               <IconButton
                 size="sm"
                 shape="circle"
                 variant="ghost"
+                tone={canUndoOptimize ? 'success' : 'default'}
                 label={
                   optimizing
                     ? t.chatOptimizePrompt
@@ -2423,7 +2424,7 @@ export const InputBar = memo(function InputBar({
                             aria-checked={active}
                             disabled={presetLocked && !active}
                             onClick={() => void pickPreset(option.value)}
-                            className={`kv-menu-row ${active ? 'is-selected' : ''} disabled:cursor-default disabled:opacity-50`}
+                            className={`kv-menu-row kv-menu-option ${active ? 'is-selected' : ''} disabled:cursor-default disabled:opacity-50`}
                           >
                             <span className="min-w-0 flex-1 leading-tight">
                               <span className="block truncate text-[12px] font-semibold">{option.label}</span>

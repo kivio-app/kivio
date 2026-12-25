@@ -2422,7 +2422,7 @@ function DefaultToolCallBlock({
           {hasDetails && <ChevronDown aria-hidden size={12} className={`shrink-0 text-neutral-400 transition-transform ${open ? 'rotate-180' : ''}`} />}
         </button>
         {canPreview ? (
-          <div className="chat-tool-preview-wrap min-w-0 shrink">
+          <div className="chat-tool-preview-wrap inline-flex min-w-0 shrink items-center">
             <Button
               variant="ghost"
               size="sm"

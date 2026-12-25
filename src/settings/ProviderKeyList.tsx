@@ -47,7 +47,7 @@ export function ProviderKeyList({ provider, t, lang, onUpdateProvider }: {
               transform: itemTransform(i),
               position: 'relative', zIndex: draggingId === ids[i] ? 1 : undefined,
             }}>
-              {rows.length > 1 && <span className="inline-flex shrink-0 touch-none cursor-grab"><IconButton size="xs" variant="ghost"
+              {rows.length > 1 && <span className="kv-drag-handle inline-flex shrink-0 touch-none"><IconButton size="xs" variant="ghost"
                 label={zh ? `调整 ${label} 优先级（拖动或按上下方向键）` : `Reorder ${label} (drag or use arrow keys)`}
                 onPointerDown={event => startDrag(event, ids[i], i)}
                 onKeyDown={event => {
