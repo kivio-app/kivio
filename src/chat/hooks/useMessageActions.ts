@@ -141,11 +141,9 @@ export function useMessageActions({
       return
     }
     try {
-      const { conversation, content, attachments } = await chatApi.rewindToMessage(
-        conv.id,
-        messageId,
-        revertWorkspace ? { revertWorkspace: true } : undefined,
-      )
+      const { conversation, content, attachments } = revertWorkspace
+        ? await chatApi.rewindToMessage(conv.id, messageId, { revertWorkspace: true })
+        : await chatApi.rewindToMessage(conv.id, messageId)
       if (applyConversationIfCurrent(conv.id, conversation)) {
         setAssistantStreamStatsByMessageId({})
         setStreamError('')

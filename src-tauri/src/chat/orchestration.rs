@@ -4811,7 +4811,8 @@ mod kivio_agent_delegation_tests {
         on_demand_defs.extend(Tool::native_tool_definitions());
         crate::chat::tool_on_demand::configure_tools(&mut on_demand_defs, true);
         let catalog_text = crate::chat::tool_on_demand::catalog(&on_demand_defs);
-        assert!(catalog_text.contains("delegate_task: Delegate an independent subagent task"));
+        assert!(!catalog_text.contains("delegate_task:"));
+        assert!(catalog_text.contains("orchestrator_capabilities:"));
         assert!(catalog_text
             .contains("create_threads: Create up to 20 standalone or background threads"));
     }

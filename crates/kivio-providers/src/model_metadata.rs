@@ -645,8 +645,8 @@ mod tests {
             ("claude-sonnet-5.99-synthetic", UpfrontOnly),
             ("claude-haiku-5.99-synthetic", Supported),
             ("kimi-k3.99-synthetic", Unsupported),
-            ("gpt-6.3-astra", Unsupported),
-            ("gpt-6.3-sol", Unsupported),
+            ("gpt-6.99-astra-synthetic", Unsupported),
+            ("gpt-6.99-sol-synthetic", Unsupported),
             ("gpt-5.9-codex-synthetic", Unsupported),
             ("gpt-5.9-pro-synthetic", Unsupported),
             ("totally-unknown-model-xyz-9999", Unknown),
@@ -658,6 +658,10 @@ mod tests {
                 "{model}"
             );
         }
+        assert_eq!(
+            thinking_capabilities_for_model(None, "gpt-6.3-astra").off_mode,
+            Unsupported
+        );
         // Prefix-matched `-codex` / `-pro` variants of `thinkingOff: true` base models
         // (such as `gpt-5.6`) must still forbid `"none"`.
         assert_eq!(

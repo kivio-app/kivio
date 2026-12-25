@@ -288,9 +288,11 @@ mod tests {
         let result =
             read_file(&workspace, &json!({ "path": file.to_string_lossy() })).expect("read");
         let canonical = fs::canonicalize(&file).expect("canonicalize temp file");
+        let expected = workspace_display_path(&workspace, &canonical);
         assert_eq!(result.content, "alpha\nbeta\n");
-        assert_eq!(result.path, canonical.to_string_lossy());
-        assert_eq!(result.resolved_path, canonical.to_string_lossy());
+        assert_eq!(result.path, expected);
+        assert_eq!(result.resolved_path, expected);
+        assert!(!result.path.starts_with(r"\\?\"));
         assert_eq!(result.total_lines, 2);
         assert_eq!(result.start_line, 1);
         assert_eq!(result.end_line, 2);

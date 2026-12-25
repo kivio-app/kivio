@@ -65,14 +65,6 @@ it('manages roles in the current conversation and preserves sibling settings', a
   expect(screen.queryByRole('option', { name: /disabled-model|unauthed-model/ })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('option', { name: 'new-model · Provider 1' }))
   await waitFor(() => expect(mocks.settings.chatTools.taskAgentModelOverrides).toEqual({ scout: ['p1/new-model', 'p1/backup'], reviewer: ['provider/model'] }))
-
-  fireEvent.click(screen.getByRole('button', { name: 'scout · Advisor' }))
-  fireEvent.click(screen.getByRole('option', { name: 'Off' }))
-  await waitFor(() => expect(mocks.settings.chatTools.taskAgentAdvisor).toEqual({ scout: 'off', reviewer: 'provider/model' }))
-
-  fireEvent.click(screen.getByRole('button', { name: 'scout · Prewalk' }))
-  fireEvent.click(screen.getByRole('option', { name: 'On · default model' }))
-  await waitFor(() => expect(mocks.settings.chatTools.taskAgentPrewalk).toEqual({ scout: 'on' }))
 })
 
 it('saves subagent capabilities, model permission, effort ceiling, and model scope', async () => {

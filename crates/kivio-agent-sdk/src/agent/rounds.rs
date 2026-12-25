@@ -514,9 +514,10 @@ pub(crate) async fn execute_tool_round_with_detector(
                 Err(_) => (declared_tool.clone(), tool_call),
             };
 
-        // Flush pending parallel calls before running `preflight` if this call duplicates an
-        // in-batch signature so duplicate parallel calls cannot bypass streak circuit breaking.
-        if !parallel_batch.is_empty() {
+        // Flush pending parallel calls before running `preflight` if this coding call duplicates an
+        // in-batch signature so duplicate parallel coding calls cannot bypass streak circuit breaking,
+        // while preserving full batch concurrency for generic/custom parallel-safe tools.
+        if LoopDetector::is_coding_tool(&resolved_tool.label.name) && !parallel_batch.is_empty() {
             let incoming_sig = LoopDetector::canonical_signature(
                 &resolved_tool.label.name,
                 &resolved_call.arguments,

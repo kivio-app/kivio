@@ -6977,7 +6977,11 @@ async fn legacy_round_limit_does_not_interrupt_tool_progress() {
         responses.push(MockResponse::Sse(
             planning_tool_call_sse_events()
                 .into_iter()
-                .map(|event| event.replace("call_read", &format!("call_read_{step}")))
+                .map(|event| {
+                    event
+                        .replace("call_read", &format!("call_read_{step}"))
+                        .replace("kivio-test.txt", &format!("kivio-test-{step}.txt"))
+                })
                 .collect(),
         ));
     }

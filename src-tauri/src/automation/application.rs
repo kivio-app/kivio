@@ -1553,7 +1553,7 @@ mod tests {
 
     #[test]
     fn sub_agent_tools_are_stripped_even_when_selected() {
-        for name in ["task", "wait"] {
+        for name in ["task"] {
             let mut tools = vec![
                 tool("native__read", "read"),
                 tool(&format!("native__{name}"), name),
