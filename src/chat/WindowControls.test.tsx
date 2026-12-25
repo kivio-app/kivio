@@ -6,7 +6,9 @@ type ResizeEvent = { payload: { width: number; height: number } }
 
 const native = vi.hoisted(() => ({
   maximized: false,
+  isMaximizedQueue: [] as Array<Promise<boolean>>,
   resizeHandlers: [] as Array<(event: ResizeEvent) => void>,
+  focusHandlers: [] as Array<(event: { payload: boolean }) => void>,
   toggle: vi.fn(),
 }))
 
@@ -19,14 +21,17 @@ vi.mock('../api/tauri', () => ({ api: {
 } }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
-    isMaximized: async () => native.maximized,
+    isMaximized: () => native.isMaximizedQueue.shift() ?? Promise.resolve(native.maximized),
     isFocused: async () => true,
     innerSize: async () => ({ width: 1280, height: 800 }),
     onResized: async (handler: (event: ResizeEvent) => void) => {
       native.resizeHandlers.push(handler)
       return () => { native.resizeHandlers = native.resizeHandlers.filter(cb => cb !== handler) }
     },
-    onFocusChanged: async () => () => {},
+    onFocusChanged: async (handler: (event: { payload: boolean }) => void) => {
+      native.focusHandlers.push(handler)
+      return () => { native.focusHandlers = native.focusHandlers.filter(cb => cb !== handler) }
+    },
   }),
 }))
 
@@ -45,7 +50,9 @@ async function renderControls() {
 beforeEach(() => {
   vi.useFakeTimers()
   native.maximized = false
+  native.isMaximizedQueue = []
   native.resizeHandlers = []
+  native.focusHandlers = []
   native.toggle.mockReset().mockImplementation(async () => {
     native.maximized = !native.maximized
     native.resizeHandlers.forEach(handler => handler({ payload: { width: 1280, height: 800 } }))
@@ -75,5 +82,39 @@ it('reflects native maximize events and switches back after restoring with the b
 it('shows restore immediately when opened in an already maximized window', async () => {
   native.maximized = true
   await renderControls()
+  expect(screen.getByRole('button', { name: '还原窗口' })).toBeVisible()
+})
+
+it('resyncs maximized state when a hidden window is refocused after reopen', async () => {
+  await renderControls()
+  expect(screen.getByRole('button', { name: '最大化' })).toBeVisible()
+
+  await act(async () => {
+    native.maximized = true
+    native.focusHandlers.forEach(handler => handler({ payload: true }))
+    await Promise.resolve()
+  })
+  expect(screen.getByRole('button', { name: '还原窗口' })).toBeVisible()
+})
+
+it('ignores a stale initial isMaximized=false response arriving after a newer focus sync', async () => {
+  let resolveInitialRead: (value: boolean) => void = () => {}
+  native.isMaximizedQueue = [
+    new Promise<boolean>(resolve => { resolveInitialRead = resolve }),
+    Promise.resolve(true),
+  ]
+
+  await renderControls()
+
+  await act(async () => {
+    native.focusHandlers.forEach(handler => handler({ payload: true }))
+    await Promise.resolve()
+  })
+  expect(screen.getByRole('button', { name: '还原窗口' })).toBeVisible()
+
+  await act(async () => {
+    resolveInitialRead(false)
+    await Promise.resolve()
+  })
   expect(screen.getByRole('button', { name: '还原窗口' })).toBeVisible()
 })

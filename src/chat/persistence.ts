@@ -32,6 +32,7 @@ export type ChatWindowGeometry = {
   height: number
   x?: number
   y?: number
+  maximized?: boolean
 }
 
 const CHAT_LAST_ROUTE_KEY = 'kivio-chat-last-route'
@@ -435,6 +436,9 @@ function normalizeChatWindowGeometry(
     next.x = Math.round(x)
     next.y = Math.round(y)
   }
+  if (parsed.maximized === true) {
+    next.maximized = true
+  }
   return next
 }
 
@@ -452,7 +456,9 @@ type LogicalRect = {
   height: number
 }
 
-function geometryHasPosition(geometry: ChatWindowGeometry): geometry is Required<ChatWindowGeometry> {
+function geometryHasPosition(
+  geometry: ChatWindowGeometry,
+): geometry is ChatWindowGeometry & { x: number; y: number } {
   return Number.isFinite(geometry.x) && Number.isFinite(geometry.y)
 }
 
@@ -462,6 +468,84 @@ function intersectsEnough(a: LogicalRect, b: LogicalRect): boolean {
   const right = Math.min(a.x + a.width, b.x + b.width)
   const bottom = Math.min(a.y + a.height, b.y + b.height)
   return right - left >= MIN_VISIBLE_GEOMETRY_EDGE && bottom - top >= MIN_VISIBLE_GEOMETRY_EDGE
+}
+
+function intersectionArea(a: LogicalRect, b: LogicalRect): number {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+  return width > 0 && height > 0 ? width * height : 0
+}
+
+function monitorPhysicalWorkAreaRect(monitor: tauriWindow.Monitor): LogicalRect {
+  return {
+    x: monitor.workArea.position.x,
+    y: monitor.workArea.position.y,
+    width: monitor.workArea.size.width,
+    height: monitor.workArea.size.height,
+  }
+}
+
+function monitorWorkAreaRect(monitor: tauriWindow.Monitor): LogicalRect {
+  const scaleFactor = monitor.scaleFactor || 1
+  return {
+    x: monitor.workArea.position.x / scaleFactor,
+    y: monitor.workArea.position.y / scaleFactor,
+    width: monitor.workArea.size.width / scaleFactor,
+    height: monitor.workArea.size.height / scaleFactor,
+  }
+}
+
+function findMonitorWorkAreaForPhysicalRect(
+  physicalRect: LogicalRect,
+  monitors: readonly tauriWindow.Monitor[],
+): LogicalRect | null {
+  let best: tauriWindow.Monitor | null = null
+  let bestArea = 0
+  for (const monitor of monitors) {
+    const area = intersectionArea(physicalRect, monitorPhysicalWorkAreaRect(monitor))
+    if (area > bestArea) {
+      bestArea = area
+      best = monitor
+    }
+  }
+  return best ? monitorWorkAreaRect(best) : null
+}
+
+const MAXIMIZED_POLLUTION_TOLERANCE = 16
+
+/** 识别升级前旧版（尚无 maximized 字段）在最大化态误写入的假全屏普通尺寸，仅一次性自愈。 */
+function isLegacyMaximizedPollutedGeometry(
+  geometry: ChatWindowGeometry,
+  workArea: LogicalRect,
+): boolean {
+  if (geometry.maximized === true) return false
+  const coversSize = (
+    geometry.width >= workArea.width - MAXIMIZED_POLLUTION_TOLERANCE
+    && geometry.height >= workArea.height - MAXIMIZED_POLLUTION_TOLERANCE
+  )
+  if (!coversSize) return false
+  if (!geometryHasPosition(geometry)) return true
+  return (
+    Math.abs(geometry.x - workArea.x) <= MAXIMIZED_POLLUTION_TOLERANCE
+    && Math.abs(geometry.y - workArea.y) <= MAXIMIZED_POLLUTION_TOLERANCE
+  )
+}
+
+function centeredGeometryInWorkArea(
+  baseWidth: number,
+  baseHeight: number,
+  workArea: LogicalRect,
+): ChatWindowGeometry {
+  const maxWidth = Math.max(CHAT_MIN_SIZE.width, Math.floor(workArea.width))
+  const maxHeight = Math.max(CHAT_MIN_SIZE.height, Math.floor(workArea.height))
+  const width = Math.min(Math.max(CHAT_MIN_SIZE.width, Math.round(baseWidth)), maxWidth)
+  const height = Math.min(Math.max(CHAT_MIN_SIZE.height, Math.round(baseHeight)), maxHeight)
+  return {
+    width,
+    height,
+    x: Math.round(workArea.x + Math.max(0, (workArea.width - width) / 2)),
+    y: Math.round(workArea.y + Math.max(0, (workArea.height - height) / 2)),
+  }
 }
 
 async function isChatGeometryOnAnyMonitor(geometry: ChatWindowGeometry): Promise<boolean> {
@@ -479,22 +563,13 @@ async function isChatGeometryOnAnyMonitor(geometry: ChatWindowGeometry): Promise
       height: geometry.height,
     }
 
-    return monitors.some((monitor) => {
-      const scaleFactor = monitor.scaleFactor || 1
-      const monitorRect: LogicalRect = {
-        x: monitor.workArea.position.x / scaleFactor,
-        y: monitor.workArea.position.y / scaleFactor,
-        width: monitor.workArea.size.width / scaleFactor,
-        height: monitor.workArea.size.height / scaleFactor,
-      }
-      return intersectsEnough(windowRect, monitorRect)
-    })
+    return monitors.some((monitor) => intersectsEnough(windowRect, monitorWorkAreaRect(monitor)))
   } catch {
     return true
   }
 }
 
-export function getRememberedChatGeometry(): ChatWindowGeometry {
+function readStoredChatGeometry(): ChatWindowGeometry | null {
   try {
     const rawGeometry = getLocalStorageItem(CHAT_WINDOW_GEOMETRY_KEY)
     if (rawGeometry) {
@@ -511,7 +586,11 @@ export function getRememberedChatGeometry(): ChatWindowGeometry {
   } catch {
     // fall through
   }
-  return CHAT_DEFAULT_SIZE
+  return null
+}
+
+export function getRememberedChatGeometry(): ChatWindowGeometry {
+  return readStoredChatGeometry() ?? CHAT_DEFAULT_SIZE
 }
 
 export function rememberChatGeometry(geometry: ChatWindowGeometry) {
@@ -525,26 +604,45 @@ export function rememberChatSize(width: number, height: number) {
   rememberChatGeometry({ ...current, width, height })
 }
 
-/** 在 show 之前恢复上次窗口尺寸与位置，避免先闪默认 1280×800 再跳变。 */
-export async function restoreChatWindowGeometry(win: Window): Promise<void> {
-  if (await win.isMaximized()) return
+/**
+ * 在 show 之前恢复上次普通态窗口尺寸与位置，避免先闪默认 1280×800 再跳变；
+ * 返回是否需要继续恢复为最大化状态（由调用方按平台安全顺序执行 maximize/show）。
+ */
+export async function restoreChatWindowGeometry(win: Window): Promise<{ maximized: boolean }> {
+  if (await win.isMaximized()) return { maximized: true }
 
   const geo = getRememberedChatGeometry()
+  const wantsMaximized = Boolean(geo.maximized)
   const canRestorePosition = !isWindows || await isChatGeometryOnAnyMonitor(geo)
   if (isWindows && !canRestorePosition) {
     forgetRememberedChatGeometry()
   }
 
-  await win.setSize(new tauriWindow.LogicalSize(geo.width, geo.height))
+  const restoreWidth = canRestorePosition ? geo.width : CHAT_DEFAULT_SIZE.width
+  const restoreHeight = canRestorePosition ? geo.height : CHAT_DEFAULT_SIZE.height
+  await win.setSize(new tauriWindow.LogicalSize(restoreWidth, restoreHeight))
   if (canRestorePosition && geometryHasPosition(geo)) {
-    await win.setPosition(new tauriWindow.LogicalPosition(geo.x!, geo.y!))
+    await win.setPosition(new tauriWindow.LogicalPosition(geo.x, geo.y))
   } else {
     await win.center()
   }
+  return { maximized: wantsMaximized }
 }
 
 export async function isChatWindowPlacementVisible(win: Window): Promise<boolean> {
   if (!isWindows) return true
+
+  try {
+    const [visible, minimized, maximized] = await Promise.all([
+      win.isVisible(),
+      win.isMinimized(),
+      win.isMaximized(),
+    ])
+    if (!visible || minimized) return false
+    if (maximized) return true
+  } catch {
+    return false
+  }
 
   const geometry = await snapshotChatWindowGeometry(win)
   if (!geometry || !geometryHasPosition(geometry)) return false
@@ -553,23 +651,93 @@ export async function isChatWindowPlacementVisible(win: Window): Promise<boolean
 
 export async function snapshotChatWindowGeometry(win: Window): Promise<ChatWindowGeometry | null> {
   try {
-    if (isWindows) {
-      const [visible, minimized] = await Promise.all([win.isVisible(), win.isMinimized()])
-      if (!visible || minimized) return null
-    }
+    const [visible, minimized, fullscreen] = await Promise.all([
+      win.isVisible(),
+      win.isMinimized(),
+      typeof win.isFullscreen === 'function' ? win.isFullscreen() : Promise.resolve(false),
+    ])
+    if (!visible || minimized || fullscreen) return null
 
-    const scaleFactor = await win.scaleFactor()
-    const [size, position] = await Promise.all([win.innerSize(), win.outerPosition()])
+    const [maximized, scaleFactor, size, position] = await Promise.all([
+      win.isMaximized(),
+      win.scaleFactor(),
+      win.innerSize(),
+      win.outerPosition(),
+    ])
     const logicalSize = size.toLogical(scaleFactor)
     const logicalPosition = position.toLogical(scaleFactor)
-    const geometry = normalizeChatWindowGeometry({
+    const liveGeometry = normalizeChatWindowGeometry({
       width: logicalSize.width,
       height: logicalSize.height,
       x: logicalPosition.x,
       y: logicalPosition.y,
     })
-    if (geometry && isWindows && !await isChatGeometryOnAnyMonitor(geometry)) return null
-    return geometry
+    if (!liveGeometry) return null
+
+    if (!maximized) {
+      if (isWindows && !await isChatGeometryOnAnyMonitor(liveGeometry)) return null
+      return liveGeometry
+    }
+
+    // 最大化时保留普通态还原尺寸/位置，只把 maximized 记为 true：
+    // 1. 不把全屏工作区尺寸覆盖进普通态，否则下次重开或点「还原」时会变成假最大化大窗；
+    // 2. 若在副屏直接最大化（或升级前已被旧版写入假全屏尺寸），直接在物理像素空间定位当前显示器，
+    //    避免多显示器不同 DPI 缩放率下伪逻辑坐标重叠选错屏幕。
+    const previous = readStoredChatGeometry()
+    let workArea: LogicalRect | null = null
+    if (
+      Number.isFinite(position.x)
+      && Number.isFinite(position.y)
+      && size.width > 0
+      && size.height > 0
+    ) {
+      try {
+        const monitors = await tauriWindow.availableMonitors()
+        if (monitors.length > 0) {
+          workArea = findMonitorWorkAreaForPhysicalRect(
+            {
+              x: position.x,
+              y: position.y,
+              width: size.width,
+              height: size.height,
+            },
+            monitors,
+          )
+        }
+      } catch {
+        workArea = null
+      }
+    }
+
+    if (previous) {
+      const previousIsPolluted = workArea
+        ? isLegacyMaximizedPollutedGeometry(previous, workArea)
+        : false
+      const previousOnSameMonitor = !workArea || (
+        geometryHasPosition(previous)
+        && intersectsEnough(
+          { x: previous.x, y: previous.y, width: previous.width, height: previous.height },
+          workArea,
+        )
+      )
+      if (!previousIsPolluted && previousOnSameMonitor) {
+        return { ...previous, maximized: true }
+      }
+      if (workArea) {
+        const baseWidth = previousIsPolluted ? CHAT_DEFAULT_SIZE.width : previous.width
+        const baseHeight = previousIsPolluted ? CHAT_DEFAULT_SIZE.height : previous.height
+        return { ...centeredGeometryInWorkArea(baseWidth, baseHeight, workArea), maximized: true }
+      }
+      return { ...previous, maximized: true }
+    }
+
+    if (workArea) {
+      return {
+        ...centeredGeometryInWorkArea(CHAT_DEFAULT_SIZE.width, CHAT_DEFAULT_SIZE.height, workArea),
+        maximized: true,
+      }
+    }
+    return { ...CHAT_DEFAULT_SIZE, maximized: true }
   } catch {
     return null
   }

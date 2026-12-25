@@ -183,40 +183,54 @@ export function ChatWindowHost({ children, translucentSidebar }: ChatWindowHostP
     if (!isTauriRuntime() || usesNativeTitlebar) return
 
     let cancelled = false
-    let unlisten: (() => void) | undefined
+    let generation = 0
+    const stops: Array<() => void> = []
     let timer: ReturnType<typeof setTimeout> | undefined
 
     const syncMaximized = async () => {
+      const gen = ++generation
       try {
         const next = await getCurrentWindow().isMaximized()
-        if (!cancelled) setMaximized(next)
+        if (!cancelled && gen === generation) setMaximized(next)
       } catch {
         // ignore
       }
     }
 
     const setup = async () => {
-      await syncMaximized()
+      const win = getCurrentWindow()
+      // 先挂监听再做首次快照，避免窗口在首次 isMaximized() 往返期间完成 maximize() 导致漏同步。
       // resize 事件在拖动伸缩时高频触发；isMaximized() 是一次 IPC 往返。只在伸缩停止后查一次，
       // 避免每帧 IPC 洪流拖慢窗口伸缩。最大化/还原是离散动作，延迟 ~150ms 更新圆角无感知。
-      const handler = await getCurrentWindow().onResized(() => {
+      const stopResize = await win.onResized(() => {
         if (timer !== undefined) clearTimeout(timer)
         timer = setTimeout(() => {
           void syncMaximized()
         }, 150)
       })
       if (cancelled) {
-        handler()
-      } else {
-        unlisten = handler
+        stopResize()
+        return
       }
+      stops.push(stopResize)
+
+      const stopFocus = await win.onFocusChanged(({ payload }) => {
+        if (payload) void syncMaximized()
+      })
+      if (cancelled) {
+        stopFocus()
+        return
+      }
+      stops.push(stopFocus)
+
+      await syncMaximized()
     }
 
     void setup()
     return () => {
       cancelled = true
       if (timer !== undefined) clearTimeout(timer)
-      unlisten?.()
+      stops.forEach(stop => stop())
     }
   }, [])
 
