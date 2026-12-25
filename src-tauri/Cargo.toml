@@ -1,7 +1,7 @@
 # Kivio Rust 后端 Cargo 配置
 [package]
 name = "kivio"
-version = "4.1.0"
+version = "4.2.0"
 description = "Kivio Desktop - AI Agent & Coding CLI Workbench for macOS/Windows"
 authors = ["ZM"]
 license = "MIT"

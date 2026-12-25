@@ -2,6 +2,7 @@ import { createElement, type ReactNode } from 'react'
 import { whatsNew408 } from './WhatsNew408'
 import { whatsNew409 } from './WhatsNew409'
 import { whatsNew410 } from './WhatsNew410'
+import { whatsNew420 } from './WhatsNew420'
 import type { Lang } from '../../components/i18n'
 import type { SettingsTab } from '../../settings/public/tabs'
 import {
@@ -230,6 +231,7 @@ const FLAGSHIP_POST_4_0_6_HIGHLIGHT: ReleaseHighlightEntry = {
  * 发版前须按 `AGENTS.md` 与 `docs/RELEASE_PACKAGING.md` 先向用户确认本次版本是否制作弹窗。
  */
 export const RELEASE_HIGHLIGHTS: ReleaseHighlightEntry[] = [
+  whatsNew420,
   whatsNew410,
   whatsNew409,
   whatsNew408,
@@ -289,4 +291,4 @@ export function findPendingReleaseHighlight(
   return null
 }
 
-export const PREVIEW_RELEASE_HIGHLIGHT: ReleaseHighlightEntry = whatsNew410
+export const PREVIEW_RELEASE_HIGHLIGHT: ReleaseHighlightEntry = whatsNew420
