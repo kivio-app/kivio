@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use kivio_agent_sdk::model::types::ModelArtifact as ChatToolArtifact;
+use kivio_host_core::settings::SessionModel;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{self, ChatRunEvent, ChatRunRecoveryMetadata, ChatRunSnapshot};
@@ -28,6 +29,8 @@ struct Header {
     message_id: String,
     user_message_id: Option<String>,
     group: Option<ChatRunRecoveryMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection_id: Option<String>,
     provider_id: String,
     model: String,
     #[serde(default)]
@@ -71,18 +74,71 @@ impl StreamJournal {
         snapshot: ChatRunSnapshot,
         on_failure: impl FnOnce(String) + Send + 'static,
     ) -> Result<Self, String> {
+        Self::new_with_model(app, conversation, snapshot, None, on_failure)
+    }
+
+    /// 调用方传入本次运行的身份。兼容入口按运行时读取会话配置。
+    pub fn new_with_model(
+        app: &dyn ChatDataRoot,
+        conversation: &Conversation,
+        snapshot: ChatRunSnapshot,
+        selection: Option<SessionModel<'_>>,
+        on_failure: impl FnOnce(String) + Send + 'static,
+    ) -> Result<Self, String> {
         let path = journal_path(app, &conversation.id, &snapshot.message_id)?;
+        let runtime = &conversation.agent_runtime;
+        let cli_provider = runtime
+            .external_agent_id
+            .as_deref()
+            .filter(|_| runtime.is_external())
+            .map(|id| format!("cli:{id}"));
+        let user = conversation
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "user");
+        let selection = selection.or_else(|| {
+            let turn = &user?.turn_model.as_deref()?.current;
+            if snapshot.recovery.is_some() {
+                return None;
+            }
+            match cli_provider.as_deref() {
+                Some(provider_id) if turn.provider == provider_id => Some(SessionModel {
+                    provider_id,
+                    model: turn.model.as_deref().unwrap_or_default(),
+                    connection_id: None,
+                }),
+                None if !turn.provider.starts_with("cli:") => Some(SessionModel {
+                    provider_id: &turn.provider,
+                    model: turn.model.as_deref()?,
+                    connection_id: turn.connection_id.as_deref(),
+                }),
+                _ => None,
+            }
+        });
+        let selection = selection.unwrap_or_else(|| match cli_provider.as_deref() {
+            Some(provider_id) => SessionModel {
+                provider_id,
+                model: runtime
+                    .external_model
+                    .as_deref()
+                    .filter(|id| *id != "default")
+                    .unwrap_or_default(),
+                connection_id: None,
+            },
+            None => SessionModel {
+                provider_id: &conversation.provider_id,
+                model: &conversation.model,
+                connection_id: conversation.connection_id.as_deref(),
+            },
+        });
         let header = Header {
+            connection_id: selection.connection_id.map(str::to_owned),
             message_id: snapshot.message_id.clone(),
-            user_message_id: conversation
-                .messages
-                .iter()
-                .rev()
-                .find(|m| m.role == "user")
-                .map(|m| m.id.clone()),
+            user_message_id: user.map(|m| m.id.clone()),
             group: snapshot.recovery.clone(),
-            provider_id: conversation.provider_id.clone(),
-            model: conversation.model.clone(),
+            provider_id: selection.provider_id.to_owned(),
+            model: selection.model.to_owned(),
             started_at: chrono::Utc::now().timestamp_millis(),
         };
         Ok(Self {
@@ -627,10 +683,13 @@ impl RecoveredStream {
                 group,
                 &header.provider_id,
                 &header.model,
+                header.connection_id.as_deref(),
             )
             .map(|offset| after + offset)
         });
-        let group = header.group.map(|g| (g.group_id, g.provider_id, g.model));
+        let group = header
+            .group
+            .map(|g| (g.group_id, g.provider_id, g.model, g.connection_id));
         let mut recovered = crate::host::host().build_recovered_assistant_message(
             header.message_id,
             content,
@@ -644,8 +703,13 @@ impl RecoveredStream {
         recovered.model_messages.clear();
         recovered.api_messages.clear();
         recovered.timestamp = header.started_at / 1000;
+        if recovered.group_id.is_none() {
+            recovered.connection_id = header.connection_id;
+        }
         recovered.provider_id.get_or_insert(header.provider_id);
-        recovered.model.get_or_insert(header.model);
+        if !header.model.is_empty() {
+            recovered.model.get_or_insert(header.model);
+        }
 
         if let Some(index) = existing_index {
             crate::host::host()
@@ -676,8 +740,17 @@ impl RecoveredStream {
             let existing = &mut conversation.messages[index];
             if recovered.group_id.is_some() {
                 existing.group_id = recovered.group_id;
+            }
+            if recovered
+                .provider_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("cli:"))
+                || recovered.connection_id.is_some()
+                || existing.connection_id.is_none()
+            {
                 existing.provider_id = recovered.provider_id;
                 existing.model = recovered.model;
+                existing.connection_id = recovered.connection_id;
             }
             existing.stream_outcome = recovered.stream_outcome;
             existing.content = recovered.content;
@@ -731,6 +804,7 @@ fn restore_added_model_group(
     group: &ChatRunRecoveryMetadata,
     provider_id: &str,
     model: &str,
+    connection_id: Option<&str>,
 ) -> Option<usize> {
     let is_subagent_report =
         |m: &ChatMessage| m.irc_message.is_some() || m.id.starts_with("subagent-result-");
@@ -759,6 +833,12 @@ fn restore_added_model_group(
         }
         if sibling.model.is_none() {
             sibling.model = Some(model.to_owned());
+        }
+        if sibling.connection_id.is_none()
+            && sibling.provider_id.as_deref() == Some(provider_id)
+            && sibling.model.as_deref() == Some(model)
+        {
+            sibling.connection_id = connection_id.map(str::to_owned);
         }
     }
     Some(end)
@@ -1029,6 +1109,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("conv_test.msg_test.stream.sqlite3");
         let header = Header {
+            connection_id: None,
             message_id: "msg_test".into(),
             user_message_id: Some("msg_user".into()),
             group: None,
@@ -1139,6 +1220,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("conv_test.msg_test.stream.sqlite3");
         let header = Header {
+            connection_id: None,
             message_id: "msg_test".into(),
             user_message_id: Some("msg_user".into()),
             group: None,
@@ -1235,10 +1317,12 @@ mod tests {
             arm_index: 1,
             provider_id: "provider_b".into(),
             model: "model_b".into(),
+            connection_id: Some("key-b".into()),
         };
         let snapshot =
             protocol::empty_run_snapshot("conv_test", "run", "msg_second", 1, Some(group.clone()));
         let header = Header {
+            connection_id: Some("key-a".into()),
             message_id: "msg_second".into(),
             user_message_id: Some("msg_user".into()),
             group: Some(group),
@@ -1278,6 +1362,14 @@ mod tests {
             interrupted.messages[1].group_id
         );
         assert_eq!(interrupted.messages[2].content, "second");
+        assert_eq!(
+            interrupted.messages[1].connection_id.as_deref(),
+            Some("key-a")
+        );
+        assert_eq!(
+            interrupted.messages[2].connection_id.as_deref(),
+            Some("key-b")
+        );
         let selected_answer = |conversation: &Conversation| {
             conversation
                 .builtin_history
@@ -1338,6 +1430,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("conv_test.msg_long.stream.sqlite3");
         let header = Header {
+            connection_id: None,
             message_id: "msg_long".into(),
             user_message_id: Some("msg_user".into()),
             group: None,

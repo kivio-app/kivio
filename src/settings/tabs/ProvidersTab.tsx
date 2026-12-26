@@ -1,9 +1,8 @@
 import { providerAuthenticationReady } from '../../api/tauri'
 import { ArrowDownAZ, ArrowLeft, Heart, Plus, RefreshCw, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { Toggle, Input, SearchInput } from '../components'
-import { useModalEscape } from '../useModalEscape'
+import { Modal } from '../../components/Modal'
+import { Toggle, Input, SearchInput } from '../public/controls'
 import { Button, IconButton } from '../../components/Button'
 import { ProviderSortableList } from '../ProviderSortableList'
 import { ProviderIcon, PROVIDER_PICKER_KEYS } from '../../components/ModelIcon'
@@ -34,8 +33,8 @@ interface ProvidersTabProps {
   onOpenModelPicker: (id: string) => void
   onFetchModels: (id: string) => Promise<boolean>
   onOpenModelTest: (id: string) => void
-  onOpenModelDrawer: (target: { providerId: string; model: string }) => void
-  onRemoveEnabledModel: (providerId: string, model: string) => void
+  onOpenModelDrawer: (target: { providerId: string; model: string; connectionId?: string }) => void
+  onRemoveEnabledModel: (providerId: string, model: string, connectionId?: string) => void
 }
 
 function matchesQuery(query: string, ...fields: string[]): boolean {
@@ -105,8 +104,6 @@ export function ProvidersTab({
     setPresetQuery('')
     setPresetSortAz(false)
   }
-
-  useModalEscape(closeAdd, addOpen)
 
   // 添加后直接进详情填密钥：记下现有 id，等外壳选中新建的那一条（见上面的 effect）。
   const addThenOpen = (add: () => void) => {
@@ -306,100 +303,86 @@ export function ProvidersTab({
         )}
       </section>
 
-      {addOpen && createPortal(
-        <div
-          className="kv-modal-backdrop kv-modal-backdrop--portal"
-          data-own-escape
-          data-tauri-drag-region="false"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) closeAdd()
-          }}
-        >
-          <div
-            className="kv kv-modal kv-provider-preset-picker"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="kv-provider-add-title"
-            data-tauri-drag-region="false"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="kv-provider-preset-picker-header">
-              <div className="kv-provider-preset-picker-heading">
-                <h3 id="kv-provider-add-title" className="kv-provider-preset-picker-title">
-                  {t.addProvider}
-                </h3>
-                <p className="kv-provider-preset-picker-hint">{t.presetProvidersHint}</p>
-              </div>
-              <IconButton
-                size="xs"
-                onClick={closeAdd}
-                data-tauri-drag-region="false"
-                label={zh ? '关闭' : 'Close'}
-              >
-                <X size={14} />
-              </IconButton>
-            </div>
-            <div className="kv-provider-preset-picker-toolbar">
-              <SearchInput
-                className="kv-provider-preset-picker-search"
-                value={presetQuery}
-                onChange={setPresetQuery}
-                placeholder={t.presetProvidersSearch}
-                aria-label={t.presetProvidersSearch}
-                clearLabel={t.dialogClear}
-                autoFocus
-              />
-              <IconButton
-                size="sm"
-                onClick={() => setPresetSortAz((on) => !on)}
-                data-tauri-drag-region="false"
-                aria-pressed={presetSortAz}
-                label={t.presetSortAz}
-              >
-                <ArrowDownAZ size={14} />
-              </IconButton>
-            </div>
-            <div className="kv-provider-preset-picker-body custom-scrollbar">
-              <button
-                type="button"
-                className="kv-provider-preset-tile is-custom"
-                onClick={() => addThenOpen(onAddProvider)}
-                data-tauri-drag-region="false"
-              >
-                <Plus size={16} strokeWidth={2.25} />
-                <span className="kv-provider-preset-tile-name">{t.presetCustom}</span>
-              </button>
-              {presetMatches.map((preset) => (
-                <button
-                  key={preset.name}
-                  type="button"
-                  className="kv-provider-preset-tile"
-                  title={preset.baseUrl}
-                  onClick={() => addThenOpen(() => onAddProviderFromPreset(preset))}
-                  data-tauri-drag-region="false"
-                >
-                  <ProviderIcon name={preset.name} baseUrl={preset.baseUrl} size={18} />
-                  <span className="kv-provider-preset-tile-name">{preset.label?.[lang] ?? preset.name}</span>
-                  {preset.sponsored ? (
-                    <Heart
-                      size={12}
-                      strokeWidth={2}
-                      fill="currentColor"
-                      className="kv-provider-preset-tile-heart"
-                      aria-label={t.presetSponsored}
-                    />
-                  ) : null}
-                </button>
-              ))}
-              {presetMatches.length === 0 && (
-                <p className="kv-provider-preset-picker-empty">{t.presetNoSearchResults}</p>
-              )}
-            </div>
-            <p className="kv-provider-preset-picker-foot">{t.presetCustomHint}</p>
+      <Modal
+        open={addOpen}
+        onClose={closeAdd}
+        className="kv-provider-preset-picker"
+        ariaLabelledBy="kv-provider-add-title"
+        initialFocusSelector=".kv-provider-preset-picker-search input"
+      >
+        <div className="kv-provider-preset-picker-header">
+          <div className="kv-provider-preset-picker-heading">
+            <h3 id="kv-provider-add-title" className="kv-provider-preset-picker-title">
+              {t.addProvider}
+            </h3>
+            <p className="kv-provider-preset-picker-hint">{t.presetProvidersHint}</p>
           </div>
-        </div>,
-        document.body,
-      )}
+          <IconButton
+            size="xs"
+            onClick={closeAdd}
+            data-tauri-drag-region="false"
+            label={zh ? '关闭' : 'Close'}
+          >
+            <X size={14} />
+          </IconButton>
+        </div>
+        <div className="kv-provider-preset-picker-toolbar">
+          <SearchInput
+            className="kv-provider-preset-picker-search"
+            value={presetQuery}
+            onChange={setPresetQuery}
+            placeholder={t.presetProvidersSearch}
+            aria-label={t.presetProvidersSearch}
+            clearLabel={t.dialogClear}
+          />
+          <IconButton
+            size="sm"
+            onClick={() => setPresetSortAz((on) => !on)}
+            data-tauri-drag-region="false"
+            aria-pressed={presetSortAz}
+            label={t.presetSortAz}
+          >
+            <ArrowDownAZ size={14} />
+          </IconButton>
+        </div>
+        <div className="kv-provider-preset-picker-body custom-scrollbar">
+          <button
+            type="button"
+            className="kv-provider-preset-tile is-custom"
+            onClick={() => addThenOpen(onAddProvider)}
+            data-tauri-drag-region="false"
+          >
+            <Plus size={16} strokeWidth={2.25} />
+            <span className="kv-provider-preset-tile-name">{t.presetCustom}</span>
+          </button>
+          {presetMatches.map((preset) => (
+            <button
+              key={preset.name}
+              type="button"
+              className="kv-provider-preset-tile"
+              title={preset.baseUrl}
+              onClick={() => addThenOpen(() => onAddProviderFromPreset(preset))}
+              data-tauri-drag-region="false"
+            >
+              <ProviderIcon name={preset.name} baseUrl={preset.baseUrl} size={18} />
+              <span className="kv-provider-preset-tile-name">{preset.label?.[lang] ?? preset.name}</span>
+              {preset.sponsored ? (
+                <Heart
+                  size={12}
+                  strokeWidth={2}
+                  fill="currentColor"
+                  className="kv-provider-preset-tile-heart"
+                  aria-label={t.presetSponsored}
+                />
+              ) : null}
+            </button>
+          ))}
+          {presetMatches.length === 0 && (
+            <p className="kv-provider-preset-picker-empty">{t.presetNoSearchResults}</p>
+          )}
+        </div>
+        <p className="kv-provider-preset-picker-foot">{t.presetCustomHint}</p>
+      </Modal>
     </div>
   )
 }

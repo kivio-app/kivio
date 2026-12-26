@@ -8,6 +8,7 @@ export interface KnowledgeLibrary {
   name: string
   embeddingProviderId: string
   embeddingModel: string
+  embeddingConnectionId?: string | null
   embeddingDim: number
   createdAt: number
   updatedAt: number
@@ -50,9 +51,10 @@ export async function kbListLibraries(): Promise<KnowledgeLibrary[]> {
 export async function kbCreateLibrary(
   name: string,
   providerId: string,
-  model: string
+  model: string,
+  connectionId?: string | null,
 ): Promise<KnowledgeLibrary> {
-  return invoke<KnowledgeLibrary>('kb_create_library', { name, providerId, model })
+  return invoke<KnowledgeLibrary>('kb_create_library', { name, providerId, model, connectionId })
 }
 
 export async function kbRenameLibrary(kbId: string, name: string): Promise<void> {
@@ -154,9 +156,10 @@ export async function kbReindexLibrary(kbId: string, docId?: string): Promise<vo
 export async function kbUpdateEmbedding(
   kbId: string,
   providerId: string,
-  model: string
+  model: string,
+  connectionId?: string | null,
 ): Promise<void> {
-  await invoke('kb_update_embedding', { kbId, providerId, model })
+  await invoke('kb_update_embedding', { kbId, providerId, model, connectionId })
 }
 
 /** 设置某库每次 embedding 请求的片段数（0 = 用默认）。只影响后续索引，不重建。 */

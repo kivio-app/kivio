@@ -25,6 +25,7 @@ import {
 import type { ExternalModelServiceTier } from '../api/externalCliSettings'
 import { BuiltinModelList, ModelRowCheck, ModelSearchField } from './ModelSelector'
 import {
+  modelConnectionLabel,
   modelRowButtonClass,
   modelRowClass,
   useAutoFocusSearch,
@@ -32,6 +33,7 @@ import {
   useRevealCurrentRow,
 } from './builtinModelCatalog'
 import type { AgentRuntimeConfig, ThinkingLevel } from './types'
+import { useModelPickerPosition } from './modelPickerPosition'
 import './agentModelPicker.css'
 
 const KIVIO_LOGO_SRC = '/logo-mark.png'
@@ -39,6 +41,7 @@ const KIVIO_LOGO_SRC = '/logo-mark.png'
 interface ModelPresentation {
   agentName?: string
   providerName?: string
+  connectionLabel?: string
   modelLabel: string
   modelId: string | null
   effortLabel: string | null
@@ -109,19 +112,6 @@ export function DoubleZapIcon({ size = 15, className }: { size?: number; classNa
   )
 }
 
-function pickerPosition(trigger: HTMLButtonElement) {
-  const anchor = trigger.getBoundingClientRect()
-  const edge = 8
-  const width = Math.min(420, window.innerWidth - 2 * edge)
-  const top = anchor.bottom + edge
-  return {
-    top,
-    left: Math.max(edge, Math.min(anchor.left, window.innerWidth - width - edge)),
-    width,
-    height: Math.max(0, Math.min(460, window.innerHeight - top - edge)),
-  }
-}
-
 export interface AgentModelPickerProps {
   agentRuntime: AgentRuntimeConfig
   conversationId?: string | null
@@ -142,9 +132,10 @@ export interface AgentModelPickerProps {
   /** 内置运行时的服务商与模型。 */
   providerId: string
   model: string
+  connectionId?: string | null
   thinkingLevel: ThinkingLevel | null
   onRuntimeChange: (runtime: AgentRuntimeConfig) => void
-  onModelChange: (providerId: string, model: string) => void
+  onModelChange: (providerId: string, model: string, connectionId?: string) => void
   onExternalModelChange: ExternalModelChange
   /** null = 清掉显式档位，按模型默认档处理。 */
   onThinkingLevelChange: (level: ThinkingLevel | null) => void
@@ -169,6 +160,7 @@ function AgentModelPickerBase({
   readOnly = false,
   providerId,
   model,
+  connectionId,
   thinkingLevel,
   onRuntimeChange,
   onModelChange,
@@ -178,10 +170,10 @@ function AgentModelPickerBase({
   const t = useT()
   const lang = useLang()
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const [position, setPosition] = useState<ReturnType<typeof pickerPosition> | null>(null)
-  const open = !readOnly && position !== null
+  const [expanded, setExpanded] = useState(false)
+  const open = !readOnly && expanded
   const menuRef = useRef<HTMLDivElement>(null)
-  const close = useCallback(() => setPosition(null), [])
+  const close = useCallback(() => setExpanded(false), [])
   useLayoutEffect(() => {
     if (readOnly) close()
   }, [readOnly, close])
@@ -189,26 +181,7 @@ function AgentModelPickerBase({
     close()
   }, [conversationId, close])
   usePopoverMenu(open, close, menuRef)
-  useLayoutEffect(() => {
-    const trigger = triggerRef.current
-    if (!open || !trigger) return
-    const update = () => setPosition((prev) => {
-      if (!prev) return prev
-      const next = pickerPosition(trigger)
-      return prev.top === next.top && prev.left === next.left && prev.width === next.width && prev.height === next.height
-        ? prev
-        : next
-    })
-    const observer = new ResizeObserver(update)
-    observer.observe(trigger)
-    const pane = trigger.closest('.chat-main-pane, .chat-titlebar-strip-content')
-    if (pane) observer.observe(pane)
-    window.addEventListener('resize', update)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', update)
-    }
-  }, [open])
+  const position = useModelPickerPosition(open, triggerRef, menuRef, 'down', true, true)
 
   const usesExternal = agentRuntime.kind === 'external' && !!agentRuntime.externalAgentId
   const usesChat = agentRuntime.kind === 'chat'
@@ -233,6 +206,7 @@ function AgentModelPickerBase({
     enabled: !usesExternal && !readOnly,
     value: thinkingLevel,
     currentProviderId: providerId,
+    currentConnectionId: connectionId,
     currentModel: model,
     onChange: onThinkingLevelChange,
     lang: lang === 'zh' ? 'zh' : 'en',
@@ -262,7 +236,7 @@ function AgentModelPickerBase({
   const presentationKey = conversationId ? JSON.stringify(usesExternal
     ? [session, environmentView().environmentId, conversationId, 'external', agentRuntime.externalAgentId, agentRuntime.externalAgentPreset ?? null,
         agentRuntime.externalModel ?? null, agentRuntime.externalReasoning ?? null, agentRuntime.externalServiceTier ?? null]
-    : [session, environmentView().environmentId, conversationId, agentRuntime.kind, providerId, model, thinkingLevel, lang]) : draftKey
+    : [session, environmentView().environmentId, conversationId, agentRuntime.kind, providerId, model, connectionId, thinkingLevel, lang]) : draftKey
   const presentationReady = !readOnly && (usesExternal ? !external.loading : thinking.loaded)
     && (!draftKey || (!!model && !!builtinCatalog.currentProvider))
   const saved = presentationKey ? recentModelPresentations.get(presentationKey) : undefined
@@ -276,6 +250,7 @@ function AgentModelPickerBase({
     : !presentationReady || waitingForProvider
   const remembered = showPreview ? saved : undefined
   const currentProviderName = !usesExternal && model ? builtinCatalog.currentProvider?.name : undefined
+  const currentConnectionLabel = !usesExternal ? modelConnectionLabel(builtinCatalog.currentProvider, connectionId)?.label : undefined
   const { modelLabel, modelId, effortLabel, serviceTierId, serviceTierLabel } = remembered ?? {
     modelLabel: liveModelLabel,
     modelId: liveModelId,
@@ -289,6 +264,7 @@ function AgentModelPickerBase({
     recentModelPresentations.set(presentationKey, {
       agentName,
       providerName: currentProviderName,
+      connectionLabel: currentConnectionLabel,
       modelLabel: liveModelLabel,
       modelId: liveModelId,
       effortLabel: liveEffortLabel,
@@ -299,7 +275,7 @@ function AgentModelPickerBase({
     if (recentModelPresentations.size > MAX_MODEL_PRESENTATIONS && oldest !== undefined) {
       recentModelPresentations.delete(oldest)
     }
-  }, [presentationKey, presentationReady, agentName, currentProviderName, liveModelLabel, liveModelId, liveEffortLabel, liveServiceTierId, liveServiceTierLabel])
+  }, [presentationKey, presentationReady, agentName, currentProviderName, currentConnectionLabel, liveModelLabel, liveModelId, liveEffortLabel, liveServiceTierId, liveServiceTierLabel])
 
   // 认不出品牌的模型不画首字母方块，也不带「/」。
   const pillModelId = modelId && hasModelIcon(modelId) ? modelId : null
@@ -313,6 +289,7 @@ function AgentModelPickerBase({
     deviceLabel,
     agentLabel,
     providerName ? `${providerName}：${modelLabel}` : modelLabel,
+    currentConnectionLabel ?? remembered?.connectionLabel,
     effortLabel ? t.chatThinkingLevel.replace('{level}', effortLabel) : null,
     speedSummary,
     locked ? t.chatRuntimeBoundHint : null,
@@ -384,14 +361,14 @@ function AgentModelPickerBase({
       <button
         type="button"
         ref={triggerRef}
-        onClick={(event) => {
+        onClick={() => {
           if (open) {
             close()
             return
           }
           // 常用入口：无论鼠标还是键盘打开，焦点都进搜索框，直接打字、方向键下移、回车选中。
           if (usesExternal) external.refreshOnOpen()
-          setPosition(pickerPosition(event.currentTarget))
+          setExpanded(true)
         }}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -428,7 +405,7 @@ function AgentModelPickerBase({
         )}
       </button>
 
-      {open && position && createPortal(
+      {open && createPortal(
         (() => {
           const effortPending = usesExternal && external.initialLoading
           const hasEffortFooter = effortSteps.length > 0 || (usesExternal && external.serviceTiers.length > 0) || effortPending
@@ -440,7 +417,7 @@ function AgentModelPickerBase({
                 ref={menuRef}
                 role="dialog"
                 aria-label={summary}
-                // 定高：换代理时列表长短、底栏有无都不该让弹层伸缩；2x2 CSS Grid 保证左底栏与右强度底栏的分隔线像素级齐平。
+                // 弹层随内容收缩，达到视口上限后，代理栏和模型列表各自滚动。
                 style={position}
                 className="kv-agent-picker__popover kv-menu chat-motion-popover"
               >
@@ -501,13 +478,16 @@ function AgentModelPickerBase({
                       currentProviderId={providerId}
                       providerLocked={locked || busy}
                       currentModel={model}
+                      currentConnectionId={connectionId}
                       autoFocusSearch
                       alwaysShowSearch
                       searchPlaceholder={searchPlaceholder}
                       searchTrailing={boundBadge}
-                      onSelect={(nextProviderId, nextModel) => {
-                        onModelChange(nextProviderId, nextModel)
+                      onSelect={(nextProviderId, nextModel, nextConnectionId) => {
+                        if (nextConnectionId) onModelChange(nextProviderId, nextModel, nextConnectionId)
+                        else onModelChange(nextProviderId, nextModel)
                         close()
+                        triggerRef.current?.focus({ preventScroll: true })
                       }}
                     />
                   )}
@@ -691,7 +671,7 @@ function ExternalModelList({
       {source === 'fallback' && !loading && probeError && (
         <p className="mx-2 mb-2 break-words text-[11px] text-neutral-500" role="status">{probeError}</p>
       )}
-      <div ref={listRef} className="custom-scrollbar min-h-0 flex-1 overflow-y-auto px-1 pb-1">
+      <div ref={listRef} className="custom-scrollbar min-h-0 flex-1 overflow-y-auto px-1 pb-0.5">
         {models.length === 0 ? (
           probing && !showProbing ? null : (
             <div className={`kv-menu-row ${loading ? 'reasoning-shimmer-text' : 'text-neutral-500'}`}>
@@ -699,7 +679,7 @@ function ExternalModelList({
             </div>
           )
         ) : visibleModels.length === 0 ? (
-          <div className="px-4 py-6 text-center text-[12px] text-neutral-500">{t.chatNoMatchingModels}</div>
+          <div className="px-3 py-3 text-center text-[0.75rem] text-neutral-500">{t.chatNoMatchingModels}</div>
         ) : (
           visibleModels.map((item, index) => {
             const selected = catalog.activeModelId === item.id

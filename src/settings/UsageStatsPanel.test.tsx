@@ -1,7 +1,7 @@
 import { render } from '../test/renderWithNotices'
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { api, type UsageStatsResponse } from '../api/tauri'
+import { api, type ProviderConnection, type UsageRecord, type UsageStatsResponse } from '../api/tauri'
 import { UsageStatsPanel } from './UsageStatsPanel'
 import { usageStatsCache } from './usageStatsCache'
 
@@ -63,6 +63,52 @@ it('shows configured provider logos in the overview and provider breakdown', asy
   fireEvent.click(screen.getByRole('button', { name: 'Provider' }))
   expect(screen.getByRole('row', { name: /Dsivio API/ }).querySelector('svg title')?.textContent).toBe('OpenAI')
   expect(screen.getByRole('row', { name: /Relay/ }).querySelector('svg title')?.textContent).toBe('Google')
+})
+
+it('shows the recorded connection in logs and same-model totals without displaying credentials', async () => {
+  const providerId = 'relay'
+  const providerName = 'Relay'
+  const model = 'shared-model'
+  const providers = [{
+    id: providerId,
+    name: providerName,
+    baseUrl: 'https://relay.example/v1',
+    connections: [{
+      id: 'first-connection', label: 'Selected', apiKey: 'fixture-first-secret', availableModels: [model],
+      enabledModels: [model], enabled: true, apiFormat: 'openai_chat',
+    }, {
+      id: 'backup-connection', label: '  Backup remarks  ', apiKey: 'fixture-backup-secret', availableModels: [model],
+      enabledModels: [model], enabled: false, apiFormat: 'openai_chat',
+    }, {
+      id: 'third-connection', label: ' ', apiKey: 'fixture-third-secret', availableModels: [model],
+      enabledModels: [model], enabled: true, apiFormat: 'openai_chat',
+    }] satisfies ProviderConnection[],
+  }]
+  const recorded = (id: string, connectionId?: string): UsageRecord => ({
+    id, connectionId, model, providerId, providerName, createdAt: 1794816000, completedAt: 1794816001, durationMs: 1000,
+    source: 'chat', operation: 'chat', apiFormat: 'openai_chat', status: 'success', usageSource: 'provider_reported', costSource: 'user_override',
+  })
+  const logs = [recorded('backup', 'backup-connection'), recorded('third', 'third-connection'), recorded('old', 'removed-connection'), recorded('legacy')]
+  const [base] = report.providerStats
+  vi.mocked(api.usageGetStats).mockResolvedValue({
+    ...report,
+    logs,
+    totalLogs: logs.length,
+    modelStats: logs.map(({ id, connectionId }) => ({ ...base, id, label: model, model, providerId, providerName, connectionId })),
+  })
+
+  const { container } = render(<UsageStatsPanel lang="zh" view="calls" providers={providers} />)
+  const breakdown = within(screen.getByRole('region', { name: '用量明细' }))
+  expect(await breakdown.findByText('实际连接：Backup remarks')).toBeVisible()
+  expect(breakdown.getByText('实际连接：Key 3')).toBeVisible()
+  expect(breakdown.getByText('实际连接：历史连接')).toBeVisible()
+  expect(breakdown.getAllByText(/实际连接/)).toHaveLength(3)
+
+  fireEvent.click(breakdown.getByRole('button', { name: '模型' }))
+  expect(breakdown.getByRole('row', { name: /shared-model.*Backup remarks/ })).toBeVisible()
+  expect(breakdown.getByRole('row', { name: /shared-model.*Key 3/ })).toBeVisible()
+  expect(breakdown.queryByText(/Selected/)).toBeNull()
+  expect(container.innerHTML).not.toMatch(/fixture-w+-secret|removed-connection/)
 })
 
 it('syncs native history, labels estimates and unpriced records, and switches metrics', async () => {

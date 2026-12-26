@@ -24,10 +24,11 @@ use crate::chat::agent::history::RuntimeMessage;
 use crate::chat::agent::SteeringMessage;
 use crate::chat::types::{
     AgentPlanState, AgentRuntimeConfig, AgentRuntimeKind, ChatMessage, Conversation, ForkOrigin,
+    TurnModel, TurnModelSelection,
 };
 use crate::host::{AppHandle, Manager};
 use crate::mcp::ChatToolDefinition;
-use crate::settings::{ModelProvider, Settings};
+use crate::settings::{ModelProvider, SessionModel, Settings, SubAgentModelSelection};
 use crate::state::AppState;
 
 use super::registry::{now_ms, AgentRecord, AgentStatus};
@@ -40,8 +41,6 @@ pub(crate) struct ChildLaunchSpec {
     pub parent_generation: u64,
     pub parent_tool_call_id: String,
     pub parent_depth: u8,
-    pub parent_provider_id: String,
-    pub parent_model: String,
     pub parent_plan_state: AgentPlanState,
     pub parent_tools: Vec<ChatToolDefinition>,
     pub parent_mcp_tool_ids: Vec<(String, String)>,
@@ -53,65 +52,95 @@ pub(crate) struct ChildLaunchSpec {
     pub progress: Option<crate::chat::agent::execute::ToolProgress>,
 }
 
-pub(crate) fn resolve_child_model(
+/// 只在创建子会话时读取角色配置。父请求可能是多答中的一列，不能改从根对话取默认模型。
+pub(super) fn resolve_child_model(
     settings: &Settings,
-    parent_provider_id: &str,
+    parent_provider: &ModelProvider,
     parent_model: &str,
-    agent_name: Option<&str>,
-    selected: Option<&str>,
-) -> Result<(ModelProvider, String, Option<String>), String> {
-    if let Some(name) = agent_name {
-        if let Some(Some(candidates)) = settings.chat_tools.task_agent_model_overrides.get(name) {
-            for candidate in candidates {
-                let trimmed = candidate.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(resolved) = resolve_single_child_model(
-                    settings,
-                    parent_provider_id,
-                    parent_model,
-                    Some(trimmed),
-                    true,
-                ) {
-                    return Ok(resolved);
-                }
+    definition: &AgentDefinition,
+) -> Result<SubAgentModelSelection, String> {
+    let parent = SubAgentModelSelection {
+        provider_id: parent_provider.id.clone(),
+        model: parent_model.to_string(),
+        connection_id: parent_provider
+            .connection_for_model(parent_model)
+            .map(|c| c.id.clone()),
+        thinking_level: None,
+    };
+    let resolve = |mut selection: SubAgentModelSelection| -> Result<_, String> {
+        bind_child_provider(
+            settings,
+            &selection.provider_id,
+            &selection.model,
+            &mut selection.connection_id,
+        )?;
+        Ok(selection)
+    };
+    if let Some(Some(candidates)) = settings
+        .chat_tools
+        .task_agent_model_overrides
+        .get(&definition.name)
+    {
+        for candidate in candidates
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            let Ok(selection) = child_selection(settings, &parent, Some(candidate)) else {
+                continue;
+            };
+            // 旧的候选列表可以继续尝试备用模型；已指定来源的角色或父请求失效则必须报错。
+            let pinned = selection.connection_id.is_some();
+            let resolved = resolve(selection);
+            if pinned || resolved.is_ok() {
+                return resolved;
             }
         }
     }
-    resolve_single_child_model(settings, parent_provider_id, parent_model, selected, false)
+    resolve(child_selection(
+        settings,
+        &parent,
+        definition.model.as_deref(),
+    )?)
 }
 
-fn resolve_single_child_model(
+fn child_selection(
     settings: &Settings,
-    parent_provider_id: &str,
-    parent_model: &str,
+    parent: &SubAgentModelSelection,
     selected: Option<&str>,
-    strict_override: bool,
-) -> Result<(ModelProvider, String, Option<String>), String> {
-    let parent = || {
-        settings
-            .get_provider(parent_provider_id)
-            .cloned()
-            .ok_or_else(|| "Parent chat provider not found".to_string())
-    };
+) -> Result<SubAgentModelSelection, String> {
     let selected = selected.map(str::trim).filter(|s| !s.is_empty());
     if let Some(raw) = selected.filter(|m| !m.starts_with('@')) {
-        if raw.eq_ignore_ascii_case("inherit") {
-            return Ok((parent()?, parent_model.to_string(), None));
+        if raw.eq_ignore_ascii_case("inherit") || raw == parent.model {
+            return Ok(parent.clone());
         }
-        if let Some((prov_id, model_name)) = raw.split_once('/') {
-            if let Some(provider) = settings
-                .get_provider(prov_id.trim())
-                .filter(|p| p.enabled && p.authentication_ready())
+        // 含斜线的原始模型 ID 也可能属于父供应商；仅在目录确有该 ID 时按原名解析。
+        let (provider_id, model) = match raw.split_once('/') {
+            Some((prefix, _))
+                if settings.get_provider(prefix.trim()).is_none()
+                    && settings.get_provider(&parent.provider_id).is_some_and(|p| {
+                        p.connection_for_model(raw).is_some()
+                            || p.enabled_models
+                                .iter()
+                                .chain(&p.available_models)
+                                .any(|m| m == raw)
+                    }) =>
             {
-                return Ok((provider.clone(), model_name.trim().to_string(), None));
+                (parent.provider_id.as_str(), raw)
             }
-            if strict_override {
-                return Err("Override provider unavailable".into());
-            }
-        }
-        return Ok((parent()?, raw.to_string(), None));
+            Some(pair) => pair,
+            None => (parent.provider_id.as_str(), raw),
+        };
+        let (provider_id, model) = (provider_id.trim(), model.trim());
+        return Ok(SubAgentModelSelection {
+            provider_id: provider_id.to_owned(),
+            model: model.to_owned(),
+            connection_id: parent
+                .connection_id
+                .clone()
+                .filter(|_| provider_id == parent.provider_id && model == parent.model),
+            thinking_level: None,
+        });
     }
     let role = match selected.and_then(|m| m.strip_prefix('@')).unwrap_or("task") {
         "fast" | "smol" => "smol",
@@ -124,78 +153,95 @@ fn resolve_single_child_model(
         }
     };
     let configured = |key: &str| {
-        settings
-            .chat_tools
-            .sub_agent_models
-            .get(key)
-            .filter(|sel| !sel.provider_id.is_empty() && !sel.model.is_empty())
+        settings.chat_tools.sub_agent_models.get(key).filter(|sel| {
+            sel.connection_id.is_some() || (!sel.provider_id.is_empty() && !sel.model.is_empty())
+        })
     };
-    if let Some(selection) = configured(role).or_else(|| configured("task")) {
-        if let Some(provider) = settings
-            .get_provider(&selection.provider_id)
-            .filter(|p| p.enabled && p.authentication_ready())
-        {
-            return Ok((
-                provider.clone(),
-                selection.model.clone(),
-                selection.thinking_level.clone(),
-            ));
-        }
-    }
-    Ok((parent()?, parent_model.to_string(), None))
+    Ok(configured(role)
+        .or_else(|| configured("task"))
+        .unwrap_or(parent)
+        .clone())
 }
 
-/// Ensure a persisted child `conv_sub_<uuid>` conversation exists and belongs to `root_conversation_id`.
-pub(crate) async fn ensure_child_conversation(
-    app: &AppHandle,
-    root_conversation_id: &str,
-    parent_agent_id: &str,
-    requested_session_id: Option<&str>,
-    definition: &AgentDefinition,
-    description: &str,
+/// 沿用主聊天的路由和鉴权。旧记录缺少 ID 时，只固化确实声明了该模型的连接；
+/// OAuth 和未进目录的手动模型没有可复用的显式来源，不能伪造一个 ID。
+fn bind_child_provider(
+    settings: &Settings,
     provider_id: &str,
     model: &str,
-) -> Result<Conversation, String> {
-    let repo = crate::chat::repository::repository(app);
-    let parent = repo
-        .get(app, root_conversation_id)
-        .await
-        .map_err(crate::chat::repository::repository_error)?;
-
-    if let Some(session_id) = requested_session_id {
-        if !is_subagent_conversation_id(session_id) {
-            return Err(format!(
-                "Invalid subagent `session_id` `{session_id}` (expected `{SUBAGENT_CONV_PREFIX}*`)."
-            ));
-        }
-        if session_id == parent_agent_id {
-            return Err("A subagent cannot resume its own active `session_id`.".to_string());
-        }
-        let child = repo
-            .get(app, session_id)
-            .await
-            .map_err(|_| format!("Subagent session `{session_id}` was not found."))?;
-        let Some(origin) = child.forked_from.as_ref() else {
-            return Err(format!(
-                "Subagent session `{session_id}` does not belong to this conversation."
-            ));
-        };
-        if origin.conversation_id != root_conversation_id {
-            return Err(format!(
-                "Subagent session `{session_id}` does not belong to this conversation."
-            ));
-        }
-        if parent_agent_id != super::MAIN_AGENT_ID
-            && !origin.message_id.is_empty()
-            && origin.message_id != parent_agent_id
-        {
-            return Err(format!(
-                "Subagent session `{session_id}` belongs to another parent agent in this conversation."
-            ));
-        }
-        return Ok(child);
+    connection_id: &mut Option<String>,
+) -> Result<ModelProvider, String> {
+    let provider = crate::chat::commands::resolve_reply_provider(
+        settings,
+        SessionModel {
+            provider_id,
+            model,
+            connection_id: connection_id.as_deref(),
+        },
+    )?;
+    if connection_id.is_none() {
+        *connection_id = provider.connection_for_model(model).map(|c| c.id.clone());
     }
+    Ok(provider)
+}
 
+fn child_provider(settings: &Settings, child: &mut Conversation) -> Result<ModelProvider, String> {
+    bind_child_provider(
+        settings,
+        &child.provider_id,
+        &child.model,
+        &mut child.connection_id,
+    )
+}
+
+/// 工具续跑和界面追问走同一条归属校验路径，不能用新角色配置覆盖已保存的模型。
+pub(super) async fn resume_child_conversation(
+    app: &AppHandle,
+    settings: &Settings,
+    root_conversation_id: &str,
+    parent_agent_id: &str,
+    session_id: &str,
+) -> Result<Conversation, String> {
+    if !is_subagent_conversation_id(session_id) {
+        return Err(format!(
+            "Invalid subagent `session_id` `{session_id}` (expected `{SUBAGENT_CONV_PREFIX}*`)."
+        ));
+    }
+    if session_id == parent_agent_id {
+        return Err("A subagent cannot resume its own active `session_id`.".to_string());
+    }
+    let mut child = crate::chat::repository::repository(app)
+        .get(app, session_id)
+        .await
+        .map_err(|_| format!("Subagent session `{session_id}` was not found."))?;
+    let Some(origin) = child
+        .forked_from
+        .as_ref()
+        .filter(|origin| origin.conversation_id == root_conversation_id)
+    else {
+        return Err(format!(
+            "Subagent session `{session_id}` does not belong to this conversation."
+        ));
+    };
+    if parent_agent_id != super::MAIN_AGENT_ID
+        && !origin.message_id.is_empty()
+        && origin.message_id != parent_agent_id
+    {
+        return Err(format!(
+            "Subagent session `{session_id}` belongs to another parent agent in this conversation."
+        ));
+    }
+    child_provider(settings, &mut child)?;
+    Ok(child)
+}
+
+pub(super) fn new_child_conversation(
+    parent: &Conversation,
+    parent_agent_id: &str,
+    definition: &AgentDefinition,
+    description: &str,
+    selection: SubAgentModelSelection,
+) -> Result<Conversation, String> {
     let now = chrono::Local::now().timestamp();
     let child_id = format!("{SUBAGENT_CONV_PREFIX}{}", Uuid::new_v4().simple());
     let mut child = Conversation {
@@ -213,8 +259,9 @@ pub(crate) async fn ensure_child_conversation(
         worktree: parent.worktree.clone(),
         runtime_locked: false,
         title: format!("@{} · {}", definition.name, description.trim()),
-        provider_id: provider_id.to_string(),
-        model: model.to_string(),
+        provider_id: selection.provider_id,
+        model: selection.model,
+        connection_id: selection.connection_id,
         messages: Vec::new(),
         active_skill_id: None,
         assistant_id: Some(format!("subagent:{}", definition.id)),
@@ -233,21 +280,66 @@ pub(crate) async fn ensure_child_conversation(
         knowledge_base_ids: parent.knowledge_base_ids.clone(),
         force_knowledge_search: parent.force_knowledge_search,
         additional_directories: parent.additional_directories.clone(),
-        thinking_level: definition.thinking_level.clone(),
+        thinking_level: match definition.thinking_level.as_deref() {
+            Some("inherit") | None => selection
+                .thinking_level
+                .or_else(|| parent.thinking_level.clone()),
+            _ => definition.thinking_level.clone(),
+        },
         web_search_mode: parent.web_search_mode,
         reply_models: Vec::new(),
         group_selections: HashMap::new(),
         forked_from: Some(ForkOrigin {
             display_after_message_id: None,
-            conversation_id: root_conversation_id.to_string(),
+            conversation_id: parent.id.clone(),
             message_id: parent_agent_id.to_string(),
             title: parent.title.clone(),
         }),
     };
     crate::chat::session_history::ensure_migrated(&mut child)?;
-    repo.create(app, child)
-        .await
-        .map_err(crate::chat::repository::repository_error)
+    Ok(child)
+}
+
+/// 旧子会话首次续跑时补齐来源。任务排队后若已有另一轮绑定了不同来源，不改写它的选择。
+fn admit_child_prompt(
+    latest: &mut Conversation,
+    child: &Conversation,
+    provider: &ModelProvider,
+    prompt: &str,
+    effort: Option<String>,
+) -> Result<(), String> {
+    if latest.provider_id != child.provider_id
+        || latest.model != child.model
+        || (latest.connection_id.is_some() && latest.connection_id != child.connection_id)
+    {
+        return Err("Subagent model changed while waiting; please retry.".into());
+    }
+    let now = chrono::Local::now().timestamp();
+    let mut message: ChatMessage = serde_json::from_value(json!({
+        "id": format!("msg_user_{}", Uuid::new_v4()),
+        "role": "user",
+        "content": prompt,
+        "timestamp": now,
+    }))
+    .map_err(|e| e.to_string())?;
+    message.turn_model = Some(Box::new(TurnModel {
+        current: TurnModelSelection {
+            provider: provider.id.clone(),
+            provider_name: provider.name.clone(),
+            model: Some(child.model.clone()),
+            model_name: None,
+            connection_id: child.connection_id.clone(),
+            legacy_unlisted: None,
+            effort,
+        },
+        previous: None,
+    }));
+    let user_fact = RuntimeMessage::text(crate::chat::model::ModelRole::User, prompt.to_string());
+    crate::chat::session_history::admit_input(latest, &message.id, vec![user_fact])?;
+    latest.connection_id.clone_from(&child.connection_id);
+    latest.messages.push(message);
+    latest.updated_at = now;
+    Ok(())
 }
 
 struct CompositeChildControl {
@@ -365,7 +457,9 @@ struct ChildAgentHost {
     parent_tool_call_id: String,
     child_session_id: String,
     agent_name: String,
+    provider_id: String,
     model: String,
+    connection_id: Option<String>,
     generation: u64,
     child_run_id: String,
     depth: u8,
@@ -393,7 +487,9 @@ impl ChildAgentHost {
         );
         let detail = json!({
             "requests": requests,
+            "providerId": self.provider_id,
             "model": self.model,
+            "connectionId": self.connection_id,
             "sessionId": self.child_session_id,
             "status": status,
         });
@@ -657,7 +753,7 @@ impl crate::chat::tool_runtime::ToolDispatcher for ChildToolDispatcher {
 pub(crate) async fn run_child_session(
     app: &AppHandle,
     spec: ChildLaunchSpec,
-    existing_child: Option<Conversation>,
+    mut child: Conversation,
     cancel_rx: Option<watch::Receiver<bool>>,
 ) -> Result<SubagentRunOutcome, String> {
     let state = app.state::<AppState>();
@@ -670,30 +766,9 @@ pub(crate) async fn run_child_session(
         settings.chat_tools.task_async_enabled = false;
     }
 
-    let (provider, resolved_model, alias_thinking) = resolve_child_model(
-        &settings,
-        &spec.parent_provider_id,
-        &spec.parent_model,
-        Some(spec.definition.name.as_str()),
-        spec.definition.model.as_deref(),
-    )?;
-
-    let child = match existing_child {
-        Some(conv) => conv,
-        None => {
-            ensure_child_conversation(
-                app,
-                &spec.root_conversation_id,
-                &spec.parent_agent_id,
-                spec.args.session_id.as_deref(),
-                &spec.definition,
-                &spec.args.description,
-                &provider.id,
-                &resolved_model,
-            )
-            .await?
-        }
-    };
+    // 排队期间设置可能变化。执行前只按已选三元组复核，不再查角色、重新选择父模型或复用旧凭据。
+    let provider = child_provider(&settings, &mut child)?;
+    let resolved_model = child.model.clone();
     if child.id == spec.parent_agent_id {
         return Err("A subagent cannot resume its own active `session_id`.".to_string());
     }
@@ -784,35 +859,51 @@ pub(crate) async fn run_child_session(
         .await;
     }
 
-    // Persist user prompt into the child Conversation and SessionHistory.
-    let user_msg_id = format!("msg_user_{}", Uuid::new_v4());
+    let thinking_level = match child.thinking_level.as_deref() {
+        Some("inherit") | None => parent_conv.thinking_level.clone(),
+        Some("auto") => None,
+        Some(other) => Some(other.to_string()),
+    };
+    let thinking_enabled =
+        thinking_level.as_deref() != Some("off") && settings.chat.thinking_enabled;
+    let effective_thinking_level = thinking_level.filter(|lvl| lvl != "off");
+
     let assistant_msg_id = format!("msg_asst_{}", Uuid::new_v4());
-    let now_secs = chrono::Local::now().timestamp();
-    let user_message: ChatMessage = serde_json::from_value(json!({
-        "id": user_msg_id,
-        "role": "user",
-        "content": spec.args.prompt,
-        "timestamp": now_secs,
-    }))
-    .map_err(|e| e.to_string())?;
-    let user_fact = RuntimeMessage::text(
-        crate::chat::model::ModelRole::User,
-        spec.args.prompt.clone(),
-    );
-    let provider_id_for_child = provider.id.clone();
-    let model_for_child = resolved_model.clone();
     let child = repo
         .mutate(app, &child_id, |latest| {
-            crate::chat::session_history::ensure_migrated(latest)?;
-            crate::chat::session_history::admit_input(latest, &user_message.id, vec![user_fact])?;
-            latest.messages.push(user_message);
-            latest.provider_id = provider_id_for_child;
-            latest.model = model_for_child;
-            latest.updated_at = now_secs;
-            Ok(())
+            admit_child_prompt(
+                latest,
+                &child,
+                &provider,
+                &spec.args.prompt,
+                if thinking_enabled {
+                    effective_thinking_level.clone()
+                } else {
+                    Some("off".into())
+                },
+            )
         })
         .await
-        .map_err(crate::chat::repository::repository_error)?;
+        .map_err(|error| {
+            state.chat_runtime().finish_reply_generation(
+                &child_id,
+                &child_run_id,
+                child_generation,
+            );
+            let _ =
+                state
+                    .sub_agents
+                    .registry
+                    .update(&spec.root_conversation_id, &child_id, |rec| {
+                        if rec.generation != record.generation {
+                            return;
+                        }
+                        rec.status = AgentStatus::Idle;
+                        rec.run_id = None;
+                        rec.last_outcome = Some("failed".into());
+                    });
+            crate::chat::repository::repository_error(error)
+        })?;
 
     let mut history = crate::chat::session_history::history(&child)?;
     let source_anchor = history.active_leaf();
@@ -852,15 +943,6 @@ pub(crate) async fn run_child_session(
         runtime_ctx.push_str(&block);
     }
 
-    let thinking_level = match spec.definition.thinking_level.as_deref() {
-        Some("inherit") | None => alias_thinking.or_else(|| parent_conv.thinking_level.clone()),
-        Some("auto") => None,
-        Some(other) => Some(other.to_string()),
-    };
-    let thinking_enabled =
-        thinking_level.as_deref() != Some("off") && settings.chat.thinking_enabled;
-    let effective_thinking_level = thinking_level.filter(|lvl| lvl != "off");
-
     let max_output_tokens = crate::chat::model_metadata::chat_max_output_tokens_on_wire(
         Some(&provider),
         &resolved_model,
@@ -878,7 +960,9 @@ pub(crate) async fn run_child_session(
         parent_tool_call_id: spec.parent_tool_call_id.clone(),
         child_session_id: child_id.clone(),
         agent_name: spec.definition.name.clone(),
+        provider_id: provider.id.clone(),
         model: resolved_model.clone(),
+        connection_id: child.connection_id.clone(),
         generation: record.generation,
         child_run_id: child_run_id.clone(),
         depth: child_depth,
@@ -925,7 +1009,8 @@ pub(crate) async fn run_child_session(
         message_id: assistant_msg_id.clone(),
         generation: child_generation,
         provider,
-        model: resolved_model.clone(),
+        model: resolved_model,
+        connection_id: child.connection_id.clone(),
         history,
         runtime_context: Some(runtime_ctx),
         bot_turn_context: None,
@@ -1011,7 +1096,7 @@ pub(crate) async fn run_child_session(
             SubagentOutcomeStatus::Cancelled => "cancelled",
             SubagentOutcomeStatus::Failed(_) => "error",
         };
-        let assistant_msg = crate::chat::commands::build_assistant_message(
+        let mut assistant_msg = crate::chat::commands::build_assistant_message(
             assistant_msg_id.clone(),
             res.content,
             res.reasoning,
@@ -1027,6 +1112,13 @@ pub(crate) async fn run_child_session(
             None,
             None,
         );
+        assistant_msg.provider_id = Some(child.provider_id);
+        assistant_msg.model = Some(child.model);
+        assistant_msg.connection_id = child.connection_id;
+        if let Some((input, read)) = res.cache_pairs {
+            assistant_msg.cache_pair_input = Some(input);
+            assistant_msg.cache_pair_read = Some(read);
+        }
         let clean_history = crate::chat::draft_journal::interrupted_snapshot(&res.history)
             .ok()
             .map(|snap| snap.into_history());
@@ -1086,4 +1178,181 @@ pub(crate) async fn run_child_session(
         steps_used,
         status,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Settings {
+        crate::host_wiring::install_all_hosts();
+        let mut settings = Settings::default();
+        settings.providers = serde_json::from_value(json!([{
+            "id": "p", "name": "Test", "baseUrl": "https://first.test/v1",
+            "connections": [
+                {"id":"a", "apiKey":"fixture-a", "apiFormat":"openai_chat", "enabledModels":["shared", "first"]},
+                {"id":"b", "apiKey":"fixture-b", "apiFormat":"anthropic_messages", "baseUrl":"https://second.test/v1", "enabledModels":["shared", "second"]}
+            ]
+        }])).unwrap();
+        settings
+    }
+
+    fn conversation() -> Conversation {
+        serde_json::from_value(json!({
+            "id": "conv_parent", "title": "test", "provider_id": "p", "model": "shared",
+            "connection_id": "a", "created_at": 1, "updated_at": 1, "messages": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn role_connection_survives_queue_and_child_session_resume() {
+        let mut settings = settings();
+        let mut role = crate::agents::builtin_agent_definitions().remove(0);
+        role.thinking_level = Some("inherit".into());
+        settings.chat_tools.sub_agent_models.insert(
+            "task".into(),
+            SubAgentModelSelection {
+                provider_id: "p".into(),
+                model: "shared".into(),
+                connection_id: Some("b".into()),
+                thinking_level: Some("high".into()),
+            },
+        );
+        // explore 的 @smol 未配置，使用 @task 的完整选择，而不是父请求中的同名模型。
+        let parent = settings.providers[0].resolve_connection_for_model_id("shared", Some("a"));
+        let selection = resolve_child_model(&settings, &parent, "shared", &role).unwrap();
+        let child =
+            new_child_conversation(&conversation(), "Main", &role, "test", selection).unwrap();
+        assert_eq!(child.connection_id.as_deref(), Some("b"));
+        assert_eq!(child.thinking_level.as_deref(), Some("high"));
+        let saved = serde_json::to_string(&child).unwrap();
+        assert!(!saved.contains("fixture-"));
+        settings.chat_tools.sub_agent_models.clear();
+        settings
+            .chat_tools
+            .task_agent_model_overrides
+            .insert(role.name, Some(vec!["p/first".into()]));
+        let mut reopened: Conversation = serde_json::from_str(&saved).unwrap();
+        let provider = child_provider(&settings, &mut reopened).unwrap();
+        assert_eq!(provider.base_url, "https://second.test/v1");
+        assert_eq!(provider.api_format, "anthropic_messages");
+        let keys = provider.request_keys().unwrap();
+        assert_eq!(keys, ["fixture-b"]);
+        let owners = provider.key_contexts_for(&keys, reopened.connection_id.as_deref());
+        assert_eq!(owners[0].connection_id.as_deref(), Some("b"));
+        let mut latest = reopened.clone();
+        admit_child_prompt(
+            &mut latest,
+            &reopened,
+            &provider,
+            "first turn",
+            Some("high".into()),
+        )
+        .unwrap();
+        settings.providers[0].connections.swap(0, 1);
+        let mut resumed: Conversation =
+            serde_json::from_value(serde_json::to_value(&latest).unwrap()).unwrap();
+        let provider = child_provider(&settings, &mut resumed).unwrap();
+        admit_child_prompt(
+            &mut latest,
+            &resumed,
+            &provider,
+            "next turn",
+            Some("high".into()),
+        )
+        .unwrap();
+        assert_eq!(latest.messages.len(), 2);
+        for message in &latest.messages {
+            let current = &message.turn_model.as_ref().unwrap().current;
+            assert_eq!(current.provider, "p");
+            assert_eq!(current.model.as_deref(), Some("shared"));
+            assert_eq!(current.connection_id.as_deref(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn child_inherits_routed_parent_only_for_the_same_model() {
+        let mut settings = settings();
+        let parent = settings.providers[0].resolve_connection_for_model_id("shared", Some("b"));
+        let mut role = crate::agents::builtin_agent_definitions().remove(1);
+        for selector in ["@task", "inherit", "shared", "p/shared"] {
+            role.model = Some(selector.into());
+            let selected = resolve_child_model(&settings, &parent, "shared", &role).unwrap();
+            assert_eq!(selected.connection_id.as_deref(), Some("b"), "{selector}");
+        }
+        role.model = Some("p/first".into());
+        let selected = resolve_child_model(&settings, &parent, "shared", &role).unwrap();
+        assert_eq!(selected.model, "first");
+        assert_eq!(selected.connection_id.as_deref(), Some("a"));
+        let mut other = settings.providers[0].clone();
+        other.id = "other".into();
+        settings.providers.push(other);
+        role.model = Some("other/shared".into());
+        let selected = resolve_child_model(&settings, &parent, "shared", &role).unwrap();
+        assert_eq!(selected.provider_id, "other");
+        assert_eq!(selected.connection_id.as_deref(), Some("a"));
+        settings.providers[0].connections[1]
+            .enabled_models
+            .push("vendor/second".into());
+        role.model = Some("vendor/second".into());
+        let selected = resolve_child_model(&settings, &parent, "shared", &role).unwrap();
+        assert_eq!(selected.model, "vendor/second");
+        assert_eq!(selected.connection_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn unavailable_explicit_child_connection_never_uses_another_key() {
+        let mut settings = settings();
+        let role = crate::agents::builtin_agent_definitions().remove(1);
+        let parent = settings.providers[0].resolve_connection_for_model_id("shared", Some("a"));
+        let mut saved = conversation();
+        saved.connection_id = Some("b".into());
+        settings.chat_tools.sub_agent_models.insert(
+            "smol".into(),
+            SubAgentModelSelection {
+                provider_id: "p".into(),
+                model: "shared".into(),
+                connection_id: saved.connection_id.clone(),
+                thinking_level: None,
+            },
+        );
+        settings.chat_tools.task_agent_model_overrides.insert(
+            role.name.clone(),
+            Some(vec!["@fast".into(), "inherit".into()]),
+        );
+        let inherited = settings.providers[0].resolve_connection_for_model_id("shared", Some("b"));
+        settings.providers[0].connections[1].enabled = false;
+        assert!(resolve_child_model(&settings, &parent, "shared", &role).is_err());
+        assert!(child_provider(&settings, &mut saved).is_err());
+        settings.chat_tools.task_agent_model_overrides.clear();
+        settings.providers[0].connections[1].enabled = true;
+        settings.providers[0].connections[1].enabled_models = vec!["second".into()];
+        assert!(child_provider(&settings, &mut saved).is_err());
+        settings.providers[0].connections.pop();
+        assert!(resolve_child_model(&settings, &inherited, "shared", &role).is_err());
+        assert!(child_provider(&settings, &mut saved).is_err());
+        assert_eq!(saved.connection_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn legacy_child_binds_once_and_rejects_rebinding_while_queued() {
+        let mut settings = settings();
+        let mut latest = conversation();
+        latest.connection_id = None;
+        let mut first = latest.clone();
+        let provider = child_provider(&settings, &mut first).unwrap();
+        assert_eq!(first.connection_id.as_deref(), Some("a"));
+        settings.providers[0].connections.swap(0, 1);
+        let mut queued = latest.clone();
+        let alternate = child_provider(&settings, &mut queued).unwrap();
+        admit_child_prompt(&mut latest, &first, &provider, "first", None).unwrap();
+        assert!(admit_child_prompt(&mut latest, &queued, &alternate, "stale", None).is_err());
+        assert_eq!(latest.connection_id.as_deref(), Some("a"));
+        assert_eq!(latest.messages.len(), 1);
+        assert_eq!(
+            child_provider(&settings, &mut latest).unwrap().api_format,
+            "openai_chat"
+        );
+    }
 }

@@ -14,6 +14,7 @@ import { createEmptyStreamSnapshot, type ConversationStreamSnapshot } from './co
 export interface GroupColumnSnapshot extends ConversationStreamSnapshot {
   messageId: string
   providerId: string | null
+  connectionId?: string | null
   model: string | null
 }
 
@@ -97,6 +98,7 @@ function makeColumn(
 
 export type GroupArmSeed = {
   providerId: string | null
+  connectionId?: string | null
   model: string | null
   messageId?: string
   streaming?: boolean
@@ -118,6 +120,7 @@ export function beginGroup(
       arm.providerId,
       arm.model,
     )
+    if (arm.connectionId) column.connectionId = arm.connectionId
     if (arm.streaming === false) column.streaming = false
     if (arm.content) column.content = arm.content
     if (arm.reasoning) column.reasoning = arm.reasoning
@@ -144,6 +147,7 @@ export function restoreGroupArm(
   providerId: string,
   model: string,
   activeArmCount = groupSize,
+  connectionId?: string | null,
 ): GroupColumnSnapshot {
   let group = activeGroups.get(conversationId)
   if (!group || group.groupId !== groupId) {
@@ -164,6 +168,7 @@ export function restoreGroupArm(
   const column = group.columns[index]
   column.messageId = messageId
   column.providerId = providerId
+  column.connectionId = connectionId
   column.model = model
   emit(conversationId)
   return column
@@ -330,7 +335,7 @@ export function useLiveGroupStructureKey(conversationId: string | null | undefin
     const active = key ? activeGroups.get(key) : undefined
     if (!active) return ''
     return `${active.groupId}\0${active.columns
-      .map((column) => `${column.messageId}:${column.providerId ?? ''}:${column.model ?? ''}`)
+      .map((column) => `${column.messageId}:${column.providerId ?? ''}:${column.connectionId ?? ''}:${column.model ?? ''}`)
       .join('\0')}`
   }, [key])
   return useSyncExternalStore(subscribe, getSnap, getSnap)

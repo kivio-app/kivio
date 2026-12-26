@@ -90,7 +90,8 @@ export function useConversationMetaMutations({
       let updatedConv: Conversation | null = null
       if (id) {
         updatedConv = binding
-          ? await chatApi.updateConversation(id, binding)
+          ? await chatApi.updateConversation(id, !binding.connectionId && (currentConv.connection_id ?? currentConv.connectionId)
+            ? { ...binding, connectionId: '' } : binding)
           : await chatApi.setAgentRuntime(id, runtime)
         if (owner !== environmentView()) return
         applyConversationMeta(updatedConv)
@@ -113,6 +114,7 @@ export function useConversationMetaMutations({
                 agentRuntime: updatedConv.agent_runtime ?? runtime,
                 providerId: updatedConv.provider_id ?? binding?.providerId ?? null,
                 model: updatedConv.model ?? binding?.model ?? null,
+                connectionId: updatedConv.connection_id ?? updatedConv.connectionId ?? binding?.connectionId ?? null,
                 thinkingLevel: updatedConv.thinking_level ?? null,
               },
             })
@@ -124,9 +126,15 @@ export function useConversationMetaMutations({
       draft.setAgentRuntime(runtime)
       saveLastAgentRuntime(runtime)
       if (binding) {
-        draft.setProviderModel(binding.providerId, binding.model)
-        saveLastModel(binding.providerId, binding.model)
-        void persistLastChatModelToSettings(binding.providerId, binding.model)
+        if (binding.connectionId) draft.setProviderModel(binding.providerId, binding.model, binding.connectionId)
+        else draft.setProviderModel(binding.providerId, binding.model)
+        if (binding.connectionId) {
+          saveLastModel(binding.providerId, binding.model, binding.connectionId)
+          void persistLastChatModelToSettings(binding.providerId, binding.model, binding.connectionId)
+        } else {
+          saveLastModel(binding.providerId, binding.model)
+          void persistLastChatModelToSettings(binding.providerId, binding.model)
+        }
       }
     }
     if (!id) return apply()
@@ -137,8 +145,8 @@ export function useConversationMetaMutations({
     }
   }, [applyConversationMeta, currentConversationRef, draft, save])
 
-  const changeModel = useCallback((providerId: string, model: string) =>
-    changeSelection(activeAgentRuntime, { providerId, model }), [activeAgentRuntime, changeSelection])
+  const changeModel = useCallback((providerId: string, model: string, connectionId?: string | null) =>
+    changeSelection(activeAgentRuntime, { providerId, model, ...(connectionId ? { connectionId } : {}) }), [activeAgentRuntime, changeSelection])
 
   const changeThinkingLevel = useCallback(async (level: ThinkingLevel | null) => {
     const currentConv = currentConversationRef.current

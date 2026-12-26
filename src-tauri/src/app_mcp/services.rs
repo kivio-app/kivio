@@ -115,19 +115,26 @@ impl Service {
                 types::native_knowledge_search_tool()
             }
             Self::GenerateImage if writable => {
-                let (provider, model) = model_metadata::image_generation_model_for_session(
+                let selection = model_metadata::image_generation_selection_for_session(
                     settings,
                     Some(SessionModel {
                         provider_id: &conversation.provider_id,
                         model: &conversation.model,
+                        connection_id: conversation.connection_id.as_deref(),
                     }),
                 )?;
-                let provider = settings.get_provider(&provider)?;
-                let mut image = types::mixer_generate_image_tool_for(Some(&model), Some(provider));
+                let provider = settings
+                    .get_provider(&selection.provider_id)?
+                    .resolve_connection_for_model_id(
+                        &selection.model,
+                        selection.connection_id.as_deref(),
+                    );
+                let mut image =
+                    types::mixer_generate_image_tool_for(Some(&selection.model), Some(&provider));
                 image.input_schema["properties"]
                     .as_object_mut()?
                     .remove("paths");
-                image.description = format!("Generate or edit images with Kivio's configured Mixer model ({model}). Reference images from this conversation using artifact_ids, or use the latest user message's attached images. The result includes saved files and links to share in your reply.");
+                image.description = format!("Generate or edit images with Kivio's configured Mixer model ({}). Reference images from this conversation using artifact_ids, or use the latest user message's attached images. The result includes saved files and links to share in your reply.", selection.model);
                 image
             }
             _ => return None,

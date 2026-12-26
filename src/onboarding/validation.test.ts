@@ -65,6 +65,7 @@ const testProvider = {
   baseUrl: 'https://api.example.com/v1',
   availableModels: ['gpt-4o'],
   enabledModels: ['gpt-4o'],
+  modelInfo: { 'gpt-4o': { purpose: 'chat', supportsChat: true } },
   enabled: true,
   apiFormat: 'openai_chat' as const,
   request: createProviderRequestDraft(),
@@ -170,6 +171,35 @@ describe('onboarding validation', () => {
       }],
     })
     expect(isProviderModelBindingUsable(settings, 'p1', 'gpt-4o')).toBe(false)
+    expect(canCompleteOnboarding(settings)).toBe(false)
+  })
+
+  it('rejects a cleared or disabled explicit source when another Key offers the same model', () => {
+    const source = {
+      id: 'key-a', label: 'Key A', apiKey: 'key-a', enabled: true, apiFormat: 'openai_chat' as const,
+      enabledModelsConfigured: true, availableModels: ['gpt-4o'], enabledModels: ['gpt-4o'],
+      modelInfo: testProvider.modelInfo,
+    }
+    const binding = { providerId: 'p1', model: 'gpt-4o', connectionId: 'key-b' }
+    const settings = baseSettings({
+      ...configuredBindings,
+      defaultModels: { ...configuredBindings.defaultModels, chat: binding },
+    })
+    const withSource = (patch: Partial<typeof source>) => ({
+      ...settings,
+      providers: [{ ...testProvider, connections: [source, { ...source, ...patch, id: 'key-b', apiKey: 'key-b' }] }],
+    })
+    expect(canCompleteOnboarding(withSource({}))).toBe(true)
+    expect(canCompleteOnboarding(withSource({ enabled: false }))).toBe(false)
+    expect(canCompleteOnboarding(withSource({ enabledModels: [] }))).toBe(false)
+  })
+
+  it('keeps an explicitly empty Chat default clear even with old mirror fields set', () => {
+    const settings = baseSettings({
+      ...configuredBindings,
+      defaultModels: { ...configuredBindings.defaultModels, chat: { providerId: '', model: '' } },
+      chatProviderId: 'p1', chatModel: 'gpt-4o',
+    })
     expect(canCompleteOnboarding(settings)).toBe(false)
   })
 

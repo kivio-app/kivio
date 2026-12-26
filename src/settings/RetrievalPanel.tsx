@@ -3,6 +3,7 @@
 import { type ModelProvider, type KnowledgeBaseConfig } from '../api/tauri'
 import { type Lang } from '../components/i18n'
 import { SettingsGroup, Input, Select, SettingRow, SliderField } from './components'
+import { buildModelPairOptions, modelPairValue, parseModelPairValue } from './utils'
 
 const DEFAULT: KnowledgeBaseConfig = {
   hybridEnabled: true,
@@ -34,7 +35,12 @@ export function RetrievalPanel({
 
   const enabled = providers.filter((p) => p.enabled !== false)
   const rerankProvider = enabled.find((p) => p.id === cfg.rerankProviderId)
-  const rerankModels = rerankProvider?.enabledModels ?? []
+  const currentReranker = cfg.rerankModel ? modelPairValue(cfg.rerankProviderId, cfg.rerankModel, cfg.rerankConnectionId) : ''
+  const rerankOptions = buildModelPairOptions(rerankProvider ? [rerankProvider] : [])
+  if (currentReranker && !rerankOptions.some(({ value }) => value === currentReranker)) {
+    const label = cfg.rerankConnectionId ? cfg.rerankModel + ' · ' + cfg.rerankConnectionId : cfg.rerankModel
+    rerankOptions.push({ value: currentReranker, label })
+  }
 
   const modes = [
     { id: 'hybrid', name: t('混合', 'Hybrid') },
@@ -124,7 +130,7 @@ export function RetrievalPanel({
           <Select
             className="w-52"
             value={cfg.rerankProviderId}
-            onChange={(pid) => patch({ rerankProviderId: pid, rerankModel: '' })}
+            onChange={(pid) => patch({ rerankProviderId: pid, rerankModel: '', rerankConnectionId: null })}
             options={[
               { value: '', label: t('关闭', 'Off') },
               ...enabled.map((p) => ({ value: p.id, label: p.name || p.id })),
@@ -136,11 +142,14 @@ export function RetrievalPanel({
           <SettingRow label={t('Rerank 模型', 'Rerank model')}>
             <Select
               className="w-64"
-              value={cfg.rerankModel}
-              onChange={(m) => patch({ rerankModel: m })}
+              value={currentReranker}
+              onChange={(value) => {
+                const [, model, connectionId] = parseModelPairValue(value)
+                patch({ rerankModel: model, rerankConnectionId: connectionId ?? null })
+              }}
               options={[
                 { value: '', label: t('选择 rerank 模型…', 'Pick rerank model…') },
-                ...rerankModels.map((m) => ({ value: m, label: m })),
+                ...rerankOptions,
               ]}
             />
           </SettingRow>

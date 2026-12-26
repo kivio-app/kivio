@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::app_identity::is_dev_channel;
 
+pub const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 2;
+const LEGACY_SETTINGS_SCHEMA_VERSION: u32 = 1;
+mod routing;
+
 pub fn is_opencode_free_endpoint(base: &str) -> bool {
     base.trim().trim_end_matches('/') == "https://opencode.ai/zen/v1"
 }
@@ -299,6 +303,9 @@ pub struct ProviderRequestConfig {
     /// OAuth metadata only; secrets live in the local JSON credential store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<crate::oauth::OAuthConfig>,
+    /// 切换认证时保留 API Key 的共用地址。仅用于恢复设置，不参与 OAuth 请求。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_base_url: Option<String>,
     #[serde(flatten, with = "provider_proxy_setting")]
     pub proxy_mode: ProviderProxyMode,
     /// 附加到该供应商所有请求上的自定义头。同名时覆盖 CLI 身份预设。
@@ -321,6 +328,7 @@ impl Default for ProviderRequestConfig {
     fn default() -> Self {
         Self {
             oauth: None,
+            api_key_base_url: None,
             proxy_mode: ProviderProxyMode::default(),
             custom_headers: Vec::new(),
             prompt_caching: None,
@@ -344,6 +352,14 @@ impl Default for ProviderRequestConfig {
 pub struct ModelProvider {
     pub id: String,
     pub name: String,
+    /// Stable per-key connections. Legacy provider-level fields remain during the staged
+    /// migration so older callers can continue to operate while routing moves to connections.
+    #[serde(default)]
+    pub connections: Vec<ProviderConnection>,
+    #[serde(default)]
+    pub enabled_models_configured: bool,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub model_info: std::collections::HashMap<String, ModelInfo>,
     #[serde(default)]
     pub api_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "apiKey")]
@@ -378,6 +394,65 @@ pub struct ModelProvider {
     pub active_key_index: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_key_indices: Vec<usize>,
+}
+
+/// One independently addressable provider connection.
+///
+/// The API key and protocol belong to this object; provider-level request options remain on
+/// [`ModelProvider`] until the connection request-config boundary is implemented. `id` is the
+/// durable identity used by model references and runtime health state, never an array index.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderConnection {
+    /// 保留旧版显式用量来源。已保存的连接也可使用同源钱包发现，编辑草稿不做自动查询。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_provider: Option<String>,
+    pub enabled_models_configured: bool,
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub model_info: std::collections::HashMap<String, ModelInfo>,
+    pub id: String,
+    pub label: String,
+    pub api_key: String,
+    pub base_url: Option<String>,
+    pub available_models: Vec<String>,
+    pub enabled_models: Vec<String>,
+    pub enabled: bool,
+    pub api_format: String,
+    /// 从旧供应商物化的 Chat 连接允许按请求适配官方协议；新建或手动切换协议的连接不继承此行为。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub legacy_chat_routing: bool,
+    pub model_overrides: std::collections::HashMap<String, ModelInfo>,
+}
+
+/// A request key together with the saved connection that owns it.
+///
+/// Failover must preserve this identity: two keys can share a provider, endpoint and
+/// protocol while belonging to different saved connections. Runtime cooldowns therefore
+/// cannot use the selected connection as the scope for every key in the pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderKeyContext {
+    pub key: String,
+    pub connection_id: Option<String>,
+}
+
+impl Default for ProviderConnection {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            api_key: String::new(),
+            usage_provider: None,
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            base_url: None,
+            available_models: Vec::new(),
+            enabled_models: Vec::new(),
+            enabled: true,
+            api_format: default_api_format(),
+            legacy_chat_routing: false,
+            model_overrides: std::collections::HashMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -473,6 +548,9 @@ impl ModelProvider {
 
     /// API-key requests may be anonymous; OAuth still requires a saved login.
     pub fn authentication_ready(&self) -> bool {
+        if !self.enabled {
+            return false;
+        }
         match &self.request.oauth {
             Some(auth) => auth.credential_id.is_some() && !auth.requires_reauthorization,
             None => {
@@ -508,7 +586,46 @@ impl ModelProvider {
     }
 
     pub fn request_keys(&self) -> Result<Vec<String>, String> {
+        if !self.enabled {
+            return Err(NO_ENABLED_API_KEYS.into());
+        }
         enabled_request_keys(&self.api_keys, &self.disabled_key_indices)
+    }
+
+    /// Attach each request key to its saved connection when the provider was routed from the
+    /// per-connection catalog. The positional fallback keeps legacy provider-level key lists
+    /// working and uses the selected connection only when no exact owner can be recovered.
+    pub fn key_contexts_for(
+        &self,
+        keys: &[String],
+        selected_connection_id: Option<&str>,
+    ) -> Vec<ProviderKeyContext> {
+        let mut used_connections = std::collections::HashSet::new();
+        keys.iter()
+            .map(|key| {
+                let owner = self
+                    .connections
+                    .iter()
+                    .enumerate()
+                    .find(|(index, connection)| {
+                        !used_connections.contains(index)
+                            && connection.enabled
+                            && connection.api_key.trim() == key.trim()
+                    })
+                    .map(|(index, connection)| {
+                        used_connections.insert(index);
+                        connection.id.clone()
+                    });
+                ProviderKeyContext {
+                    key: key.clone(),
+                    connection_id: owner.or_else(|| {
+                        selected_connection_id
+                            .filter(|id| !id.trim().is_empty())
+                            .map(str::to_owned)
+                    }),
+                }
+            })
+            .collect()
     }
 
     /// Prompt 缓存策略。非法/空串视为 `short`（与 sanitize 一致）。
@@ -555,18 +672,41 @@ impl CacheRetention {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelInfo {
+    /// 仅在请求投影中标记已合并的覆盖，避免后备连接反过来继承主连接的参数。
+    #[serde(skip)]
+    pub overrides_resolved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_chat: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_hint: Option<String>,
+    /// 保留此连接、此模型经用户测试实际返回的协议，避免刷新目录覆盖实测结果。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_protocol: Option<String>,
+    /// 连接的 /models 实际声明，与内置模型库推断分开保存。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advertised_protocols: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advertised_display_name: Option<String>,
     /// Latest upstream capability; never takes precedence over an explicit override.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub advertised_video_input: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output: Option<u64>,
     /// 模型级采样温度；None 表示请求默认不发送 temperature。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
     /// 用户显式清空温度时阻止回落到模型库默认值。仅用于 model_overrides。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub omit_temperature: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<ModelCapabilities>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricing>,
     /// Price-table identifier only; never changes the model sent to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -655,6 +795,8 @@ pub struct ScreenshotTranslationConfig {
     pub replace_enabled: bool,
     #[serde(default)]
     pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     #[serde(default)]
     pub model: String,
     #[serde(default = "default_false")]
@@ -716,6 +858,7 @@ impl Default for ScreenshotTranslationConfig {
             replace_hotkey: default_screenshot_translation_replace_hotkey(),
             replace_enabled: true,
             provider_id: String::new(),
+            connection_id: None,
             model: String::new(),
             direct_translate: false,
             thinking_enabled: false,
@@ -1037,6 +1180,8 @@ pub struct LensConfig {
     /// provider/model 留空时 fallback 到 translator_provider_id / translator_model
     #[serde(default)]
     pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     #[serde(default)]
     pub model: String,
     /// 响应语言（"zh"/"en"）。空字符串表示跟随 settings.target_lang，"auto" 则用 "zh"。
@@ -1090,6 +1235,7 @@ impl Default for LensConfig {
             enabled: true,
             hotkey: default_lens_hotkey(),
             provider_id: String::new(),
+            connection_id: None,
             model: String::new(),
             default_language: String::new(),
             stream_enabled: true,
@@ -1111,6 +1257,8 @@ impl Default for LensConfig {
 pub struct ProjectModelChoice {
     pub agent_runtime: crate::chat_types::AgentRuntimeConfig,
     pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     pub model: Option<String>,
     pub thinking_level: Option<String>,
 }
@@ -1348,7 +1496,7 @@ impl Default for ChatMemoryConfig {
 }
 
 /**
- * 可选模型选择：provider_id 为空表示未单独设置。
+ * 可选模型选择：provider_id 为空表示未单独设置；connection_id 用于消除同名模型来源歧义。
  */
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1357,6 +1505,8 @@ pub struct DefaultModelSelection {
     pub provider_id: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
 }
 
 impl Default for DefaultModelSelection {
@@ -1364,6 +1514,7 @@ impl Default for DefaultModelSelection {
         Self {
             provider_id: String::new(),
             model: String::new(),
+            connection_id: None,
         }
     }
 }
@@ -1374,10 +1525,26 @@ impl DefaultModelSelection {
     }
 }
 
+/// 一个完整的模型选择值。`connection_id` 可选，缺失时沿用旧版按连接顺序的回退规则。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSelection {
+    pub provider_id: String,
+    pub model: String,
+    pub connection_id: Option<String>,
+}
+
+impl ModelSelection {
+    pub fn pair(&self) -> (String, String) {
+        (self.provider_id.clone(), self.model.clone())
+    }
+}
+
 /// A mixer role binds its provider, model and reasoning selection together.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SubAgentModelSelection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     pub provider_id: String,
     pub model: String,
     pub thinking_level: Option<String>,
@@ -1397,6 +1564,7 @@ pub enum TaskPerCallModel {
 pub struct SessionModel<'a> {
     pub provider_id: &'a str,
     pub model: &'a str,
+    pub connection_id: Option<&'a str>,
 }
 
 impl<'a> SessionModel<'a> {
@@ -1405,18 +1573,34 @@ impl<'a> SessionModel<'a> {
     }
 }
 
+fn resolve_mixer_side_selection(
+    selection: &DefaultModelSelection,
+    session: Option<SessionModel<'_>>,
+    settings: &Settings,
+) -> ModelSelection {
+    if selection.is_configured() {
+        return ModelSelection {
+            provider_id: selection.provider_id.clone(),
+            model: selection.model.clone(),
+            connection_id: selection.connection_id.clone(),
+        };
+    }
+    if let Some(session) = session.filter(|session| session.is_set()) {
+        return ModelSelection {
+            provider_id: session.provider_id.to_string(),
+            model: session.model.to_string(),
+            connection_id: session.connection_id.map(str::to_string),
+        };
+    }
+    settings.effective_chat_model_selection()
+}
+
 fn resolve_mixer_side_model(
     selection: &DefaultModelSelection,
     session: Option<SessionModel<'_>>,
     settings: &Settings,
 ) -> (String, String) {
-    if selection.is_configured() {
-        return (selection.provider_id.clone(), selection.model.clone());
-    }
-    if let Some(session) = session.filter(|session| session.is_set()) {
-        return (session.provider_id.to_string(), session.model.to_string());
-    }
-    settings.effective_chat_model()
+    resolve_mixer_side_selection(selection, session, settings).pair()
 }
 
 /**
@@ -2083,6 +2267,8 @@ pub struct KnowledgeBaseConfig {
     /// 全局 rerank：留空即关闭。provider 引用 providers[]，model 为该 provider 的 rerank 模型。
     pub rerank_provider_id: String,
     pub rerank_model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerank_connection_id: Option<String>,
     /// 入库分块目标 tokens（使用处 clamp 到 256..=8192；只影响新导入/重建）。
     pub chunk_tokens: u32,
     /// knowledge_search 默认返回片段数（使用处 clamp 到 1..=20；工具入参可覆盖）。
@@ -2107,6 +2293,7 @@ impl Default for KnowledgeBaseConfig {
             weight_keyword: 1.0,
             rerank_provider_id: String::new(),
             rerank_model: String::new(),
+            rerank_connection_id: None,
             chunk_tokens: 480,
             top_k: 5,
             candidate_k: 60,
@@ -2362,6 +2549,10 @@ fn canonicalize_theme_color(raw: &str, themes: &[ThemeDefinition]) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    /// Persisted settings schema. Missing legacy files deserialize as schema 1 and are upgraded
+    /// by `sanitize_settings`; runtime CAS versions are intentionally separate from this field.
+    #[serde(default = "default_legacy_settings_schema_version")]
+    pub settings_schema_version: u32,
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
     /// 打开 AI 客户端（chat 窗口）的全局热键。
@@ -2414,6 +2605,8 @@ pub struct Settings {
     pub chat_completion_notifications: bool,
     #[serde(default)]
     pub translator_provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translator_connection_id: Option<String>,
     #[serde(default)]
     pub translator_model: String,
     #[serde(default)]
@@ -2481,6 +2674,8 @@ pub struct Settings {
     /// 只在 chat 模型选择器里展示为顶部"收藏"组；失效项（provider 删/禁用/模型没了）展示时过滤。
     #[serde(default)]
     pub favorite_models: Vec<String>,
+    #[serde(default)]
+    pub favorite_providers: Vec<String>,
     /// 已查看过的重大版本更新弹窗 ID 列表，防止同一更新介绍在后续打开时重复弹出。
     #[serde(default)]
     pub seen_release_highlights: Vec<String>,
@@ -2502,19 +2697,30 @@ impl Settings {
     }
 
     pub fn effective_chat_model(&self) -> (String, String) {
+        self.effective_chat_model_selection().pair()
+    }
+
+    /// Resolve the global Chat model while preserving an explicitly selected connection.
+    pub fn effective_chat_model_selection(&self) -> ModelSelection {
         if self.default_models.chat.is_configured() {
-            return (
-                self.default_models.chat.provider_id.clone(),
-                self.default_models.chat.model.clone(),
-            );
+            return ModelSelection {
+                provider_id: self.default_models.chat.provider_id.clone(),
+                model: self.default_models.chat.model.clone(),
+                connection_id: self.default_models.chat.connection_id.clone(),
+            };
         }
         if !self.lens.provider_id.trim().is_empty() {
-            return (self.lens.provider_id.clone(), self.lens.model.clone());
+            return ModelSelection {
+                provider_id: self.lens.provider_id.clone(),
+                model: self.lens.model.clone(),
+                connection_id: self.lens.connection_id.clone(),
+            };
         }
-        (
-            self.translator_provider_id.clone(),
-            self.translator_model.clone(),
-        )
+        ModelSelection {
+            provider_id: self.translator_provider_id.clone(),
+            model: self.translator_model.clone(),
+            connection_id: self.translator_connection_id.clone(),
+        }
     }
 
     pub fn effective_title_summary_model_for_session(
@@ -2522,6 +2728,13 @@ impl Settings {
         session: Option<SessionModel<'_>>,
     ) -> (String, String) {
         resolve_mixer_side_model(&self.default_models.title_summary, session, self)
+    }
+
+    pub fn effective_title_summary_selection_for_session(
+        &self,
+        session: Option<SessionModel<'_>>,
+    ) -> ModelSelection {
+        resolve_mixer_side_selection(&self.default_models.title_summary, session, self)
     }
 
     pub fn has_explicit_vision_model(&self) -> bool {
@@ -2539,11 +2752,25 @@ impl Settings {
         resolve_mixer_side_model(&self.default_models.vision, session, self)
     }
 
+    pub fn effective_vision_selection_for_session(
+        &self,
+        session: Option<SessionModel<'_>>,
+    ) -> ModelSelection {
+        resolve_mixer_side_selection(&self.default_models.vision, session, self)
+    }
+
     pub fn effective_compression_model_for_session(
         &self,
         session: Option<SessionModel<'_>>,
     ) -> (String, String) {
         resolve_mixer_side_model(&self.default_models.compression, session, self)
+    }
+
+    pub fn effective_compression_selection_for_session(
+        &self,
+        session: Option<SessionModel<'_>>,
+    ) -> ModelSelection {
+        resolve_mixer_side_selection(&self.default_models.compression, session, self)
     }
 
     pub fn effective_prompt_optimize_model_for_session(
@@ -2553,14 +2780,27 @@ impl Settings {
         resolve_mixer_side_model(&self.default_models.prompt_optimize, session, self)
     }
 
+    pub fn effective_prompt_optimize_selection_for_session(
+        &self,
+        session: Option<SessionModel<'_>>,
+    ) -> ModelSelection {
+        resolve_mixer_side_selection(&self.default_models.prompt_optimize, session, self)
+    }
+
     pub fn image_generation_model(&self) -> Option<(String, String)> {
+        self.image_generation_selection()
+            .map(|selection| selection.pair())
+    }
+
+    pub fn image_generation_selection(&self) -> Option<ModelSelection> {
         if self.default_models.image_generation.is_configured()
             && !self.default_models.image_generation.model.trim().is_empty()
         {
-            Some((
-                self.default_models.image_generation.provider_id.clone(),
-                self.default_models.image_generation.model.clone(),
-            ))
+            Some(ModelSelection {
+                provider_id: self.default_models.image_generation.provider_id.clone(),
+                model: self.default_models.image_generation.model.clone(),
+                connection_id: self.default_models.image_generation.connection_id.clone(),
+            })
         } else {
             None
         }
@@ -2569,13 +2809,18 @@ impl Settings {
     /// Advisor model (executor-advisor pattern): the `advisor` tool is exposed
     /// only when both provider and model are set. No inheritance — blank = off.
     pub fn advisor_model(&self) -> Option<(String, String)> {
+        self.advisor_selection().map(|selection| selection.pair())
+    }
+
+    pub fn advisor_selection(&self) -> Option<ModelSelection> {
         if self.default_models.advisor.is_configured()
             && !self.default_models.advisor.model.trim().is_empty()
         {
-            Some((
-                self.default_models.advisor.provider_id.clone(),
-                self.default_models.advisor.model.clone(),
-            ))
+            Some(ModelSelection {
+                provider_id: self.default_models.advisor.provider_id.clone(),
+                model: self.default_models.advisor.model.clone(),
+                connection_id: self.default_models.advisor.connection_id.clone(),
+            })
         } else {
             None
         }
@@ -2603,6 +2848,7 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            settings_schema_version: CURRENT_SETTINGS_SCHEMA_VERSION,
             hotkey: default_hotkey(),
             chat_hotkey: default_chat_hotkey(),
             close_chat_hotkey: default_close_chat_hotkey(),
@@ -2622,6 +2868,7 @@ impl Default for Settings {
             network_proxy: Default::default(),
             chat_completion_notifications: false,
             translator_provider_id: String::new(),
+            translator_connection_id: None,
             translator_model: String::new(),
             chat_provider_id: String::new(),
             chat_model: String::new(),
@@ -2647,6 +2894,7 @@ impl Default for Settings {
             image_archive_enabled: false,
             image_archive_path: String::new(),
             favorite_models: Vec::new(),
+            favorite_providers: Vec::new(),
             seen_release_highlights: Vec::new(),
             sidebar_extension_shortcuts: default_sidebar_extension_shortcuts(),
             openai: None,
@@ -2689,8 +2937,14 @@ fn sanitize_default_model_selection(
 ) {
     selection.provider_id = selection.provider_id.trim().to_string();
     selection.model = selection.model.trim().to_string();
+    selection.connection_id = selection
+        .connection_id
+        .take()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty());
     if selection.provider_id.is_empty() {
         selection.model.clear();
+        selection.connection_id = None;
         return;
     }
 
@@ -2698,12 +2952,20 @@ fn sanitize_default_model_selection(
         .iter()
         .find(|p| p.id == selection.provider_id && p.enabled)
     else {
+        if selection.connection_id.is_some() {
+            return;
+        }
         selection.provider_id.clear();
         selection.model.clear();
+        selection.connection_id = None;
         return;
     };
 
-    if !provider.enabled_models.is_empty() && !provider.enabled_models.contains(&selection.model) {
+    // 显式来源失效时保留原引用供界面提示和恢复，绝不只删除 ID 而改绑另一把 Key。
+    if selection.connection_id.is_none()
+        && !provider.enabled_models.is_empty()
+        && !provider.enabled_models.contains(&selection.model)
+    {
         selection.model = provider.enabled_models.first().cloned().unwrap_or_default();
     }
 }
@@ -2721,6 +2983,118 @@ fn mirror_explicit_chat_default_for_persistence(settings: &mut Settings) {
     } else {
         settings.chat_provider_id.clear();
         settings.chat_model.clear();
+    }
+}
+
+fn new_provider_connection_id() -> String {
+    format!("conn_{}", uuid::Uuid::new_v4().simple())
+}
+
+fn normalize_connection_label(label: &str) -> String {
+    let label = label.trim();
+    let mut units = 0;
+    for (index, character) in label.char_indices() {
+        let next = units + character.len_utf16();
+        if next > 80 {
+            return label[..index].to_string();
+        }
+        units = next;
+    }
+    label.to_string()
+}
+
+fn normalize_api_format(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("auto") {
+        "auto".to_string()
+    } else {
+        ProviderApiFormat::from_raw(raw).as_str().to_string()
+    }
+}
+
+/// Materialize the new connection identity from the legacy provider-level key pool.
+///
+/// Legacy provider-level fields remain intact as a compatibility projection while the connection
+/// resolver and settings UI consume the new structure. Once materialized, IDs and labels are
+/// stable across subsequent sanitization passes.
+fn migrate_provider_connections(provider: &mut ModelProvider) {
+    // OAuth 只使用账号级目录，不把历史 Key 行当作账号可用的备用连接。
+    if provider.request.oauth.is_some() {
+        return;
+    }
+    let inherit_catalog = !provider.enabled_models_configured
+        && provider.connections.iter().all(|c| {
+            !c.enabled_models_configured
+                && c.enabled_models.is_empty()
+                && c.available_models.is_empty()
+        });
+    if provider.connections.is_empty() {
+        let should_materialize = !provider.api_keys.is_empty()
+            || !provider.base_url.trim().is_empty()
+            || !provider.available_models.is_empty()
+            || !provider.enabled_models.is_empty();
+        if should_materialize {
+            let legacy_chat_routing = provider.api_format_kind() == ProviderApiFormat::OpenAiChat
+                && provider.api_format != "auto";
+            let keys = if provider.api_keys.is_empty() {
+                vec![String::new()]
+            } else {
+                provider.api_keys.clone()
+            };
+            provider.connections = keys
+                .into_iter()
+                .enumerate()
+                .map(|(index, api_key)| ProviderConnection {
+                    id: new_provider_connection_id(),
+                    usage_provider: None,
+                    enabled_models_configured: provider.enabled_models_configured,
+                    model_info: provider.model_info.clone(),
+                    label: String::new(),
+                    api_key,
+                    base_url: None,
+                    available_models: provider.available_models.clone(),
+                    enabled_models: provider.enabled_models.clone(),
+                    enabled: !provider.disabled_key_indices.contains(&index),
+                    api_format: provider.api_format.clone(),
+                    legacy_chat_routing,
+                    model_overrides: std::collections::HashMap::new(),
+                })
+                .collect();
+        }
+    }
+
+    let mut ids = std::collections::HashSet::new();
+    for connection in &mut provider.connections {
+        // 旧版本可能已有连接 ID，却仅在供应商上保存目录。已有来源时不能跨 Key 扩散。
+        if inherit_catalog
+            && connection.available_models.is_empty()
+            && connection.enabled_models.is_empty()
+        {
+            connection
+                .available_models
+                .clone_from(&provider.available_models);
+            connection
+                .enabled_models
+                .clone_from(&provider.enabled_models);
+            connection.model_info.clone_from(&provider.model_info);
+        }
+        connection.id = connection.id.trim().to_string();
+        if connection.id.is_empty() || !ids.insert(connection.id.clone()) {
+            connection.id = new_provider_connection_id();
+            while !ids.insert(connection.id.clone()) {
+                connection.id = new_provider_connection_id();
+            }
+        }
+        connection.label = normalize_connection_label(&connection.label);
+        connection.api_key = connection.api_key.trim().to_string();
+        connection.api_format = normalize_api_format(&connection.api_format);
+        if connection.api_format != "openai_chat" {
+            connection.legacy_chat_routing = false;
+        }
+        connection.base_url = connection
+            .base_url
+            .take()
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty());
     }
 }
 
@@ -2763,10 +3137,12 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
     {
         settings.document_processing.rapid_ocr_tier = default_rapid_ocr_tier_high();
     }
-    // 1. 从旧版配置迁移
+    // 旧字段只作为一次性来源。已有供应商时也要清除残留，否则删空列表会再次导入旧 Key。
+    let legacy_translator = settings.openai.take();
+    let legacy_ocr = settings.screenshot_translation.openai.take();
     if settings.providers.is_empty() {
         // 迁移翻译提供商
-        if let Some(old_openai) = settings.openai.take() {
+        if let Some(old_openai) = legacy_translator {
             let legacy_key = old_openai.api_key.trim().to_string();
             let api_keys = if legacy_key.is_empty() {
                 vec![]
@@ -2792,12 +3168,17 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
                 request: Default::default(),
                 active_key_index: 0,
                 disabled_key_indices: Vec::new(),
+                enabled_models_configured: false,
+                model_info: Default::default(),
+                connections: Vec::new(),
             });
-            settings.translator_provider_id = "default-translator".to_string();
-            settings.translator_model = old_openai.model;
+            if settings.translator_connection_id.is_none() {
+                settings.translator_provider_id = "default-translator".to_string();
+                settings.translator_model = old_openai.model;
+            }
         }
         // 迁移 OCR 提供商
-        if let Some(old_ocr) = settings.screenshot_translation.openai.take() {
+        if let Some(old_ocr) = legacy_ocr {
             let legacy_key = old_ocr.api_key.trim().to_string();
             let api_keys = if legacy_key.is_empty() {
                 vec![]
@@ -2823,15 +3204,23 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
                 request: Default::default(),
                 active_key_index: 0,
                 disabled_key_indices: Vec::new(),
+                enabled_models_configured: false,
+                model_info: Default::default(),
+                connections: Vec::new(),
             });
-            settings.screenshot_translation.provider_id = "default-ocr".to_string();
-            settings.screenshot_translation.model = old_ocr.model;
+            if settings.screenshot_translation.connection_id.is_none() {
+                settings.screenshot_translation.provider_id = "default-ocr".to_string();
+                settings.screenshot_translation.model = old_ocr.model;
+            }
         }
     }
 
     // 1b. 单 key → 多 key 迁移（v2.3.1 → v2.4 升级路径）
     for provider in &mut settings.providers {
-        provider.api_format = provider.api_format_kind().as_str().to_string();
+        provider.api_format = normalize_api_format(&provider.api_format);
+        if provider.request.oauth.is_none() {
+            provider.request.api_key_base_url = None;
+        }
         for info in provider.model_overrides.values_mut() {
             info.pricing_model = normalize_optional_text(info.pricing_model.take());
         }
@@ -2907,6 +3296,14 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
         };
     }
 
+    for provider in &mut settings.providers {
+        migrate_provider_connections(provider);
+        provider.refresh_model_info();
+    }
+    settings.settings_schema_version = settings
+        .settings_schema_version
+        .max(CURRENT_SETTINGS_SCHEMA_VERSION);
+
     let removed_legacy_local_provider_ids: std::collections::HashSet<String> = settings
         .providers
         .iter()
@@ -2933,7 +3330,9 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
                 settings.chat_model.clear();
             }
         }
-        if removed_legacy_local_provider_ids.contains(&settings.translator_provider_id) {
+        if settings.translator_connection_id.is_none()
+            && removed_legacy_local_provider_ids.contains(&settings.translator_provider_id)
+        {
             if let Some((id, model)) = fallback.as_ref() {
                 settings.translator_provider_id = id.clone();
                 settings.translator_model = model.clone();
@@ -2942,7 +3341,9 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
                 settings.translator_model.clear();
             }
         }
-        if removed_legacy_local_provider_ids.contains(&settings.screenshot_translation.provider_id)
+        if settings.screenshot_translation.connection_id.is_none()
+            && removed_legacy_local_provider_ids
+                .contains(&settings.screenshot_translation.provider_id)
         {
             if let Some((id, model)) = fallback.as_ref() {
                 settings.screenshot_translation.provider_id = id.clone();
@@ -2952,7 +3353,8 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
                 settings.screenshot_translation.model.clear();
             }
         }
-        if !settings.lens.provider_id.is_empty()
+        if settings.lens.connection_id.is_none()
+            && !settings.lens.provider_id.is_empty()
             && removed_legacy_local_provider_ids.contains(&settings.lens.provider_id)
         {
             settings.lens.provider_id.clear();
@@ -2967,7 +3369,9 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
             &mut settings.default_models.image_generation,
             &mut settings.default_models.prompt_optimize,
         ] {
-            if removed_legacy_local_provider_ids.contains(&selection.provider_id) {
+            if selection.connection_id.is_none()
+                && removed_legacy_local_provider_ids.contains(&selection.provider_id)
+            {
                 if let Some((id, model)) = fallback.as_ref() {
                     selection.provider_id = id.clone();
                     selection.model = model.clone();
@@ -2988,6 +3392,7 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
             .sub_agent_models
             .entry("task".into())
             .or_insert(SubAgentModelSelection {
+                connection_id: None,
                 provider_id: legacy_provider,
                 model: legacy_model,
                 thinking_level: None,
@@ -3000,13 +3405,28 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
             .providers
             .iter()
             .find(|p| p.id == selection.provider_id && p.enabled);
-        if provider.is_none() || selection.model.is_empty() {
+        selection.connection_id = normalize_optional_text(selection.connection_id.take());
+        if selection.model.is_empty()
+            || selection.provider_id.is_empty()
+            || (provider.is_none() && selection.connection_id.is_none())
+        {
             *selection = SubAgentModelSelection::default();
             continue;
         }
         if let Some(level) = selection.thinking_level.as_deref() {
-            let levels =
-                crate::model_database::reasoning_efforts_for_model(provider, &selection.model);
+            let projected = provider.map(|p| {
+                p.resolve_connection_for_model_id(
+                    &selection.model,
+                    selection.connection_id.as_deref(),
+                )
+            });
+            let Some(projected) = projected.filter(|p| p.enabled) else {
+                continue;
+            };
+            let levels = crate::model_database::reasoning_efforts_for_model(
+                Some(&projected),
+                &selection.model,
+            );
             if level != "off" && !levels.iter().any(|candidate| candidate == level) {
                 selection.thinking_level = None;
             }
@@ -3018,12 +3438,14 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
     let first_selectable_provider = || settings.providers.iter().find(|p| p.enabled);
 
     // 2. 为空字段设置默认值
-    if settings.translator_provider_id.is_empty() {
+    if settings.translator_connection_id.is_none() && settings.translator_provider_id.is_empty() {
         if let Some(first) = first_selectable_provider() {
             settings.translator_provider_id = first.id.clone();
         }
     }
-    if settings.screenshot_translation.provider_id.is_empty() {
+    if settings.screenshot_translation.connection_id.is_none()
+        && settings.screenshot_translation.provider_id.is_empty()
+    {
         if let Some(first) = first_selectable_provider() {
             settings.screenshot_translation.provider_id = first.id.clone();
         }
@@ -3035,17 +3457,11 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
         settings.default_models.chat.model = settings.chat_model.clone();
     }
 
-    if settings.providers.is_empty() {
-        settings.translator_provider_id.clear();
-        settings.translator_model.clear();
-        settings.default_models = DefaultModelsConfig::default();
-        settings.screenshot_translation.provider_id.clear();
-        settings.screenshot_translation.model.clear();
-        settings.lens.provider_id.clear();
-        settings.lens.model.clear();
-        settings.chat_tools.sub_agent_models.clear();
-    } else {
-        if !provider_selectable(&settings.translator_provider_id) {
+    // 只有无来源的旧引用才自动回落；保留指向已删除来源的显式引用，便于重新选择。
+    {
+        if settings.translator_connection_id.is_none()
+            && !provider_selectable(&settings.translator_provider_id)
+        {
             if let Some(first) = first_selectable_provider() {
                 settings.translator_provider_id = first.id.clone();
                 if let Some(model) = first.enabled_models.first() {
@@ -3056,7 +3472,9 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
                 settings.translator_model.clear();
             }
         }
-        if !provider_selectable(&settings.screenshot_translation.provider_id) {
+        if settings.screenshot_translation.connection_id.is_none()
+            && !provider_selectable(&settings.screenshot_translation.provider_id)
+        {
             if let Some(first) = first_selectable_provider() {
                 settings.screenshot_translation.provider_id = first.id.clone();
                 if let Some(model) = first.enabled_models.first() {
@@ -3069,7 +3487,8 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
         }
         // lens provider 可空（空时 call_vision_api 走 translator_provider_id fallback）；
         // 但若用户填了一个不存在或已禁用的，重置为空让其走 fallback。
-        if !settings.lens.provider_id.is_empty()
+        if settings.lens.connection_id.is_none()
+            && !settings.lens.provider_id.is_empty()
             && (!provider_exists(&settings.lens.provider_id)
                 || !provider_selectable(&settings.lens.provider_id))
         {
@@ -3105,13 +3524,15 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
     // 3. 确保当前使用的模型确实在该 provider 的 enabled_models 中。
     // enabled_models 可以为空：预设 provider 不再自带模型。
     for provider in &mut settings.providers {
-        if settings.translator_provider_id == provider.id
+        if settings.translator_connection_id.is_none()
+            && settings.translator_provider_id == provider.id
             && !provider.enabled_models.contains(&settings.translator_model)
         {
             settings.translator_model =
                 provider.enabled_models.first().cloned().unwrap_or_default();
         }
-        if settings.screenshot_translation.provider_id == provider.id
+        if settings.screenshot_translation.connection_id.is_none()
+            && settings.screenshot_translation.provider_id == provider.id
             && !provider
                 .enabled_models
                 .contains(&settings.screenshot_translation.model)
@@ -3119,7 +3540,8 @@ pub fn sanitize_settings(mut settings: Settings) -> Settings {
             settings.screenshot_translation.model =
                 provider.enabled_models.first().cloned().unwrap_or_default();
         }
-        if !settings.lens.provider_id.is_empty()
+        if settings.lens.connection_id.is_none()
+            && !settings.lens.provider_id.is_empty()
             && settings.lens.provider_id == provider.id
             && !settings.lens.model.is_empty()
             && !provider.enabled_models.contains(&settings.lens.model)
@@ -3769,6 +4191,15 @@ pub fn external_cli_agents_changed(previous: &Settings, next: &Settings) -> bool
 pub fn read_settings_document(
     path: &std::path::Path,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let Some(data) = read_settings_bytes(path)? else {
+        return Ok(Default::default());
+    };
+    serde_json::from_slice(&data)
+        .map_err(|_| "Invalid settings JSON; existing file preserved".into())
+}
+
+/// 保留读取时的原始字节，供写入者在替换损坏文档前备份。读取或权限错误不能视为空配置。
+pub fn read_settings_bytes(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
     match std::fs::read(path) {
         Ok(data) => {
             #[cfg(unix)]
@@ -3778,19 +4209,19 @@ pub fn read_settings_document(
                     |error| format!("Cannot restrict settings file permissions: {error}"),
                 )?;
             }
-            serde_json::from_slice(&data)
-                .map_err(|_| "Invalid settings JSON; existing file preserved".into())
+            Ok(Some(data))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("Cannot read settings JSON: {error}")),
     }
 }
 
 pub fn decode_stored_settings(value: serde_json::Value) -> Result<Settings, String> {
+    validate_stored_schema(&value)?;
+    let fields = value.as_object().ok_or("Settings must be a JSON object")?;
     if let Ok(settings) = serde_json::from_value(value.clone()) {
         return Ok(settings);
     }
-    let fields = value.as_object().ok_or("Settings must be a JSON object")?;
     let mut recovered = serde_json::Map::new();
     // Isolate incompatible sections so an old preference cannot discard providers and other settings.
     for (key, value) in fields {
@@ -3801,8 +4232,41 @@ pub fn decode_stored_settings(value: serde_json::Value) -> Result<Settings, Stri
             eprintln!("[settings] using defaults for incompatible section: {key}");
         }
     }
-    serde_json::from_value(serde_json::Value::Object(recovered))
-        .map_err(|_| "Cannot recover settings; existing file preserved".into())
+    let invalid_providers =
+        fields.contains_key("providers") && !recovered.contains_key("providers");
+    let mut settings: Settings = serde_json::from_value(serde_json::Value::Object(recovered))
+        .map_err(|_| "Cannot recover settings; existing file preserved".to_string())?;
+    // 损坏的供应商列表不是空列表，不能退回旧 Key 或生成无法写回的连接 ID。
+    if invalid_providers {
+        settings.openai = None;
+        settings.screenshot_translation.openai = None;
+    }
+    validate_settings_schema_version(&settings)?;
+    Ok(settings)
+}
+
+/// Reject settings written by a newer application before any normalization or persistence.
+/// Silently downgrading such a document could discard fields that this version does not know.
+pub fn validate_stored_schema(value: &serde_json::Value) -> Result<(), String> {
+    if let Some(version) = value.get("settingsSchemaVersion") {
+        if !version
+            .as_u64()
+            .is_some_and(|v| v <= u64::from(CURRENT_SETTINGS_SCHEMA_VERSION))
+        {
+            return Err("Unsupported settings schema version. Existing settings preserved".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_settings_schema_version(settings: &Settings) -> Result<(), String> {
+    if settings.settings_schema_version > CURRENT_SETTINGS_SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported settings schema version {}; this build supports up to {}. Existing settings preserved",
+            settings.settings_schema_version, CURRENT_SETTINGS_SCHEMA_VERSION
+        ));
+    }
+    Ok(())
 }
 
 pub fn write_settings_document(
@@ -4024,6 +4488,10 @@ fn default_true() -> bool {
 
 fn default_false() -> bool {
     false
+}
+
+fn default_legacy_settings_schema_version() -> u32 {
+    LEGACY_SETTINGS_SCHEMA_VERSION
 }
 
 fn default_api_format() -> String {
@@ -4320,6 +4788,7 @@ mod tests {
             settings.chat_tools.sub_agent_models.insert(
                 role.into(),
                 SubAgentModelSelection {
+                    connection_id: None,
                     provider_id: "worker".into(),
                     model: "worker-model".into(),
                     thinking_level: Some("medium".into()),
@@ -4850,6 +5319,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.providers.push(ModelProvider {
             id: "cloud".to_string(),
@@ -4866,6 +5338,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.translator_provider_id = "apple".to_string();
         s.translator_model = "apple-foundation".to_string();
@@ -4920,11 +5395,155 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         let s = sanitize_settings(s);
         let p = s.get_provider("p").unwrap();
         assert_eq!(p.api_keys, vec!["sk-legacy".to_string()]);
         assert!(p.api_key_legacy.is_none(), "legacy field should be drained");
+    }
+
+    #[test]
+    fn sanitize_settings_materializes_stable_connections_from_legacy_keys() {
+        let mut settings = Settings::default();
+        settings.settings_schema_version = LEGACY_SETTINGS_SCHEMA_VERSION;
+        settings.providers.push(ModelProvider {
+            id: "legacy-provider".to_string(),
+            name: "Legacy".to_string(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
+            api_keys: vec!["  key-a  ".to_string(), "key-b".to_string()],
+            api_key_legacy: None,
+            base_url: "https://example.test/v1".to_string(),
+            available_models: Vec::new(),
+            enabled_models: vec!["model-a".to_string()],
+            enabled: true,
+            api_format: "anthropic".to_string(),
+            model_overrides: Default::default(),
+            compress_request_body: false,
+            request: Default::default(),
+            active_key_index: 0,
+            disabled_key_indices: vec![1],
+        });
+
+        let first = sanitize_settings(settings);
+        let provider = first.get_provider("legacy-provider").unwrap();
+        assert_eq!(
+            first.settings_schema_version,
+            CURRENT_SETTINGS_SCHEMA_VERSION
+        );
+        assert_eq!(provider.connections.len(), 2);
+        assert_eq!(provider.connections[0].api_key, "key-a");
+        assert_eq!(provider.connections[1].api_key, "key-b");
+        assert!(provider.connections[0].enabled);
+        assert!(!provider.connections[1].enabled);
+        assert!(provider
+            .connections
+            .iter()
+            .all(|connection| connection.id.starts_with("conn_")));
+        assert!(provider
+            .connections
+            .iter()
+            .all(|connection| connection.api_format == "anthropic_messages"));
+
+        let ids = provider
+            .connections
+            .iter()
+            .map(|connection| connection.id.clone())
+            .collect::<Vec<_>>();
+        let reopened = sanitize_settings(first);
+        let reopened_ids = reopened
+            .get_provider("legacy-provider")
+            .unwrap()
+            .connections
+            .iter()
+            .map(|connection| connection.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(reopened_ids, ids);
+    }
+
+    #[test]
+    fn legacy_chat_routing_only_follows_materialized_chat_until_protocol_change() {
+        assert!(!ProviderConnection::default().legacy_chat_routing);
+        for (format, expected) in [
+            ("openai", true),
+            ("openai_chat", true),
+            ("auto", false),
+            ("responses", false),
+        ] {
+            let settings = serde_json::from_value(serde_json::json!({"providers":[{
+                "id":"p", "name":"P", "baseUrl":"https://example.test", "apiFormat":format,
+                "apiKeys":["fixture"]
+            }]}))
+            .unwrap();
+            let saved = serde_json::to_value(sanitize_settings(settings)).unwrap();
+            let row = &saved["providers"][0]["connections"][0];
+            assert_eq!(
+                row.get("legacyChatRouting").and_then(|v| v.as_bool()),
+                expected.then_some(true)
+            );
+            let mut reopened = sanitize_settings(serde_json::from_value(saved).unwrap());
+            let connection = &mut reopened.providers[0].connections[0];
+            assert_eq!(connection.legacy_chat_routing, expected);
+            let id = connection.id.clone();
+            connection.api_format = "auto".into();
+            let mut changed = sanitize_settings(reopened);
+            assert!(!changed.providers[0].connections[0].legacy_chat_routing);
+            changed.providers[0].connections[0].api_format = "openai_chat".into();
+            let changed = sanitize_settings(changed);
+            assert!(!changed.providers[0].connections[0].legacy_chat_routing);
+            assert_eq!(changed.providers[0].connections[0].id, id);
+        }
+    }
+
+    #[test]
+    fn sanitize_settings_normalizes_connection_labels_and_repairs_duplicate_ids() {
+        let mut settings = Settings::default();
+        settings.providers.push(ModelProvider {
+            id: "p".to_string(),
+            name: "P".to_string(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: vec![
+                ProviderConnection {
+                    id: " conn_a ".to_string(),
+                    label: format!("  {}  ", "连接".repeat(50)),
+                    api_key: "key-a".to_string(),
+                    api_format: "openai".to_string(),
+                    ..Default::default()
+                },
+                ProviderConnection {
+                    id: "conn_a".to_string(),
+                    label: "  Secondary  ".to_string(),
+                    api_key: "key-b".to_string(),
+                    ..Default::default()
+                },
+            ],
+            api_keys: Vec::new(),
+            api_key_legacy: None,
+            base_url: "https://example.test/v1".to_string(),
+            available_models: Vec::new(),
+            enabled_models: Vec::new(),
+            enabled: true,
+            api_format: "openai_chat".to_string(),
+            model_overrides: Default::default(),
+            compress_request_body: false,
+            request: Default::default(),
+            active_key_index: 0,
+            disabled_key_indices: Vec::new(),
+        });
+
+        let settings = sanitize_settings(settings);
+        let connections = &settings.get_provider("p").unwrap().connections;
+        assert_eq!(connections[0].id, "conn_a");
+        assert_ne!(connections[1].id, "conn_a");
+        assert!(connections[1].id.starts_with("conn_"));
+        assert_eq!(connections[0].label.encode_utf16().count(), 80);
+        assert_eq!(connections[1].label, "Secondary");
+        assert_eq!(connections[0].api_format, "openai_chat");
     }
 
     #[test]
@@ -4945,6 +5564,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         let s = sanitize_settings(s);
         let p = s.get_provider("p").unwrap();
@@ -4973,6 +5595,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         let s = sanitize_settings(s);
         let p = s.get_provider("p").unwrap();
@@ -5001,6 +5626,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 2,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         let s = sanitize_settings(s);
         let p = s.get_provider("p").unwrap();
@@ -5057,6 +5685,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 9,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         let s = sanitize_settings(s);
         let p = s.get_provider("p").unwrap();
@@ -5151,6 +5782,9 @@ mod tests {
             },
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         }];
         // 非法 retention + bool false → none
         let s = sanitize_settings(settings.clone());
@@ -5412,6 +6046,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.translator_provider_id = "p".to_string();
         s.screenshot_translation.provider_id = "p".to_string();
@@ -5442,6 +6079,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.providers.push(ModelProvider {
             id: "lens".to_string(),
@@ -5458,6 +6098,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.translator_provider_id = "translator".to_string();
         s.translator_model = "gpt-4o".to_string();
@@ -5492,6 +6135,21 @@ mod tests {
     }
 
     #[test]
+    fn effective_model_selection_preserves_default_connection_id() {
+        let mut settings = Settings::default();
+        settings.default_models.chat = DefaultModelSelection {
+            provider_id: "provider".into(),
+            model: "model".into(),
+            connection_id: Some("connection".into()),
+        };
+        let selection = settings.effective_chat_model_selection();
+        assert_eq!(selection.provider_id, "provider");
+        assert_eq!(selection.model, "model");
+        assert_eq!(selection.connection_id.as_deref(), Some("connection"));
+        assert_eq!(selection.pair(), settings.effective_chat_model());
+    }
+
+    #[test]
     fn effective_side_models_auto_prefer_session_over_global_chat_default() {
         let mut settings = Settings::default();
         settings.providers.push(ModelProvider {
@@ -5509,6 +6167,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         settings.providers.push(ModelProvider {
             id: "session".to_string(),
@@ -5525,6 +6186,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         settings.default_models.chat.provider_id = "global".to_string();
         settings.default_models.chat.model = "gemini-3.1-flash-lite".to_string();
@@ -5532,6 +6196,7 @@ mod tests {
         let session = SessionModel {
             provider_id: "session",
             model: "gpt-4.1",
+            connection_id: None,
         };
 
         assert_eq!(
@@ -5570,6 +6235,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.chat_provider_id = "chat".to_string();
         s.chat_model = "m2".to_string();
@@ -5599,6 +6267,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.providers.push(ModelProvider {
             id: "vision".to_string(),
@@ -5615,6 +6286,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.providers.push(ModelProvider {
             id: "title".to_string(),
@@ -5631,6 +6305,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.providers.push(ModelProvider {
             id: "compression".to_string(),
@@ -5647,6 +6324,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.providers.push(ModelProvider {
             id: "image".to_string(),
@@ -5663,6 +6343,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.translator_provider_id = "chat".to_string();
         s.translator_model = "chat-model".to_string();
@@ -5724,6 +6407,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.translator_provider_id = "chat".to_string();
         s.translator_model = "m1".to_string();
@@ -5772,6 +6458,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.providers.push(ModelProvider {
             id: "lens".to_string(),
@@ -5788,6 +6477,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.translator_provider_id = "translator".to_string();
         s.translator_model = "gpt-4o".to_string();
@@ -6051,6 +6743,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.lens.provider_id = "nonexistent".to_string();
         s.lens.model = "ghost-model".to_string();
@@ -6078,6 +6773,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         let s = sanitize_settings(s);
         assert_eq!(s.onboarding_status, "completed");
@@ -6108,6 +6806,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         let s = sanitize_settings(s);
         assert_eq!(s.onboarding_status, "pending");
@@ -6131,6 +6832,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.providers.push(ModelProvider {
             id: "active".to_string(),
@@ -6147,6 +6851,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         s.translator_provider_id = "disabled".to_string();
         s.translator_model = "off-model".to_string();

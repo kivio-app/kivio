@@ -277,6 +277,7 @@ pub(super) fn plan(
 pub(super) struct VideoAnalysisModel {
     pub provider_id: String,
     pub model: String,
+    pub connection_id: Option<String>,
 }
 
 /// Eligibility follows model metadata, never a provider name, URL, protocol, or login type.
@@ -301,26 +302,34 @@ pub(super) fn select_model(
             .get_provider(&selection.provider_id)
             .filter(|p| p.enabled)
             .ok_or("视频分析模型不可用，请在混音器中重新选择。")?;
-        super::video::validate_model(provider, &selection.model).map_err(|e| e.to_string())?;
+        let provider = provider
+            .resolve_connection_for_model_id(&selection.model, selection.connection_id.as_deref());
+        if !provider.enabled {
+            return Err("视频分析模型所属连接不可用，请在混音器中重新选择。".into());
+        }
+        super::video::validate_model(&provider, &selection.model).map_err(|e| e.to_string())?;
         provider
             .require_authentication(|| super::format_chat_login_required_error(&provider.name))?;
         return Ok(Some(VideoAnalysisModel {
             provider_id: provider.id.clone(),
             model: selection.model.clone(),
+            connection_id: selection.connection_id.clone(),
         }));
     }
     let found = settings
         .providers
         .iter()
-        .filter(|p| p.enabled && p.authentication_ready())
-        .find_map(|p| {
-            p.enabled_models
-                .iter()
-                .find(|m| model_supports_video(p, m) == Some(true))
-                .map(|m| VideoAnalysisModel {
-                    provider_id: p.id.clone(),
-                    model: m.clone(),
-                })
+        .filter(|provider| provider.enabled)
+        .find_map(|provider| {
+            let (model, connection_id) =
+                super::vision::find_analysis_model(provider, |routed, model| {
+                    model_supports_video(routed, model) == Some(true)
+                })?;
+            Some(VideoAnalysisModel {
+                provider_id: provider.id.clone(),
+                model,
+                connection_id,
+            })
         });
     found.map(Some).ok_or_else(|| format!(
         "主模型 {main_model} 不支持视频，且没有可用的视频分析模型。请在设置 > 混音器中选择支持视频输入的模型。"
@@ -438,10 +447,13 @@ pub(super) async fn analyze(
 ) -> Result<String, String> {
     let provider = settings
         .get_provider(&model.provider_id)
+        .map(|provider| {
+            provider.resolve_connection_for_model_id(&model.model, model.connection_id.as_deref())
+        })
         .ok_or("视频分析模型不可用，请在混音器中重新选择。")?;
     let output = super::model::generate_via_stream_collect(
         state,
-        provider,
+        &provider,
         retry_attempts,
         crate::chat::model::generate_request_from_openai_messages(
             &model.model,
@@ -450,7 +462,7 @@ pub(super) async fn analyze(
             crate::chat::model::GenerateOptions {
                 thinking_enabled: true,
                 max_tokens: super::model_metadata::chat_max_output_tokens_on_wire(
-                    Some(provider),
+                    Some(&provider),
                     &model.model,
                     16384,
                 )
@@ -828,5 +840,38 @@ mod tests {
         );
         let loaded: crate::settings::DefaultModelsConfig = serde_json::from_value(stored).unwrap();
         assert_eq!(loaded.video_analysis.model, "m");
+    }
+
+    #[test]
+    fn auxiliary_video_reads_capability_from_the_selected_connection() {
+        let provider: ModelProvider = serde_json::from_value(json!({
+            "id": "provider", "name": "Provider", "baseUrl": "https://provider.example/v1",
+            "connections": [
+                { "id": "text", "apiKey": "text-test-key", "enabledModels": ["shared"],
+                  "modelOverrides": {"shared": {"capabilities": {"videoInput": false}}} },
+                { "id": "video", "apiKey": "video-test-key", "enabledModels": ["shared"],
+                  "modelOverrides": {"shared": {"capabilities": {"videoInput": true}}} }
+            ],
+        }))
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.providers.push(provider.clone());
+        settings.chat.video_analysis_enabled = true;
+        let main = provider.resolve_connection_for_model_id("shared", Some("text"));
+
+        let automatic = select_model(&settings, &main, "shared", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(automatic.connection_id.as_deref(), Some("video"));
+        let selection = &mut settings.default_models.video_analysis;
+        selection.provider_id = provider.id.clone();
+        selection.model = "shared".into();
+        selection.connection_id = Some("video".into());
+        let explicit = select_model(&settings, &main, "shared", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit, automatic);
+        settings.providers[0].connections[1].enabled = false;
+        assert!(select_model(&settings, &main, "shared", true).is_err());
     }
 }

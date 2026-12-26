@@ -39,11 +39,13 @@ describe('normalizeAgent', () => {
       externalModel: 'sonnet',
       providerId: 'openai',
       model: 'claude-fable-5',
+      connectionId: 'second',
       toolIds: [],
       skillIds: [],
     })
     expect(data.model).toBeNull()
     expect(data.providerId).toBeNull()
+    expect(data.connectionId).toBeNull()
     expect(data.externalModel).toBe('sonnet')
   })
 
@@ -68,11 +70,15 @@ describe('normalizeAgent', () => {
       id: 'a',
       type: 'action.agent' as const,
       position: { x: 0, y: 0 },
-      data: { label: 'A', agent: { prompt: 'do it', runtimeKind: 'builtin' as const } },
+      data: { label: 'A', agent: {
+        prompt: 'do it', runtimeKind: 'builtin' as const,
+        providerId: 'provider', model: 'model:chat', connectionId: 'second',
+      } },
     }]
     const first = explodeInlineAgents(nodes, [])
     expect(first.changed).toBe(true)
-    expect(first.nodes.some((node) => node.type === 'agent.runtime')).toBe(true)
+    expect(first.nodes.find((node) => node.type === 'agent.runtime')?.data.agent)
+      .toMatchObject({ providerId: 'provider', model: 'model:chat', connectionId: 'second' })
     expect(first.nodes.some((node) => node.type === 'agent.context')).toBe(true)
     expect(first.edges.every((edge) => edge.target === 'a')).toBe(true)
     const second = explodeInlineAgents(first.nodes, first.edges)
@@ -109,6 +115,7 @@ describe('normalizeAgent', () => {
       botId: 'bot_1',
       providerId: 'openai',
       model: 'gpt-5',
+      connectionId: 'second',
       externalAgentId: 'codex',
       externalModel: 'gpt-5-codex',
     })
@@ -120,6 +127,7 @@ describe('normalizeAgent', () => {
     expect(saved.botId).toBe('bot_1')
     expect(saved.providerId).toBeNull()
     expect(saved.model).toBeNull()
+    expect(saved.connectionId).toBeNull()
     expect(saved.externalAgentId).toBeNull()
     expect(saved.externalModel).toBeNull()
   })

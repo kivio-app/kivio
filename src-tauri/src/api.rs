@@ -27,7 +27,8 @@ use crate::state::AppState;
 pub use kivio_providers::api::{
     attach_json_body, build_http_client, build_loopback_http_client, direct_http_client,
     effective_retry_attempts, extract_status_code, format_reqwest_error, is_failover_error,
-    ocr_image_message, resolve_provider_credentials, send_model_with_failover, send_with_retry,
+    ocr_image_message, resolve_provider_credentials, send_model_with_failover,
+    send_model_with_failover_contexts, send_with_failover_scoped, send_with_retry,
     shared_http_client, shared_mcp_http_client, with_chat_request_timeout, with_retry_budget,
     with_standard_request_timeout, ProviderConnectionInput, RetryBudget, ThinkingChoice,
     Utf8StreamDecoder, CHAT_COMPLETION_REQUEST_TIMEOUT, RETRY_PROGRESS,
@@ -131,7 +132,7 @@ pub async fn call_openai_ocr(
 
 /// 调用视觉 API（截图解释 / Lens 共用）
 /// 支持流式输出：如果 stream 为 true，通过 `LensEventSink` 逐段 emit `event_name` 事件。
-/// `provider_id_override` 非空时使用指定 provider/model（用于 lens 选择独立模型）；空则走 explain 配置。
+/// 使用调用方解析好的连接，以便推理设置、搜索规划和回答沿用同一份配置。
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "desktop")]
 pub async fn call_vision_api(
@@ -144,21 +145,13 @@ pub async fn call_vision_api(
     stream: bool,
     stream_kind: &str,
     event_name: &str,
-    provider_id_override: Option<&str>,
-    model_override: Option<&str>,
+    provider: &settings::ModelProvider,
+    model: &str,
     system_prompt_override: Option<&str>,
     thinking: ThinkingChoice,
     usage_source: &str,
     usage_operation: &str,
 ) -> Result<String, String> {
-    let settings = state.settings_read().clone();
-    let provider_id = provider_id_override
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&settings.translator_provider_id);
-    let provider = settings
-        .get_provider(provider_id)
-        .ok_or_else(|| "Vision provider not found".to_string())?;
-
     // image_id 为空 → 走纯文本对话路径（不附图）
     let has_image = !image_id.is_empty();
 
@@ -206,9 +199,6 @@ pub async fn call_vision_api(
         }
     }
 
-    let model = model_override
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&settings.translator_model);
     if model.trim().is_empty() {
         return Err("Please select a model first".to_string());
     }

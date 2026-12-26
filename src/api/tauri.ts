@@ -666,6 +666,7 @@ export type ChatConfig = {
     projects?: Record<string, {
       agentRuntime: AgentRuntimeConfig
       providerId?: string | null
+      connectionId?: string | null
       model?: string | null
       thinkingLevel?: 'off' | 'low' | 'medium' | 'high' | null
     }>
@@ -1071,6 +1072,13 @@ export type LensWindowInfo = {
 
 // 模型能力与定价信息（来自内置数据库或用户自定义）
 export type ModelInfo = {
+  /** 宿主按目录和模型库计算的用途；手动确认仅写入 modelOverrides。 */
+  supportsChat?: boolean
+  purpose?: string
+  protocolHint?: string
+  /** 当前连接此模型已实际测试通过的协议；更改密钥或地址后失效。 */
+  verifiedProtocol?: Exclude<ProviderApiFormat, 'auto'>
+  advertisedProtocols?: string[]
   displayName?: string
   /** Latest upstream capability, separate from the user's explicit override. */
   advertisedVideoInput?: boolean
@@ -1118,16 +1126,43 @@ export type ProviderOAuthConfig = { provider: 'chatgpt' | 'codex' | 'kimi' | 'an
 export type ChatGPTAccount = { credentialId: string; clientId: string; subject: string | null; email?: string | null; connected: boolean; planEnabled: boolean }
 export const CHATGPT_USAGE_URL = 'https://chatgpt.com/settings/usage'
 export type ProviderOAuthAccount = { email: string | null; name: string | null; accountId: string | null }
-export type ProviderOAuthUsage = { plan: string | null; fetchedAt: number; balances?: { label: string; amount: number; currency: string }[]; windows: { label: string; usedPercent: number | null; used: number | null; limit: number | null; resetsAt: number | null; resetHint?: string | null }[] }
+export type ProviderOAuthUsage = {
+  status?: 'unsupported' | 'unauthorized' | 'unconfigured'
+  scope?: 'key' | 'subscription' | 'wallet'
+  accountId?: string
+  accountStatus?: 'expired' | 'exhausted' | 'disabled'
+  expiresAt?: number
+  keyUsage?: { todayCost?: number; totalCost?: number; unit: string }
+  plan: string | null; fetchedAt: number; balances?: { label: string; amount: number; currency: string }[]; windows: { label: string; usedPercent: number | null; used: number | null; limit: number | null; resetsAt: number | null; resetHint?: string | null; unit?: string }[]
+}
 export type ProviderOAuthLogin = { loginId: string; userCode: string; verificationUrl: string; interval: number; expiresAt: number }
 export type ProviderOAuthPoll = { status: 'pending' | 'authorized'; interval: number; auth: ProviderOAuthConfig | null }
 
 export type ProviderApiFormat =
+  | 'auto'
   | 'openai_chat'
   | 'openai_responses'
   | 'anthropic_messages'
   | 'gemini'
   | 'xai_responses'
+
+export type ProviderConnection = {
+  id: string
+  /** 仅用于设置页、模型来源和错误提示，不参与请求路由。 */
+  label: string
+  apiKey: string
+  usageProvider?: 'sub2api' | null
+  /** 升级前的官方 Chat 请求可按工具能力适配；显式改协议后取消。 */
+  legacyChatRouting?: boolean
+  baseUrl?: string | null
+  availableModels: string[]
+  enabledModels: string[]
+  enabledModelsConfigured?: boolean
+  modelInfo?: Record<string, ModelInfo>
+  enabled: boolean
+  apiFormat: ProviderApiFormat
+  modelOverrides?: Record<string, ModelInfo>
+}
 
 export function isOpenCodeFree(provider: ModelProvider): boolean {
   return !provider.request.oauth
@@ -1155,6 +1190,8 @@ export type ProviderProxyMode = 'inherit' | 'direct'
 
 export type ProviderRequestConfig = {
   oauth?: ProviderOAuthConfig | null
+  /** 仅在 OAuth 期间保存切回 Key 所需的共用地址，空字符串也须保留。 */
+  apiKeyBaseUrl?: string | null
   proxyMode: ProviderProxyMode
   /** 附加到该供应商所有请求上的自定义头。同名时覆盖 CLI 身份预设。 */
   customHeaders: { key: string; value: string }[]
@@ -1177,11 +1214,15 @@ export type ProviderRequestConfig = {
 export type ModelProvider = {
   id: string
   name: string
+  /** 新版 Key 级配置；旧快照可能省略，Rust 会在读取时补齐。 */
+  connections?: ProviderConnection[]
   apiKeys: string[]
   disabledKeyIndices?: number[]
   baseUrl: string
   availableModels: string[]
   enabledModels: string[]
+  enabledModelsConfigured?: boolean
+  modelInfo?: Record<string, ModelInfo>
   enabled: boolean
   apiFormat: ProviderApiFormat
   // 对请求体做 gzip 压缩再发送。默认 false。仅用于个别前置 WAF 会扫明文请求体、
@@ -1194,6 +1235,11 @@ export type ModelProvider = {
 
 // 提供商连接测试输入（支持使用未保存的配置进行测试）
 export type ProviderConnectionInput = {
+  verifiedProtocol?: ModelInfo['verifiedProtocol']
+  /** 当前草稿来源为本次测试模型声明的可用协议。 */
+  advertisedProtocols?: string[]
+  /** 测试和目录请求沿用行的稳定 ID。 */
+  connectionId?: string
   id?: string
   baseUrl: string
   apiKeys: string[]
@@ -1205,6 +1251,7 @@ export type ProviderConnectionInput = {
 }
 
 export type SubAgentModelSelection = {
+  connectionId?: string | null
   providerId: string
   model: string
   thinkingLevel?: string | null
@@ -1213,6 +1260,8 @@ export type SubAgentModelSelection = {
 export type DefaultModelSelection = {
   providerId: string
   model: string
+  /** Stable provider connection identity for duplicate model IDs. */
+  connectionId?: string | null
 }
 
 export type DefaultModelsConfig = {
@@ -1263,6 +1312,7 @@ export type KnowledgeBaseConfig = {
   /** 全局 rerank：留空即关闭。providerId 引用 providers[]。 */
   rerankProviderId: string
   rerankModel: string
+  rerankConnectionId?: string | null
   /** 入库分块目标 tokens（256–8192；只影响新导入/重建）。 */
   chunkTokens: number
   /** knowledge_search 默认返回片段数（1–20）；即最终上下文片段数 contextTopK。 */
@@ -1380,6 +1430,7 @@ export type Settings = {
   /** 回复完成时发送系统通知，默认关闭；开启后正在查看该对话时不提醒。 */
   chatCompletionNotifications: boolean
   translatorProviderId: string
+  translatorConnectionId?: string | null
   translatorModel: string
   chatProviderId: string
   chatModel: string
@@ -1403,6 +1454,7 @@ export type Settings = {
     textHotkey: string
     replaceHotkey?: string
     replaceEnabled?: boolean
+    connectionId?: string | null
     providerId: string
     model: string
     directTranslate?: boolean
@@ -1446,6 +1498,7 @@ export type Settings = {
     enabled: boolean
     hotkey: string
     providerId?: string
+    connectionId?: string | null
     model?: string
     defaultLanguage?: string
     streamEnabled?: boolean
@@ -1474,6 +1527,7 @@ export type Settings = {
   imageArchivePath?: string
   /** 收藏并置顶的模型键（"providerId:model"）；顺序即置顶顺序。chat 模型选择器用。 */
   favoriteModels: string[]
+  favoriteProviders?: string[]
   /** 已查看过的重大版本更新弹窗 ID 列表 */
   seenReleaseHighlights?: string[]
   /** 侧边栏「扩展」区域显示的快捷入口列表（按显示顺序）。 */
@@ -1624,6 +1678,8 @@ export type UsageRecord = {
   source: string
   operation: string
   providerId: string
+  /** Stable provider connection identity; legacy and CLI records may omit it. */
+  connectionId?: string | null
   providerName: string
   model: string
   apiFormat: string
@@ -1690,6 +1746,7 @@ export type UsageGroupStats = {
   id: string
   label: string
   providerId?: string | null
+  connectionId?: string | null
   providerName?: string | null
   model?: string | null
   requestCount: number
@@ -2018,7 +2075,8 @@ export const api = {
   providerOAuthPoll: (loginId: string) => invokeEntity<ProviderOAuthPoll>('provider_oauth_poll', { loginId }),
   providerOAuthCancel: (loginId: string) => invokeEntity<void>('provider_oauth_cancel', { loginId }),
   providerOAuthAccount: (provider: ModelProvider) => invokeEntity<ProviderOAuthAccount>('provider_oauth_account', { provider }),
-  providerOAuthUsage: (provider: ModelProvider) => invokeEntity<ProviderOAuthUsage>('provider_oauth_usage', { provider }),
+  providerOAuthUsage: (provider: ModelProvider, connectionId?: string | null) => invokeEntity<ProviderOAuthUsage>('provider_oauth_usage', { provider, connectionId }),
+  providerConnectionUsage: (providerId: string, connectionId: string | null) => invokeEntity<ProviderOAuthUsage>('provider_oauth_usage', { providerId, connectionId }),
   providerOAuthDisconnect: (args: { credentialId: string; proxyMode: ProviderProxyMode }) =>
     invokeEntity<string | null>('provider_oauth_disconnect', args),
   // 设置相关
@@ -2026,8 +2084,8 @@ export const api = {
   onKivioSettingsChanged: (listener: (event: SettingsChangedEvent) => void) =>
     on<SettingsChangedEvent>('kivio-settings-changed', listener),
   // 某模型可选的思考等级列表（用户覆盖 modelOverrides → 模型库 reasoningEfforts → 家族兜底）。
-  thinkingCapabilitiesForModel: (model: string, providerId?: string) =>
-    invokeEntity<ThinkingCapabilities>('chat_thinking_capabilities_for_model', { model, providerId }),
+  thinkingCapabilitiesForModel: (model: string, providerId?: string, connectionId?: string | null) =>
+    invokeEntity<ThinkingCapabilities>('chat_thinking_capabilities_for_model', { model, providerId, connectionId }),
   getDefaultPromptTemplates: () => invokeEntity<DefaultPromptTemplates>('get_default_prompt_templates'),
   listSystemFonts: () => invokeLocalHost<string[]>('list_system_fonts').catch(() => [] as string[]),
   saveSettings: async (settings: Settings, expectedVersion: SettingsVersion) =>
@@ -2093,9 +2151,9 @@ export const api = {
   fetchModels: (providerId: string, provider?: ProviderConnectionInput) =>
     invokeEntity<string[]>('fetch_models', { providerId, provider }),
   fetchModelCatalog: (providerId: string, provider?: ProviderConnectionInput) =>
-    invokeEntity<{ models: string[]; displayNames?: Record<string, string>; capabilities: Record<string, NonNullable<ModelInfo['capabilities']>> }>('fetch_models', { providerId, provider, includeCapabilities: true }),
+    invokeEntity<{ models: string[]; displayNames?: Record<string, string>; modelInfo?: Record<string, ModelInfo>; capabilities: Record<string, NonNullable<ModelInfo['capabilities']>> }>('fetch_models', { providerId, provider, includeCapabilities: true }),
   testProviderConnection: (providerId: string, provider?: ProviderConnectionInput) =>
-    invokeEntity<{ success: boolean; error?: string }>('test_provider_connection', { providerId, provider }),
+    invokeEntity<{ success: boolean; error?: string; verifiedProtocol?: ModelInfo['verifiedProtocol'] }>('test_provider_connection', { providerId, provider }),
 
   // 测试网络搜索：用传入的（可能未保存的）配置真实跑一次搜索
   testWebSearch: (config: NonNullable<Settings['lens']['webSearch']>, query: string, imagePath?: string) =>

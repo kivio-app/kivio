@@ -436,6 +436,8 @@ export interface BotRuntimeSelection {
   agentRuntime: AgentRuntimeConfig
   providerId?: string | null
   model?: string | null
+  /** Stable provider connection identity for duplicate model IDs and per-Key routing. */
+  connectionId?: string | null
   thinkingLevel?: string | null
 }
 

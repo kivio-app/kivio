@@ -20,7 +20,7 @@ interface AssistantMessageMetaProps {
   streamOutcome?: string | null
   usage?: MessageUsage | null
   onRegenerate?: () => void
-  onReplyWithModel?: (providerId: string, model: string) => void
+  onReplyWithModel?: (providerId: string, model: string, connectionId?: string) => void
   replyOccupiedModels?: ModelRef[]
   onFork?: (options?: ForkConversationOptions) => void
   onSaveToNote?: () => Promise<boolean> | boolean

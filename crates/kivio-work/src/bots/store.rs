@@ -2513,14 +2513,20 @@ mod tests {
             })
             .unwrap();
         let topics = ["home".into(), "busy".into()];
-        for model in ["first", "latest"] {
+        for (model, source) in [
+            ("first", "connection-a"),
+            ("latest", "connection-a"),
+            ("latest", "connection-b"),
+        ] {
             store
                 .update_bot_with_topics(
                     &bot.id,
                     BotUpdateInput {
                         runtime: Some(BotRuntimeSelection {
                             follow_default: false,
+                            provider_id: Some("provider".into()),
                             model: Some(model.into()),
+                            connection_id: Some(source.into()),
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -2541,6 +2547,15 @@ mod tests {
         assert_eq!(
             store.get_bot(&bot.id).unwrap().runtime.model.as_deref(),
             Some("latest")
+        );
+        assert_eq!(
+            store
+                .get_bot(&bot.id)
+                .unwrap()
+                .runtime
+                .connection_id
+                .as_deref(),
+            Some("connection-b")
         );
     }
 

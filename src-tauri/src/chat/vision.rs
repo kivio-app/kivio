@@ -28,6 +28,8 @@ pub(super) struct AuxiliaryVisionModel {
     pub(super) provider_id: String,
     pub(super) provider_name: String,
     pub(super) model: String,
+    /// 视觉模型所属连接的稳定标识，旧配置可能没有连接。
+    pub(super) connection_id: Option<String>,
 }
 
 pub(super) fn auxiliary_vision_model_for_images(
@@ -48,51 +50,91 @@ pub(super) fn auxiliary_vision_model_for_images(
     }
 
     if settings.has_explicit_vision_model() {
-        let (provider_id, model) = settings.effective_vision_model_for_session(session);
-        return auxiliary_vision_model_from_selection(settings, &provider_id, &model);
+        let selection = settings.effective_vision_selection_for_session(session);
+        return auxiliary_vision_model_from_selection(
+            settings,
+            &selection.provider_id,
+            &selection.model,
+            selection.connection_id.as_deref(),
+        );
     }
 
     if model_supports_vision(main_provider, main_model) != Some(false) {
         return None;
     }
 
-    settings
+    for provider in settings
         .providers
         .iter()
         .filter(|provider| provider.enabled)
-        .flat_map(|provider| {
-            provider
-                .enabled_models
-                .iter()
-                .map(move |model| (provider, model))
-        })
-        .find_map(|(provider, model)| {
-            if provider.id
-                == main_provider
-                    .map(|provider| provider.id.as_str())
-                    .unwrap_or("")
-                && model == main_model
-            {
-                return None;
-            }
-            if model_supports_vision(Some(provider), model) == Some(true)
-                && model_supports_image_generation(Some(provider), model) != Some(true)
-            {
-                Some(AuxiliaryVisionModel {
-                    provider_id: provider.id.clone(),
-                    provider_name: provider.name.clone(),
-                    model: model.clone(),
-                })
+    {
+        if let Some((model, connection_id)) = find_analysis_model(provider, |routed, model| {
+            let is_main = main_provider.is_some_and(|main| {
+                main.id == provider.id
+                    && main_model == model
+                    && main.connections.first().map(|c| &c.id)
+                        == routed.connections.first().map(|c| &c.id)
+            });
+            !is_main
+                && model_supports_vision(Some(routed), model) == Some(true)
+                && model_supports_image_generation(Some(routed), model) != Some(true)
+        }) {
+            return Some(AuxiliaryVisionModel {
+                provider_id: provider.id.clone(),
+                provider_name: provider.name.clone(),
+                model,
+                connection_id,
+            });
+        }
+    }
+    None
+}
+
+/// 从启用的连接和模型选择中发现可用的辅助模型，保留实际用于能力判断的来源。
+pub(super) fn find_analysis_model(
+    provider: &ModelProvider,
+    supports: impl Fn(&ModelProvider, &str) -> bool,
+) -> Option<(String, Option<String>)> {
+    for connection in provider
+        .connections
+        .iter()
+        .filter(|c| c.enabled && !c.id.is_empty())
+    {
+        let models =
+            if connection.enabled_models_configured || !connection.enabled_models.is_empty() {
+                &connection.enabled_models
             } else {
-                None
-            }
-        })
+                &connection.available_models
+            };
+        let routed = provider.for_connection(connection);
+        if !routed.authentication_ready() {
+            continue;
+        }
+        if let Some(model) = models.iter().find(|model| {
+            let selected = connection.enabled_models_configured
+                || !connection.enabled_models.is_empty()
+                || !(provider.enabled_models_configured || !provider.enabled_models.is_empty())
+                || provider.enabled_models.contains(model);
+            selected && supports(&routed, model)
+        }) {
+            return Some((model.clone(), Some(connection.id.clone())));
+        }
+    }
+    provider.enabled_models.iter().find_map(|model| {
+        // 旧供应商级条目仍可用，但连接中明确停用或取消勾选的条目不能从旧目录回流。
+        let has_source = provider.connections.iter().any(|connection| {
+            connection.enabled_models.contains(model) || connection.available_models.contains(model)
+        });
+        (!has_source && provider.authentication_ready() && supports(provider, model))
+            .then(|| (model.clone(), None))
+    })
 }
 
 fn auxiliary_vision_model_from_selection(
     settings: &Settings,
     provider_id: &str,
     model: &str,
+    connection_id: Option<&str>,
 ) -> Option<AuxiliaryVisionModel> {
     let model = model.trim();
     if model.is_empty() {
@@ -104,6 +146,10 @@ fn auxiliary_vision_model_from_selection(
             provider_id: provider.id.clone(),
             provider_name: provider.name.clone(),
             model: model.to_string(),
+            connection_id: connection_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
         })
 }
 
@@ -194,7 +240,11 @@ pub(super) async fn analyze_chat_images_with_auxiliary_model(
     let provider = settings
         .get_provider(&auxiliary_model.provider_id)
         .ok_or_else(|| "Vision auxiliary provider not found".to_string())?
-        .clone();
+        .clone()
+        .resolve_connection_for_model_id(
+            &auxiliary_model.model,
+            auxiliary_model.connection_id.as_deref(),
+        );
     provider.require_authentication(|| format_chat_login_required_error(&provider.name))?;
     if auxiliary_model.model.trim().is_empty() {
         return Err(chat_missing_model_error());
@@ -635,6 +685,7 @@ pub(super) async fn attach_image_artifacts_for_model_with_context(
         Some(SessionModel {
             provider_id: &provider.id,
             model,
+            connection_id: conversation.connection_id.as_deref(),
         }),
     ) else {
         cleanup_temp_paths(&temp_paths);
@@ -834,6 +885,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         }
     }
 
@@ -963,6 +1017,56 @@ mod tests {
     }
 
     #[test]
+    fn auto_auxiliary_vision_reads_connection_catalog_and_keeps_source() {
+        use crate::settings::{ModelCapabilities, ModelInfo, ProviderConnection};
+
+        let mut main_provider = test_provider("main", "Main", vec!["text-only"]);
+        main_provider.model_overrides.insert(
+            "text-only".to_string(),
+            ModelInfo {
+                capabilities: Some(ModelCapabilities {
+                    vision: Some(false),
+                    ..ModelCapabilities::default()
+                }),
+                ..ModelInfo::default()
+            },
+        );
+        let mut vision_provider = test_provider("vision", "Vision", vec![]);
+        let mut connection_overrides = HashMap::new();
+        connection_overrides.insert(
+            "vision-only-model".to_string(),
+            ModelInfo {
+                capabilities: Some(ModelCapabilities {
+                    vision: Some(true),
+                    ..ModelCapabilities::default()
+                }),
+                ..ModelInfo::default()
+            },
+        );
+        vision_provider.connections = vec![ProviderConnection {
+            id: "vision-connection".into(),
+            api_key: "key".into(),
+            available_models: vec!["vision-only-model".into()],
+            model_overrides: connection_overrides,
+            ..ProviderConnection::default()
+        }];
+
+        let mut settings = Settings::default();
+        settings.providers = vec![main_provider.clone(), vision_provider];
+        let selected = auxiliary_vision_model_for_images(
+            &settings,
+            Some(&main_provider),
+            "text-only",
+            &[PathBuf::from("image.png")],
+            None,
+        )
+        .expect("connection-level catalog should provide an auxiliary vision model");
+        assert_eq!(selected.provider_id, "vision");
+        assert_eq!(selected.model, "vision-only-model");
+        assert_eq!(selected.connection_id.as_deref(), Some("vision-connection"));
+    }
+
+    #[test]
     fn auto_auxiliary_vision_keeps_images_on_main_when_main_supports_vision() {
         let mut settings = Settings::default();
         let main_provider = test_provider("main", "Main", vec!["gpt-4o"]);
@@ -1017,5 +1121,67 @@ mod tests {
             None,
             "vision-capable main model should keep images, not route to the mixer"
         );
+    }
+
+    #[test]
+    fn explicit_vision_model_preserves_selected_connection() {
+        use crate::settings::{ModelCapabilities, ModelInfo, ProviderConnection};
+
+        let mut main_provider = test_provider("main", "Main", vec!["text-only"]);
+        main_provider.model_overrides.insert(
+            "text-only".to_string(),
+            ModelInfo {
+                capabilities: Some(ModelCapabilities {
+                    vision: Some(false),
+                    ..ModelCapabilities::default()
+                }),
+                ..ModelInfo::default()
+            },
+        );
+        let mut vision_provider = test_provider("vision", "Vision", vec![]);
+        vision_provider.connections = vec![
+            ProviderConnection {
+                id: "vision-first".into(),
+                api_key: "key-a".into(),
+                enabled_models: vec!["vision-model".into()],
+                available_models: vec!["vision-model".into()],
+                ..ProviderConnection::default()
+            },
+            ProviderConnection {
+                id: "vision-second".into(),
+                api_key: "key-b".into(),
+                enabled_models: vec!["vision-model".into()],
+                available_models: vec!["vision-model".into()],
+                ..ProviderConnection::default()
+            },
+        ];
+        vision_provider.model_overrides.insert(
+            "vision-model".to_string(),
+            ModelInfo {
+                capabilities: Some(ModelCapabilities {
+                    vision: Some(true),
+                    ..ModelCapabilities::default()
+                }),
+                ..ModelInfo::default()
+            },
+        );
+
+        let mut settings = Settings::default();
+        settings.providers = vec![main_provider.clone(), vision_provider];
+        settings.default_models.vision.provider_id = "vision".into();
+        settings.default_models.vision.model = "vision-model".into();
+        settings.default_models.vision.connection_id = Some("vision-second".into());
+
+        let selected = auxiliary_vision_model_for_images(
+            &settings,
+            Some(&main_provider),
+            "text-only",
+            &[PathBuf::from("image.png")],
+            None,
+        )
+        .expect("explicit vision model should be selected");
+        assert_eq!(selected.provider_id, "vision");
+        assert_eq!(selected.model, "vision-model");
+        assert_eq!(selected.connection_id.as_deref(), Some("vision-second"));
     }
 }

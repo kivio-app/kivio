@@ -26,7 +26,7 @@ export type ScheduleRule =
 
 export type ScheduledTaskTarget =
   // Input only: the conversation is created and bound when the task is saved.
-  | { kind: 'newConversation'; agentRuntime?: AgentRuntimeConfig | null; providerId?: string | null; model?: string | null; projectId?: string | null; thinkingLevel?: 'off' | 'low' | 'medium' | 'high' | null }
+  | { kind: 'newConversation'; agentRuntime?: AgentRuntimeConfig | null; providerId?: string | null; model?: string | null; connectionId?: string | null; projectId?: string | null; thinkingLevel?: 'off' | 'low' | 'medium' | 'high' | null }
   | { kind: 'conversation'; conversationId: string }
 
 export interface ScheduledTaskPrecheck {
@@ -87,6 +87,7 @@ export interface ScheduledTask {
   precheck?: ScheduledTaskPrecheck | null
   providerIdOverride?: string | null
   modelOverride?: string | null
+  connectionIdOverride?: string | null
   thinkingLevelOverride?: 'off' | 'low' | 'medium' | 'high' | null
   silentOnNoChange?: boolean
   usageSummary?: ScheduledTaskUsageSummary
@@ -108,6 +109,7 @@ export interface ScheduledTaskInput {
   precheck?: ScheduledTaskPrecheck | null
   providerIdOverride?: string | null
   modelOverride?: string | null
+  connectionIdOverride?: string | null
   thinkingLevelOverride?: 'off' | 'low' | 'medium' | 'high' | null
   silentOnNoChange?: boolean | null
 }

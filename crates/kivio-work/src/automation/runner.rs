@@ -1206,18 +1206,25 @@ fn compose_agent_spec(automation: &Automation, node: &FlowNode) -> Value {
         };
         let obj = spec.as_object_mut().expect("object");
         match edge.target_handle.as_deref() {
-            Some("runtime") => merge_agent_object(
-                obj,
-                &part,
-                &[
-                    "runtimeKind",
-                    "botId",
-                    "externalAgentId",
-                    "externalModel",
-                    "providerId",
-                    "model",
-                ],
-            ),
+            Some("runtime") => {
+                // 旧运行槽指定模型时，不能借用内联模型的来源。
+                if part.get("providerId").is_some() || part.get("model").is_some() {
+                    obj.remove("connectionId");
+                }
+                merge_agent_object(
+                    obj,
+                    &part,
+                    &[
+                        "runtimeKind",
+                        "botId",
+                        "externalAgentId",
+                        "externalModel",
+                        "providerId",
+                        "model",
+                        "connectionId",
+                    ],
+                );
+            }
             Some("context") => merge_agent_object(obj, &part, &["prompt"]),
             Some("tool") => {
                 saw_tools = true;
@@ -1261,11 +1268,13 @@ fn compose_agent_spec(automation: &Automation, node: &FlowNode) -> Value {
             Some("external") => {
                 obj.insert("providerId".into(), Value::Null);
                 obj.insert("model".into(), Value::Null);
+                obj.remove("connectionId");
                 obj.insert("botId".into(), Value::Null);
             }
             Some("bot") => {
                 obj.insert("providerId".into(), Value::Null);
                 obj.insert("model".into(), Value::Null);
+                obj.remove("connectionId");
                 obj.insert("externalAgentId".into(), Value::Null);
                 obj.insert("externalModel".into(), Value::Null);
             }
@@ -1539,8 +1548,9 @@ mod tests {
         let mut agent = node("a", "action.agent");
         agent.data = json!({ "agent": { "prompt": "legacy" } });
         let mut runtime = node("r", "agent.runtime");
-        runtime.data =
-            json!({ "agent": { "runtimeKind": "chat", "model": "m", "providerId": "p" } });
+        runtime.data = json!({
+            "agent": { "runtimeKind": "chat", "model": "m", "providerId": "p", "connectionId": "second" }
+        });
         let mut context = node("c", "agent.context");
         context.data = json!({ "agent": { "prompt": "hello {{output}}" } });
         let automation = Automation {
@@ -1573,8 +1583,32 @@ mod tests {
         assert_eq!(spec["runtimeKind"], "chat");
         assert_eq!(spec["prompt"], "hello {{output}}");
         assert_eq!(spec["model"], "m");
+        assert_eq!(spec["connectionId"], "second");
         assert!(spec.get("externalAgentId").unwrap().is_null());
         assert!(spec.get("externalModel").unwrap().is_null());
+    }
+
+    #[test]
+    fn legacy_runtime_slot_preserves_only_the_unreplaced_inline_connection() {
+        let mut automation: Automation = serde_json::from_value(json!({
+            "nodes": [
+                {"id":"a","type":"action.agent","data":{"agent":{"providerId":"p","model":"m","connectionId":"second"}}},
+                {"id":"r","type":"agent.runtime","data":{"agent":{"runtimeKind":"chat"}}}
+            ],
+            "edges": [{"id":"r-a","source":"r","target":"a","targetHandle":"runtime"}]
+        })).unwrap();
+        let spec = compose_agent_spec(&automation, &automation.nodes[0]);
+        assert_eq!(spec["connectionId"], "second");
+
+        automation.nodes[1].data["agent"]["model"] = json!("legacy");
+        let spec = compose_agent_spec(&automation, &automation.nodes[0]);
+        assert_eq!(spec["model"], "legacy");
+        assert!(spec["connectionId"].is_null());
+
+        automation.nodes[1].data["disabled"] = json!(true);
+        let spec = compose_agent_spec(&automation, &automation.nodes[0]);
+        assert!(spec["model"].is_null());
+        assert!(spec["connectionId"].is_null());
     }
 
     #[test]
@@ -1773,6 +1807,7 @@ mod tests {
             "agent": {
                 "providerId": "stale_provider",
                 "model": "stale_model",
+                "connectionId": "stale_source",
                 "externalAgentId": "stale_cli"
             }
         });
@@ -1782,6 +1817,7 @@ mod tests {
                 "runtimeKind": "bot",
                 "botId": "bot_chief",
                 "providerId": "ignored",
+                "connectionId": "ignored_source",
                 "externalAgentId": "ignored_cli"
             }
         });
@@ -1818,6 +1854,7 @@ mod tests {
         assert_eq!(spec["prompt"], "巡检 {{output}}");
         assert!(spec["providerId"].is_null());
         assert!(spec["model"].is_null());
+        assert!(spec["connectionId"].is_null());
         assert!(spec["externalAgentId"].is_null());
         assert!(spec["externalModel"].is_null());
     }

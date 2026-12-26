@@ -164,6 +164,7 @@ async fn live_retrieval_stack_e2e() {
         &hit_texts,
         hit_texts.len(),
         1,
+        None,
     )
     .await
     .unwrap();

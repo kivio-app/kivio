@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::sync::{OnceLock, RwLock};
 
 const URL: &str =
@@ -427,13 +428,27 @@ pub(super) fn reprice(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
     for mut r in rows {
-        let previous_cost = r.cost_usd.take();
-        let previous_source = std::mem::replace(&mut r.cost_source, "unavailable".into());
-        if let Some(provider) = providers
+        let provider = providers
             .iter()
             .find(|provider| provider.id == r.provider_id)
-        {
-            apply_cost(provider, &mut r);
+            .and_then(|provider| match r.connection_id.as_deref() {
+                None => Some(Cow::Borrowed(provider)),
+                Some(id) => {
+                    // 停用的连接仍可为其历史用量补价。
+                    let connection = provider.connections.iter().find(|c| c.id == id)?;
+                    Some(Cow::Owned(
+                        provider.for_connection_with_model(connection, Some(&r.model)),
+                    ))
+                }
+            });
+        // 连接已移除时无法确认当时的定价参考。同名公共模型或其他连接的价格可能不同。
+        if r.connection_id.is_some() && provider.is_none() {
+            continue;
+        }
+        let previous_cost = r.cost_usd.take();
+        let previous_source = std::mem::replace(&mut r.cost_source, "unavailable".into());
+        if let Some(provider) = provider {
+            apply_cost(&provider, &mut r);
         } else if let Some(cost) = estimate(
             &r.model,
             &ModelUsage {
@@ -449,6 +464,10 @@ pub(super) fn reprice(
         ) {
             r.cost_usd = Some(cost);
             r.cost_source = "litellm".into();
+        }
+        // 价格表暂缺原参考时，继续保留已知的 LiteLLM 估价。
+        if r.cost_usd.is_none() && previous_cost.is_some() && previous_source == "litellm" {
+            continue;
         }
         if r.cost_usd != previous_cost || r.cost_source != previous_source {
             tx.execute(
@@ -566,6 +585,184 @@ mod tests {
             "costSource":"unavailable"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn repricing_uses_the_recorded_connection_and_preserves_legacy_pricing() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = store::open(temp.path()).unwrap();
+        let provider: ModelProvider = serde_json::from_value(serde_json::json!({
+            "id":"p","name":"p","baseUrl":"https://example.test","apiFormat":"openai_chat",
+            "modelOverrides":{"shared":{"pricing":{"input":1.0,"output":2.0}}},
+            "connections":[
+                {"id":"first","modelOverrides":{"shared":{"pricing":{"input":10.0,"output":20.0}}}},
+                {"id":"backup","enabled":false,"modelOverrides":{"shared":{"pricing":{"input":3.0,"output":6.0}}}},
+                {"id":"inherited"}
+            ]
+        }))
+        .unwrap();
+        let cases = [
+            ("one", Some("first"), 0.012),
+            ("two", Some("backup"), 0.0036),
+            ("three", Some("inherited"), 0.0012),
+            ("legacy", None, 0.0012),
+        ];
+        let ledger = UsageLedger::default();
+        for (id, connection_id, _) in cases {
+            let mut record = unpriced_record(id, "shared");
+            record.connection_id = connection_id.map(str::to_owned);
+            ledger.append(temp.path(), &record).unwrap();
+        }
+        reprice(&mut db, &[provider], true).unwrap();
+        for (id, _, expected) in cases {
+            let (actual, source): (f64, String) = db
+                .query_row(
+                    "SELECT cost_usd,cost_source FROM records WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert!((actual - expected).abs() < 1e-12, "{id}: {actual}");
+            assert_eq!(source, "user_override");
+        }
+    }
+
+    #[test]
+    fn syncing_usage_preserves_estimates_for_deleted_connections() {
+        if run_with_own_price_cache() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let db = store::open(dir).unwrap();
+        let ledger = UsageLedger::default();
+        let mut provider: ModelProvider = serde_json::from_value(serde_json::json!({
+            "id":"p","name":"p","baseUrl":"https://example.test","apiFormat":"openai_chat",
+            "modelOverrides":{"private-model":{"pricingModel":"provider-reference"}},
+            "connections":[
+                {"id":"a","modelOverrides":{"private-model":{"pricingModel":"a-reference"}}},
+                {"id":"b","modelOverrides":{"private-model":{"pricingModel":"b-reference"}}}
+            ]
+        }))
+        .unwrap();
+        let set_prices = |rates: &[(&str, f64)]| {
+            let document: serde_json::Map<String, Value> = rates
+                .iter()
+                .map(|&(model, price)| {
+                    (
+                        model.to_owned(),
+                        serde_json::json!({
+                            "input_cost_per_token": price,
+                            "output_cost_per_token": price * 2.0
+                        }),
+                    )
+                })
+                .collect();
+            db.execute(
+                "INSERT OR REPLACE INTO price_cache VALUES(1,123,?1)",
+                [Value::Object(document).to_string()],
+            )
+            .unwrap();
+            assert_eq!(load(dir).unwrap(), 123);
+        };
+        let sync = |provider: &ModelProvider| {
+            finish_sync_cli_usage(
+                dir,
+                &ledger,
+                std::slice::from_ref(provider),
+                Ok(native::ScanReport::default()),
+                None,
+                Ok(123),
+            )
+            .unwrap();
+        };
+        let assert_price = |message: &str, connection: Option<&str>, expected: Option<f64>| {
+            let (actual, source, recorded_connection): (Option<f64>, String, Option<String>) = db
+                .query_row(
+                    "SELECT cost_usd,cost_source,connection_id FROM records WHERE message_id=?1",
+                    [message],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(recorded_connection.as_deref(), connection, "{message}");
+            if let Some(expected) = expected {
+                let actual = actual.expect("missing LiteLLM estimate");
+                assert!((actual - expected).abs() < 1e-12, "{message}: {actual}");
+                assert_eq!(source, "litellm", "{message}");
+            } else {
+                assert_eq!(actual, None, "{message}");
+                assert_eq!(source, "unavailable", "{message}");
+            }
+        };
+        set_prices(&[("b-reference", 0.000001)]);
+        let selected =
+            provider.for_connection_with_model(&provider.connections[1], Some("private-model"));
+        record_model_call(
+            dir,
+            &ledger,
+            UsageRecordInput {
+                provider: &selected,
+                model: "private-model",
+                source: "chat",
+                operation: "test",
+                status: "success",
+                status_code: Some(200),
+                usage: Some(ModelUsage {
+                    input_tokens: Some(1000),
+                    output_tokens: Some(100),
+                    ..Default::default()
+                }),
+                usage_source: "provider_reported",
+                started_at: 1,
+                duration_ms: 0,
+                first_token_ms: None,
+                reasoning_effort: None,
+                conversation_id: None,
+                message_id: Some("priced-b".into()),
+                error_kind: None,
+            },
+        );
+        sync(&provider);
+        assert_price("priced-b", Some("b"), Some(0.0012));
+
+        provider.connections[1].enabled = false;
+        set_prices(&[("b-reference", 0.000002)]);
+        sync(&provider);
+        assert_price("priced-b", Some("b"), Some(0.0024));
+
+        for (id, connection) in [
+            ("unpriced-b", Some("b")),
+            ("unpriced-a", Some("a")),
+            ("legacy", None),
+        ] {
+            let mut record = unpriced_record(id, "private-model");
+            record.message_id = Some(id.into());
+            record.connection_id = connection.map(str::to_owned);
+            ledger.append(dir, &record).unwrap();
+        }
+        assert_eq!(provider.connections.pop().unwrap().id, "b");
+        sync(&provider);
+        assert_price("priced-b", Some("b"), Some(0.0024));
+        assert_price("unpriced-b", Some("b"), None);
+
+        set_prices(&[
+            ("a-reference", 0.000004),
+            ("provider-reference", 0.000005),
+            ("private-model", 0.000009),
+        ]);
+        sync(&provider);
+        assert_price("priced-b", Some("b"), Some(0.0024));
+        assert_price("unpriced-b", Some("b"), None);
+        assert_price("unpriced-a", Some("a"), Some(0.0048));
+        assert_price("legacy", None, Some(0.006));
+
+        set_prices(&[
+            ("provider-reference", 0.000006),
+            ("private-model", 0.000009),
+        ]);
+        sync(&provider);
+        assert_price("unpriced-a", Some("a"), Some(0.0048));
+        assert_price("legacy", None, Some(0.0072));
     }
 
     #[test]

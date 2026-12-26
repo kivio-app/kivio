@@ -4,7 +4,7 @@ use kivio_agent_sdk::agent::subagent::SubagentTaskArgs;
 
 use super::{
     registry::AgentStatus,
-    runner::{run_child_session, ChildLaunchSpec},
+    runner::{resume_child_conversation, run_child_session, ChildLaunchSpec},
     view::{
         self, SubagentRoster, SubagentSendReceipt, SubagentTranscriptCursor,
         SubagentTranscriptPage, SubagentView,
@@ -123,6 +123,14 @@ pub async fn chat_subagent_send(
     base_tools.extend(crate::mcp::registry::list_skill_tool_defs(&settings));
 
     let session_id = record.child_conversation_id.clone();
+    let child = resume_child_conversation(
+        &app,
+        &settings,
+        &conversation_id,
+        MAIN_AGENT_ID,
+        &session_id,
+    )
+    .await?;
     let (job_id, cancel_rx) = state.sub_agents.jobs.register(
         &conversation_id,
         None,
@@ -137,8 +145,6 @@ pub async fn chat_subagent_send(
         parent_generation: 0,
         parent_tool_call_id: String::new(),
         parent_depth: 0,
-        parent_provider_id: parent.provider_id.clone(),
-        parent_model: parent.model.clone(),
         parent_plan_state: parent.agent_plan_state.clone(),
         parent_tools: base_tools,
         parent_mcp_tool_ids: Vec::new(),
@@ -163,7 +169,7 @@ pub async fn chat_subagent_send(
     let app_bg = app.clone();
     let job_id_bg = job_id.clone();
     crate::host::async_runtime::spawn(async move {
-        let res = run_child_session(&app_bg, spec, None, Some(cancel_rx))
+        let res = run_child_session(&app_bg, spec, child, Some(cancel_rx))
             .await
             .map(|o| o.content);
         app_bg

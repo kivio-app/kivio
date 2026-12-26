@@ -7,6 +7,7 @@ pub mod context;
 pub mod hooks;
 pub mod lsp;
 pub mod model_database;
+pub mod model_purpose;
 pub mod network_proxy;
 pub mod oauth;
 pub mod ownership;

@@ -176,10 +176,37 @@ pub mod usage {
 
     #[cfg_attr(feature = "desktop", tauri::command)]
     pub async fn provider_oauth_usage(
-        _state: crate::host::State<'_, crate::state::AppState>,
-        provider: crate::settings::ModelProvider,
+        state: crate::host::State<'_, crate::state::AppState>,
+        provider: Option<crate::settings::ModelProvider>,
+        provider_id: Option<String>,
+        connection_id: Option<String>,
     ) -> Result<AccountUsage, String> {
-        kivio_providers::provider_oauth::usage::provider_oauth_usage(provider).await
+        // 主界面仅传 ID，避免在查询时复制密钥或误用未保存的草稿。
+        let provider = match (provider, provider_id) {
+            (Some(draft), None) => draft,
+            (None, Some(id)) => {
+                let Some(saved) = state
+                    .settings_read()
+                    .providers
+                    .iter()
+                    .find(|provider| provider.enabled && provider.id == id)
+                    .cloned()
+                else {
+                    return Ok(AccountUsage::unconfigured());
+                };
+                return kivio_providers::provider_oauth::usage::provider_saved_connection_usage(
+                    saved,
+                    connection_id.as_deref(),
+                )
+                .await;
+            }
+            _ => return Err("必须指定唯一的供应商来源".into()),
+        };
+        kivio_providers::provider_oauth::usage::provider_connection_usage(
+            provider,
+            connection_id.as_deref(),
+        )
+        .await
     }
 }
 

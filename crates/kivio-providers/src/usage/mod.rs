@@ -28,6 +28,9 @@ pub struct UsageRecord {
     pub source: String,
     pub operation: String,
     pub provider_id: String,
+    /// Stable provider connection identity. Legacy and CLI records may omit it.
+    #[serde(default)]
+    pub connection_id: Option<String>,
     pub provider_name: String,
     pub model: String,
     pub api_format: String,
@@ -316,6 +319,8 @@ pub struct UsageGroupStats {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -514,6 +519,12 @@ pub fn record_model_call(
         source: input.source.to_string(),
         operation: input.operation.to_string(),
         provider_id: input.provider.id.clone(),
+        connection_id: input
+            .provider
+            .connections
+            .first()
+            .map(|connection| connection.id.clone())
+            .filter(|id| !id.trim().is_empty()),
         provider_name: input.provider.name.clone(),
         model: input.model.to_string(),
         api_format: input.provider.api_format.clone(),
@@ -1185,7 +1196,12 @@ fn group_provider_stats(records: &[UsageRecord]) -> Vec<UsageGroupStats> {
 fn group_model_stats(records: &[UsageRecord]) -> Vec<UsageGroupStats> {
     let mut groups: BTreeMap<String, UsageGroupStatsAccumulator> = BTreeMap::new();
     for record in records {
-        let key = format!("{}::{}", record.provider_id, record.model);
+        let key = format!(
+            "{}::{}::{}",
+            record.provider_id,
+            record.connection_id.as_deref().unwrap_or_default(),
+            record.model
+        );
         let entry = groups
             .entry(key)
             .or_insert_with(|| UsageGroupStatsAccumulator::new_model(record));
@@ -1214,6 +1230,7 @@ impl UsageGroupStatsAccumulator {
                     record.provider_name.clone()
                 },
                 provider_id: Some(record.provider_id.clone()),
+                connection_id: None,
                 provider_name: Some(record.provider_name.clone()),
                 ..UsageGroupStats::default()
             },
@@ -1225,9 +1242,18 @@ impl UsageGroupStatsAccumulator {
     fn new_model(record: &UsageRecord) -> Self {
         Self {
             stats: UsageGroupStats {
-                id: format!("{}::{}", record.provider_id, record.model),
+                id: match record.connection_id.as_deref().filter(|id| !id.is_empty()) {
+                    Some(connection_id) => {
+                        format!(
+                            "{}::{}::{}",
+                            record.provider_id, connection_id, record.model
+                        )
+                    }
+                    None => format!("{}::{}", record.provider_id, record.model),
+                },
                 label: record.model.clone(),
                 provider_id: Some(record.provider_id.clone()),
+                connection_id: record.connection_id.clone(),
                 provider_name: Some(record.provider_name.clone()),
                 model: Some(record.model.clone()),
                 ..UsageGroupStats::default()
@@ -1651,6 +1677,7 @@ mod tests {
             source: "chat".to_string(),
             operation: "plain".to_string(),
             provider_id: "p".to_string(),
+            connection_id: None,
             provider_name: "Provider".to_string(),
             model: "model".to_string(),
             api_format: "openai_chat".to_string(),
@@ -1691,6 +1718,7 @@ mod tests {
             source: "chat".to_string(),
             operation: "plain".to_string(),
             provider_id: "p".to_string(),
+            connection_id: None,
             provider_name: "Provider".to_string(),
             model: "model".to_string(),
             api_format: api_format.to_string(),
@@ -1752,6 +1780,37 @@ mod tests {
         let empty = ledger.stats(dir.path(), query(0)).unwrap();
         assert_eq!(empty.total_logs, 0);
         assert!(empty.logs.is_empty());
+    }
+
+    #[test]
+    fn model_stats_keep_connection_sources_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = UsageLedger::default();
+        for (id, connection_id) in [("record-a", "connection-a"), ("record-b", "connection-b")] {
+            let mut record = base_record("openai_chat");
+            record.id = id.to_string();
+            record.connection_id = Some(connection_id.to_string());
+            ledger.append(dir.path(), &record).unwrap();
+        }
+
+        let stats = ledger
+            .stats(
+                dir.path(),
+                UsageStatsQuery {
+                    range: "all".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(stats.model_stats.len(), 2);
+        assert!(stats
+            .model_stats
+            .iter()
+            .any(|row| row.connection_id.as_deref() == Some("connection-a")));
+        assert!(stats
+            .model_stats
+            .iter()
+            .any(|row| row.connection_id.as_deref() == Some("connection-b")));
     }
 
     #[test]

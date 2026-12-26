@@ -1,4 +1,4 @@
-//! 供应商级「请求配置」的请求头装配。
+//! 供应商请求端点、鉴权和请求头装配。
 //!
 //! 这是自定义头 + CLI 身份头的**唯一装配入口**：发送路径（`apply`）与请求调试面板
 //! （`header_pairs`）共用同一个函数，杜绝「面板显示的和实际发的不一致」。写法对齐
@@ -18,6 +18,110 @@ use kivio_host_core::settings::{ModelProvider, ProviderApiFormat};
 pub use kivio_host_core::settings::{
     is_reserved_header_key, is_usable_header, is_valid_header_key, is_valid_header_value,
 };
+
+/// 对话、连接测试使用同一协议和端点。仅对原生 Gemini 路由补版本段。
+pub fn model_generation_url(
+    format: ProviderApiFormat,
+    base_url: &str,
+    model: &str,
+    stream: bool,
+) -> String {
+    let operation = match format {
+        ProviderApiFormat::OpenAiChat => "/chat/completions".to_owned(),
+        ProviderApiFormat::OpenAiResponses | ProviderApiFormat::XaiResponses => {
+            "/responses".to_owned()
+        }
+        ProviderApiFormat::AnthropicMessages => "/messages".to_owned(),
+        ProviderApiFormat::Gemini => {
+            let model = model.trim_start_matches("models/");
+            let action = if stream {
+                "streamGenerateContent"
+            } else {
+                "generateContent"
+            };
+            format!("/models/{model}:{action}")
+        }
+    };
+    model_operation_url(
+        format,
+        base_url,
+        &operation,
+        stream && format == ProviderApiFormat::Gemini,
+    )
+}
+
+/// 目录与对话共用协议基址。分页参数由目录调用方管理。
+pub fn model_catalog_url(format: ProviderApiFormat, base_url: &str) -> String {
+    model_operation_url(format, base_url, "/models", false)
+}
+
+fn model_operation_url(
+    format: ProviderApiFormat,
+    base_url: &str,
+    operation: &str,
+    gemini_sse: bool,
+) -> String {
+    let Ok(mut url) = reqwest::Url::parse(base_url.trim()) else {
+        // 保留无效输入的请求错误，和已配置端点的处理一致。
+        return format!("{}{operation}", base_url.trim_end_matches('/'));
+    };
+    let path = url.path().trim_end_matches('/');
+    let base = match format {
+        ProviderApiFormat::OpenAiChat => path.strip_suffix("/chat/completions").unwrap_or(path),
+        ProviderApiFormat::OpenAiResponses | ProviderApiFormat::XaiResponses => {
+            let path = path.strip_suffix("/responses").unwrap_or(path);
+            // 官方 DeepSeek Responses 位于根路径。其 Anthropic 基址是独立端点。
+            if url.host_str() == Some("api.deepseek.com") && path.eq_ignore_ascii_case("/v1") {
+                ""
+            } else {
+                path
+            }
+        }
+        ProviderApiFormat::AnthropicMessages => {
+            if path.is_empty() {
+                "/v1"
+            } else {
+                path.strip_suffix("/messages").unwrap_or(path)
+            }
+        }
+        ProviderApiFormat::Gemini => path.strip_suffix("/models").unwrap_or(path),
+    };
+    let version =
+        if format == ProviderApiFormat::Gemini && !base.split('/').any(is_gemini_api_version) {
+            "/v1beta"
+        } else {
+            ""
+        };
+    url.set_path(&format!("{base}{version}{operation}"));
+    if gemini_sse {
+        if url.query_pairs().any(|(name, _)| name == "alt") {
+            let query: Vec<_> = url
+                .query_pairs()
+                .filter(|(name, _)| name != "alt")
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .collect();
+            url.query_pairs_mut().clear().extend_pairs(query);
+        }
+        url.query_pairs_mut().append_pair("alt", "sse");
+    }
+    url.into()
+}
+
+fn is_gemini_api_version(segment: &str) -> bool {
+    let Some(version) = segment.strip_prefix('v') else {
+        return false;
+    };
+    let digits = version.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return false;
+    }
+    let suffix = &version[digits..];
+    suffix.is_empty()
+        || suffix
+            .strip_prefix("alpha")
+            .or_else(|| suffix.strip_prefix("beta"))
+            .is_some_and(|suffix| suffix.bytes().all(|byte| byte.is_ascii_digit()))
+}
 
 // 内置 CLI 版本号。手填版本为空时用它们。
 pub const CLAUDE_CODE_BUILTIN_VERSION: &str = "2.1.287";
@@ -246,7 +350,13 @@ pub fn header_pairs(
         return Vec::new();
     }
     let mut pairs = identity_pairs(provider, conversation_id);
-    for header in &provider.request.custom_headers {
+    // API Key 网关的私有头不能随认证切换转发到 OAuth 账号端点。
+    let headers = if provider.request.oauth.is_some() {
+        &[][..]
+    } else {
+        provider.request.custom_headers.as_slice()
+    };
+    for header in headers {
         if !is_usable_header(header) {
             continue;
         }
@@ -380,6 +490,57 @@ mod tests {
     use kivio_host_core::settings::ProviderRequestConfig;
 
     #[test]
+    fn model_endpoints_preserve_proxy_paths_and_explicit_api_versions() {
+        for (base, path) in [
+            ("https://example.invalid/", "/v1beta"),
+            ("https://example.invalid/proxy/v1beta/", "/proxy/v1beta"),
+            (
+                "https://example.invalid/proxy/v1alpha/models",
+                "/proxy/v1alpha",
+            ),
+            ("https://example.invalid/v1/relay", "/v1/relay"),
+            ("https://example.invalid/proxy", "/proxy/v1beta"),
+        ] {
+            let format = ProviderApiFormat::Gemini;
+            let expected_base = format!("https://example.invalid{path}");
+            assert_eq!(
+                model_catalog_url(format, base),
+                format!("{expected_base}/models")
+            );
+            assert_eq!(
+                model_generation_url(format, base, "models/gemini-2.5-flash", false),
+                format!("{expected_base}/models/gemini-2.5-flash:generateContent"),
+            );
+            assert_eq!(
+                model_generation_url(format, base, "models/gemini-2.5-flash", true),
+                format!("{expected_base}/models/gemini-2.5-flash:streamGenerateContent?alt=sse"),
+            );
+        }
+        assert_eq!(
+            model_generation_url(ProviderApiFormat::Gemini, "https://example.invalid/relay?route=a%20b", "gemini-2.5-flash", true),
+            "https://example.invalid/relay/v1beta/models/gemini-2.5-flash:streamGenerateContent?route=a%20b&alt=sse",
+        );
+        assert_eq!(
+            model_generation_url(
+                ProviderApiFormat::AnthropicMessages,
+                "https://example.invalid/",
+                "claude-sonnet-4-5",
+                false
+            ),
+            "https://example.invalid/v1/messages",
+        );
+        assert_eq!(
+            model_generation_url(
+                ProviderApiFormat::OpenAiResponses,
+                "https://api.deepseek.com/v1",
+                "deepseek-chat",
+                false
+            ),
+            "https://api.deepseek.com/responses",
+        );
+    }
+
+    #[test]
     fn opencode_free_omits_auth_and_preserves_session_affinity() {
         let mut provider = provider_with(ProviderRequestConfig {
             custom_headers: vec![header("Authorization", "do-not-send")],
@@ -413,6 +574,9 @@ mod tests {
             request,
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         }
     }
 

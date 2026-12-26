@@ -178,10 +178,10 @@ interface MessageBubbleProps {
   markdownStreaming?: boolean
   turnWork?: TurnWorkDisclosure
   /** R8（多模型一问多答）：本条 user 消息这一问发给了哪些模型；多模型时渲染在气泡顶部。 */
-  sentModels?: { providerId: string | null; model: string | null }[]
+  sentModels?: { providerId: string | null; model: string | null; connectionId?: string | null }[]
   onUpdateMessage?: (messageId: string, content: string) => Promise<void>
   onRegenerateMessage?: (messageId: string, newContent?: string) => Promise<void>
-  onReplyWithModel?: (messageId: string, providerId: string, model: string) => Promise<void>
+  onReplyWithModel?: (messageId: string, providerId: string, model: string, connectionId?: string) => Promise<void>
   replyOccupiedModels?: ModelRef[]
   onForkMessage?: (messageId: string, options?: ForkConversationOptions) => Promise<void>
   /** 一键 rewind：截掉这条提问及其之后的消息，原文回输入框（仅 user 气泡）。 */
@@ -3040,9 +3040,11 @@ function MessageBubbleComponent({
             <div className="flex flex-wrap items-center justify-end gap-1.5 pr-0.5">
               {replyModelTags.map((tag, index) => (
                 <span
-                  key={`${tag.model}-${index}`}
+                  key={`${tag.providerId ?? ''}:${tag.connectionId ?? ''}:${tag.model}-${index}`}
                   className="chat-user-bubble inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-neutral-500"
-                  title={tag.providerId ? `${tag.model} | ${tag.providerId}` : (tag.model ?? '')}
+                  title={tag.providerId
+                    ? `${tag.model} | ${tag.providerId}${tag.connectionId ? ` | ${tag.connectionId}` : ''}`
+                    : (tag.model ?? '')}
                 >
                   {tag.model && <ModelIcon model={tag.model} size={12} />}
                   <span className="max-w-[140px] truncate">@{tag.model}</span>
@@ -3282,8 +3284,8 @@ function MessageBubbleComponent({
             }
             onReplyWithModel={
               onReplyWithModel
-                ? (providerId, model) => {
-                    void onReplyWithModel(message.id, providerId, model)
+                ? (providerId, model, connectionId) => {
+                    void onReplyWithModel(message.id, providerId, model, connectionId)
                   }
                 : undefined
             }

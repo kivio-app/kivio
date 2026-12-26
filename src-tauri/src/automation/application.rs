@@ -23,6 +23,7 @@ use crate::chat::types::{
     Conversation, ConversationContextState, WebSearchMode,
 };
 use crate::mcp::ChatToolDefinition;
+use crate::settings::{ModelSelection, SessionModel, Settings};
 use crate::skills;
 use crate::state::AppState;
 
@@ -338,8 +339,7 @@ impl ToolExecutor for WorkflowToolExecutor {
 
 struct BotBuiltinRunContext<'a> {
     bot: &'a crate::bots::types::Bot,
-    provider_id: &'a str,
-    model: &'a str,
+    selection: ModelSelection,
     thinking_level: Option<&'a str>,
     home_dir: &'a Path,
     activity: Option<crate::bots::AppBotActivityGuard<'a>>,
@@ -485,7 +485,7 @@ pub(crate) async fn run_agent_node(
                 bot.name
             ));
         }
-        let (bot_runtime, bot_provider, bot_model, bot_thinking) =
+        let (bot_runtime, bot_provider, bot_model, bot_connection, bot_thinking) =
             crate::bots::resolve_effective_bot_runtime_and_model(app, &bot);
         let activity_id = if bot_runtime.is_external() {
             workspace::external_conversation_id(&request.automation_id, &request.node_id)
@@ -518,8 +518,11 @@ pub(crate) async fn run_agent_node(
             &spec,
             Some(BotBuiltinRunContext {
                 bot: &bot,
-                provider_id: &bot_provider,
-                model: &bot_model,
+                selection: ModelSelection {
+                    provider_id: bot_provider,
+                    model: bot_model,
+                    connection_id: bot_connection,
+                },
                 thinking_level: bot_thinking.as_deref(),
                 home_dir: &bot_home,
                 activity: Some(bot_activity),
@@ -558,6 +561,7 @@ struct AgentSpec {
     external_model: Option<String>,
     provider_id: Option<String>,
     model: Option<String>,
+    connection_id: Option<String>,
     tool_ids: Vec<String>,
     skill_ids: Vec<String>,
 }
@@ -598,6 +602,7 @@ impl AgentSpec {
             external_model: str_field("externalModel"),
             provider_id: str_field("providerId"),
             model: str_field("model"),
+            connection_id: str_field("connectionId"),
             tool_ids: json_string_list(value.get("toolIds")),
             skill_ids,
         }
@@ -632,20 +637,26 @@ async fn run_builtin_agent_node(
     let state = app.state::<AppState>();
     let state: &AppState = &state;
     let settings = state.settings_read().clone();
-    let (provider_id, model) = if let Some(ctx) = bot_ctx.as_ref() {
-        (ctx.provider_id.to_string(), ctx.model.to_string())
-    } else {
-        resolve_kivio_model(&settings, spec)?
+    let ModelSelection {
+        provider_id,
+        model,
+        connection_id,
+    } = match bot_ctx.as_ref() {
+        Some(ctx) => ctx.selection.clone(),
+        None => resolve_kivio_model(&settings, spec)?,
     };
-    let provider = settings
-        .get_provider(&provider_id)
-        .filter(|p| p.enabled && p.authentication_ready())
-        .cloned()
-        .ok_or_else(|| {
-            "Configure a chat provider and model in Settings before running an Agent step"
-                .to_string()
-        })?;
+    let provider = crate::chat::commands::resolve_reply_provider(
+        &settings,
+        SessionModel {
+            provider_id: &provider_id,
+            model: &model,
+            connection_id: connection_id.as_deref(),
+        },
+    )?;
 
+    // 旧节点未保存来源时，后续压缩也沿用本轮已选的连接，而非再次查找同名模型。
+    let connection_id =
+        connection_id.or_else(|| provider.connection_for_model(&model).map(|c| c.id.clone()));
     let conversation_id = if let Some(ctx) = bot_ctx.as_ref() {
         workspace::bot_conversation_id(automation_id, &ctx.bot.id)
     } else {
@@ -855,6 +866,7 @@ async fn run_builtin_agent_node(
         generation,
         provider,
         model,
+        connection_id,
         history: crate::chat::agent::history::import_history(runtime_messages).into(),
         runtime_context: Some(system_prompt.context.clone()),
         bot_turn_context: None,
@@ -943,13 +955,14 @@ fn builtin_agent_node_output(
     }
 }
 
-fn resolve_kivio_model(
-    settings: &crate::settings::Settings,
-    spec: &AgentSpec,
-) -> Result<(String, String), String> {
-    match (&spec.provider_id, &spec.model) {
-        (Some(provider_id), Some(model)) => Ok((provider_id.clone(), model.clone())),
-        (None, None) => Ok(settings.effective_chat_model()),
+fn resolve_kivio_model(settings: &Settings, spec: &AgentSpec) -> Result<ModelSelection, String> {
+    match (&spec.provider_id, &spec.model, &spec.connection_id) {
+        (Some(provider_id), Some(model), connection_id) => Ok(ModelSelection {
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            connection_id: connection_id.clone(),
+        }),
+        (None, None, None) => Ok(settings.effective_chat_model_selection()),
         _ => Err(
             "Agent model is incomplete: set both provider and model, or leave both empty".into(),
         ),
@@ -1100,6 +1113,7 @@ fn workflow_user_message(content: String) -> ChatMessage {
         group_id: None,
         provider_id: None,
         model: None,
+        connection_id: None,
         timestamp: chrono::Local::now().timestamp(),
         degraded: None,
     }
@@ -1290,6 +1304,7 @@ async fn load_or_create_external_conversation(
         title: format!("Automation {automation_id}"),
         provider_id: String::new(),
         model: String::new(),
+        connection_id: None,
         messages: Vec::new(),
         active_skill_id,
         assistant_id: None,
@@ -1429,10 +1444,149 @@ mod tests {
             "runtimeKind": "chat",
             "providerId": "openai",
             "model": "gpt-4.1",
+            "connectionId": " key-b ",
         }));
         assert_eq!(spec.runtime_kind, AgentRuntimeKind::Chat);
         assert_eq!(spec.provider_id.as_deref(), Some("openai"));
         assert_eq!(spec.model.as_deref(), Some("gpt-4.1"));
+        assert_eq!(spec.connection_id.as_deref(), Some("key-b"));
+    }
+
+    #[tokio::test]
+    async fn automation_requests_follow_explicit_default_and_inline_bot_connections() {
+        use crate::bots::types::{BotCreateInput, BotRuntimeSelection};
+        use crate::chat::agent::loop_::tests::{test_provider, MockModelServer, MockResponse};
+        use crate::settings::{DefaultModelSelection, ProviderConnection, ProviderProxyMode};
+
+        let response = |source| {
+            MockResponse::Sse(vec![
+                json!({"choices":[{"delta":{"content":source},"finish_reason":"stop"}]})
+                    .to_string(),
+                "[DONE]".into(),
+            ])
+        };
+        let first = MockModelServer::start(vec![response("endpoint A")]);
+        let second = MockModelServer::start((0..3).map(|_| response("endpoint B")).collect());
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppHandle::new(dir.path().join("app"));
+        app.manage(crate::state::test_app_state());
+        app.manage(crate::chat::repository::ConversationRepository::default());
+        app.manage(crate::bots::Bots::load(dir.path().join("bots")).unwrap());
+        let state = app.state::<AppState>();
+        state.update_settings_for_test(|settings| {
+            let mut provider = test_provider(&first.base_url);
+            provider.request.proxy_mode = ProviderProxyMode::Direct;
+            provider.connections = [("first", &first.base_url), ("second", &second.base_url)]
+                .into_iter()
+                .map(|(id, url)| ProviderConnection {
+                    id: id.into(),
+                    base_url: Some(url.clone()),
+                    available_models: vec!["gpt-4o".into()],
+                    ..Default::default()
+                })
+                .collect();
+            settings.providers = vec![provider];
+            settings.default_models.chat = DefaultModelSelection {
+                provider_id: "test-provider".into(),
+                model: "gpt-4o".into(),
+                connection_id: Some("second".into()),
+            };
+        });
+        let (bot, _) = crate::bots::service(&app)
+            .store
+            .create_bot(BotCreateInput {
+                name: "Automation Bot".into(),
+                runtime: Some(BotRuntimeSelection {
+                    follow_default: false,
+                    provider_id: Some("test-provider".into()),
+                    model: Some("gpt-4o".into()),
+                    connection_id: Some("second".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let automation_id = "routing-regression";
+        // 预先装入空资源目录，测试只访问临时宿主与本地模拟端点。
+        for id in [
+            workspace::conversation_id(automation_id),
+            workspace::bot_conversation_id(automation_id, &bot.id),
+        ] {
+            state
+                .chat_resources()
+                .load(
+                    &id,
+                    false,
+                    || Ok(crate::chat::resources::Catalog::default()),
+                )
+                .await
+                .unwrap();
+        }
+        let run_agent = |spec| {
+            run_agent_node(
+                &app,
+                AgentNodeRequest {
+                    automation_id: automation_id.into(),
+                    run_id: "agent-run".into(),
+                    node_id: "agent".into(),
+                    spec,
+                },
+            )
+        };
+        let run_bot = || {
+            run_bot_node(
+                &app,
+                BotNodeRequest {
+                    automation_id: automation_id.into(),
+                    automation_name: "Routing regression".into(),
+                    run_id: "bot-run".into(),
+                    node_id: "bot".into(),
+                    bot_id: bot.id.clone(),
+                    mode: "inline".into(),
+                    prompt: "Check the model connection".into(),
+                    subject: None,
+                    new_topic: false,
+                },
+            )
+        };
+        let explicit = json!({
+            "runtimeKind":"chat", "prompt":"explicit node", "providerId":"test-provider", "model":"gpt-4o", "connectionId":"second"
+        });
+        let default = json!({"prompt":"default node"});
+        let legacy =
+            json!({"prompt":"legacy node", "providerId":"test-provider", "model":"gpt-4o"});
+        assert_eq!(run_agent(default.clone()).await.unwrap().text, "endpoint B");
+        let set_default_connection = |connection: &str| {
+            state.update_settings_for_test(|settings| {
+                settings.default_models.chat.connection_id = Some(connection.into());
+            });
+        };
+        set_default_connection("first");
+        assert_eq!(
+            run_agent(explicit.clone()).await.unwrap().text,
+            "endpoint B"
+        );
+        assert_eq!(run_bot().await.unwrap().text, "endpoint B");
+        assert_eq!(run_agent(legacy).await.unwrap().text, "endpoint A");
+
+        for removed in [false, true] {
+            state.update_settings_for_test(|settings| {
+                let connections = &mut settings.providers[0].connections;
+                if removed {
+                    connections.retain(|connection| connection.id != "second");
+                } else {
+                    connections[1].enabled = false;
+                }
+            });
+            let expected = "所选模型来源已停用或不可用，请重新选择";
+            set_default_connection("first");
+            assert_eq!(run_agent(explicit.clone()).await.unwrap_err(), expected);
+            assert_eq!(run_bot().await.unwrap_err(), expected);
+            set_default_connection("second");
+            assert_eq!(run_agent(default.clone()).await.unwrap_err(), expected);
+        }
+        assert_eq!(first.captured_bodies().len(), 1);
+        assert_eq!(second.captured_bodies().len(), 3);
     }
 
     #[test]
@@ -1448,6 +1602,8 @@ mod tests {
     }
 
     fn tool(id: &str, name: &str) -> ChatToolDefinition {
+        // 工具权限判定会读取宿主能力，单独运行这些测试时不能依赖其他用例先初始化。
+        crate::host_wiring::install_all_hosts();
         ChatToolDefinition {
             id: id.into(),
             name: name.into(),

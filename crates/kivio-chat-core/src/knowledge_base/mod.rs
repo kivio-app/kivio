@@ -157,6 +157,9 @@ pub struct KnowledgeLibrary {
     pub name: String,
     pub embedding_provider_id: String,
     pub embedding_model: String,
+    /// 嵌入模型的供应商连接标识。旧库未保存时按模型回退。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_connection_id: Option<String>,
     #[serde(default)]
     pub embedding_dim: usize,
     pub created_at: i64,
@@ -334,6 +337,7 @@ fn create_library_at(
     name: &str,
     provider_id: &str,
     model: &str,
+    connection_id: Option<&str>,
 ) -> Result<KnowledgeLibrary, String> {
     let _write = LIBRARY_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let name = name.trim();
@@ -349,6 +353,10 @@ fn create_library_at(
         name: name.to_string(),
         embedding_provider_id: provider_id.to_string(),
         embedding_model: model.to_string(),
+        embedding_connection_id: connection_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
         embedding_dim: 0,
         created_at: now,
         updated_at: now,
@@ -490,6 +498,9 @@ pub fn publish_library_index(root: &Path, next: &KnowledgeLibrary) -> Result<(),
         .embedding_provider_id
         .clone_from(&next.embedding_provider_id);
     published.embedding_model.clone_from(&next.embedding_model);
+    published
+        .embedding_connection_id
+        .clone_from(&next.embedding_connection_id);
     published.embedding_dim = next.embedding_dim;
     published.index_generation = next.index_generation;
     published.doc_count = doc_count;
@@ -719,7 +730,17 @@ pub fn create_library(
     provider_id: &str,
     model: &str,
 ) -> Result<KnowledgeLibrary, String> {
-    create_library_at(&kb_root(app)?, name, provider_id, model)
+    create_library_at(&kb_root(app)?, name, provider_id, model, None)
+}
+
+pub fn create_library_with_connection(
+    app: &dyn ChatDataRoot,
+    name: &str,
+    provider_id: &str,
+    model: &str,
+    connection_id: Option<&str>,
+) -> Result<KnowledgeLibrary, String> {
+    create_library_at(&kb_root(app)?, name, provider_id, model, connection_id)
 }
 
 pub fn rename_library(app: &dyn ChatDataRoot, kb_id: &str, name: &str) -> Result<(), String> {
@@ -902,7 +923,8 @@ mod tests {
                 scope.spawn(move || {
                     start.wait();
                     for j in 0..4 {
-                        create_library_at(root, &format!("{i}-{j}"), "provider", "model").unwrap();
+                        create_library_at(root, &format!("{i}-{j}"), "provider", "model", None)
+                            .unwrap();
                     }
                 });
             }
@@ -967,7 +989,8 @@ mod tests {
         let root = temp_root();
 
         // 1) create a library
-        let lib = create_library_at(&root, "Docs", "openai", "text-embedding-3-small").unwrap();
+        let lib =
+            create_library_at(&root, "Docs", "openai", "text-embedding-3-small", None).unwrap();
         let kb = lib.id.clone();
         assert_eq!(load_libraries_at(&root).unwrap().len(), 1);
 
@@ -1040,8 +1063,12 @@ mod tests {
     #[test]
     fn e2e_multi_library_search_merges_and_ranks() {
         let root = temp_root();
-        let a = create_library_at(&root, "A", "openai", "m").unwrap().id;
-        let b = create_library_at(&root, "B", "openai", "m").unwrap().id;
+        let a = create_library_at(&root, "A", "openai", "m", None)
+            .unwrap()
+            .id;
+        let b = create_library_at(&root, "B", "openai", "m", None)
+            .unwrap()
+            .id;
         insert_doc_at(&root, &a, &doc("d", "a.md", 0)).unwrap();
         insert_doc_at(&root, &b, &doc("d", "b.md", 0)).unwrap();
         replace_doc_chunks_at(
@@ -1075,7 +1102,9 @@ mod tests {
     fn e2e_reindex_replaces_doc_chunks_without_dup() {
         // Models the index_one replace step: drop a doc's old chunks, add new.
         let root = temp_root();
-        let kb = create_library_at(&root, "L", "openai", "m").unwrap().id;
+        let kb = create_library_at(&root, "L", "openai", "m", None)
+            .unwrap()
+            .id;
         insert_doc_at(&root, &kb, &doc("doc_x", "x.md", 0)).unwrap();
         replace_doc_chunks_at(
             &root,
@@ -1107,7 +1136,9 @@ mod tests {
     #[test]
     fn rename_and_missing_library_errors() {
         let root = temp_root();
-        let kb = create_library_at(&root, "Old", "openai", "m").unwrap().id;
+        let kb = create_library_at(&root, "Old", "openai", "m", None)
+            .unwrap()
+            .id;
         rename_library_at(&root, &kb, "New").unwrap();
         assert_eq!(get_library_at(&root, &kb).unwrap().name, "New");
         assert!(rename_library_at(&root, "kb_missing", "X").is_err());
@@ -1126,7 +1157,9 @@ mod tests {
     #[test]
     fn heal_flips_stale_indexing_to_error() {
         let root = temp_root();
-        let kb = create_library_at(&root, "L", "openai", "m").unwrap().id;
+        let kb = create_library_at(&root, "L", "openai", "m", None)
+            .unwrap()
+            .id;
         insert_doc_at(&root, &kb, &{
             let mut d = doc("doc_stuck", "a.md", 0);
             d.status = DocStatus::Indexing;
@@ -1154,8 +1187,12 @@ mod tests {
     #[test]
     fn search_skips_corrupt_library_instead_of_failing() {
         let root = temp_root();
-        let good = create_library_at(&root, "good", "openai", "m").unwrap().id;
-        let bad = create_library_at(&root, "bad", "openai", "m").unwrap().id;
+        let good = create_library_at(&root, "good", "openai", "m", None)
+            .unwrap()
+            .id;
+        let bad = create_library_at(&root, "bad", "openai", "m", None)
+            .unwrap()
+            .id;
         insert_doc_at(&root, &good, &doc("d", "g.md", 0)).unwrap();
         replace_doc_chunks_at(
             &root,
@@ -1190,9 +1227,10 @@ mod tests {
     }
 
     #[test]
-    fn publishing_new_model_switches_to_the_matching_index() {
+    fn publishing_a_new_embedding_source_switches_to_the_matching_index() {
         let root = tempfile::tempdir().unwrap();
-        let mut next = create_library_at(root.path(), "Docs", "provider", "old").unwrap();
+        let mut next =
+            create_library_at(root.path(), "Docs", "provider", "old", Some("first")).unwrap();
         let kb = next.id.clone();
         let source = doc("doc_a", "a.md", 1);
         insert_doc_at(root.path(), &kb, &source).unwrap();
@@ -1212,12 +1250,20 @@ mod tests {
         .unwrap();
 
         next.embedding_model = "new".into();
+        next.embedding_connection_id = Some("second".into());
         next.embedding_dim = 3;
         next.index_generation = Some(uuid::Uuid::new_v4());
         assert!(publish_library_index(root.path(), &next).is_err());
         assert_eq!(
             get_library_at(root.path(), &kb).unwrap().embedding_model,
             "old"
+        );
+        assert_eq!(
+            get_library_at(root.path(), &kb)
+                .unwrap()
+                .embedding_connection_id
+                .as_deref(),
+            Some("first")
         );
         assert_eq!(
             search_at(root.path(), &[kb.clone()], &[1.0, 0.0], "", 1, 1.0, 0.0).unwrap()[0]
@@ -1254,8 +1300,12 @@ mod tests {
             .any(|doc| { doc.id == pending.id && doc.status == DocStatus::Indexing }));
         let published = get_library_at(root.path(), &kb).unwrap();
         assert_eq!(
-            (published.embedding_model.as_str(), published.embedding_dim),
-            ("new", 3)
+            (
+                published.embedding_model.as_str(),
+                published.embedding_connection_id.as_deref(),
+                published.embedding_dim
+            ),
+            ("new", Some("second"), 3)
         );
         assert_eq!(
             search_at(root.path(), &[kb], &[0.0, 1.0, 0.0], "", 1, 1.0, 0.0).unwrap()[0]
@@ -1268,7 +1318,7 @@ mod tests {
     #[test]
     fn interrupted_legacy_migration_keeps_json_and_resumes_with_existing_rows() {
         let root = tempfile::tempdir().unwrap();
-        let kb = create_library_at(root.path(), "Legacy", "provider", "model")
+        let kb = create_library_at(root.path(), "Legacy", "provider", "model", None)
             .unwrap()
             .id;
         let directory = kb_dir_at(root.path(), &kb).unwrap();

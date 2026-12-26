@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::host::{AppHandle, Emitter, Manager, Runtime};
+use kivio_host_core::shell::is_subagent_child_conversation_id;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -668,22 +669,7 @@ pub mod tidy_up {
 
         let state = app.state::<AppState>();
         let settings = state.settings_read().clone();
-        let session = bot
-            .runtime
-            .provider_id
-            .as_deref()
-            .zip(bot.runtime.model.as_deref())
-            .filter(|(p, m)| !p.trim().is_empty() && !m.trim().is_empty())
-            .map(|(provider_id, model)| crate::settings::SessionModel { provider_id, model });
-        let (provider_id, model) = settings.effective_title_summary_model_for_session(session);
-        let provider = settings
-            .get_provider(&provider_id)
-            .filter(|p| p.authentication_ready())
-            .cloned()
-            .ok_or_else(|| "未找到已配置好凭据的模型服务商，无法运行记忆整理".to_string())?;
-        if model.trim().is_empty() {
-            return Err(format!("服务商 {} 未配置可用模型", provider.name));
-        }
+        let (provider, model) = resolve_tidy_up_model(&settings, &bot.runtime)?;
 
         let home = bots.store.bot_home_dir(&bot);
         let existing_topics: Vec<String> = fs::read_dir(home.join("memory"))
@@ -832,24 +818,8 @@ pub mod tidy_up {
                     // so `consecutive_failures` never disables `tidy_up.enabled` prematurely.
                     {
                         let state = app.state::<AppState>();
-                        let settings = state.settings_read().clone();
-                        let session = bot
-                            .runtime
-                            .provider_id
-                            .as_deref()
-                            .zip(bot.runtime.model.as_deref())
-                            .filter(|(p, m)| !p.trim().is_empty() && !m.trim().is_empty())
-                            .map(|(provider_id, model)| crate::settings::SessionModel {
-                                provider_id,
-                                model,
-                            });
-                        let (pid, model) =
-                            settings.effective_title_summary_model_for_session(session);
-                        let ready = !model.trim().is_empty()
-                            && settings
-                                .get_provider(&pid)
-                                .is_some_and(|p| p.authentication_ready());
-                        if !ready {
+                        let settings = state.settings_read();
+                        if resolve_tidy_up_model(&settings, &bot.runtime).is_err() {
                             continue;
                         }
                     }
@@ -1285,46 +1255,33 @@ pub fn build_kickoff_prompt(bot: &Bot) -> String {
 pub(crate) fn resolve_effective_bot_runtime_and_model(
     app: &AppHandle,
     bot: &Bot,
-) -> (AgentRuntimeConfig, String, String, Option<String>) {
+) -> (
+    AgentRuntimeConfig,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+) {
     let state = app.state::<AppState>();
-    let settings = state.settings_read().clone();
-    let (default_provider, default_model) = settings.effective_chat_model();
-
-    let (mut runtime, provider_opt, model_opt, thinking_level) = if bot.runtime.follow_default {
-        let mut rt = settings.chat.default_agent_runtime.clone();
-        if rt.is_chat() {
-            rt.kind = AgentRuntimeKind::Builtin;
-        }
-        (rt, None, None, None)
+    let settings = state.settings_read();
+    let selection = bot.runtime.effective_builtin_model(&settings);
+    let (mut runtime, thinking_level) = if bot.runtime.follow_default {
+        (settings.chat.default_agent_runtime.clone(), None)
     } else {
-        let mut rt = bot.runtime.agent_runtime.clone();
-        if rt.is_chat() {
-            rt.kind = AgentRuntimeKind::Builtin;
-        }
-        let pid = bot
-            .runtime
-            .provider_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let mdl = bot
-            .runtime
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let thinking = bot
-            .runtime
-            .thinking_level
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        (rt, pid, mdl, thinking)
+        (
+            bot.runtime.agent_runtime.clone(),
+            bot.runtime
+                .thinking_level
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+        )
     };
 
+    if runtime.is_chat() {
+        runtime.kind = AgentRuntimeKind::Builtin;
+    }
     if runtime.kind == AgentRuntimeKind::External
         && runtime
             .external_agent_id
@@ -1336,9 +1293,13 @@ pub(crate) fn resolve_effective_bot_runtime_and_model(
         runtime = AgentRuntimeConfig::default();
     }
 
-    let resolved_provider = provider_opt.unwrap_or(default_provider);
-    let resolved_model = model_opt.unwrap_or(default_model);
-    (runtime, resolved_provider, resolved_model, thinking_level)
+    (
+        runtime,
+        selection.provider_id,
+        selection.model,
+        selection.connection_id,
+        thinking_level,
+    )
 }
 
 fn effective_conversation_launch_for_bot(
@@ -1348,7 +1309,7 @@ fn effective_conversation_launch_for_bot(
     title: String,
 ) -> Result<(Option<String>, Option<String>, ConversationLaunch), String> {
     let home_dir = service(app).store.bot_home_dir(bot);
-    let (runtime, provider_id, model, thinking_level) =
+    let (runtime, provider_id, model, connection_id, thinking_level) =
         resolve_effective_bot_runtime_and_model(app, bot);
 
     Ok((
@@ -1362,6 +1323,7 @@ fn effective_conversation_launch_for_bot(
             cwd: Some(home_dir.to_string_lossy().into_owned()),
             worktree: None,
             bot_id: Some(bot.id.clone()),
+            connection_id,
         },
     ))
 }
@@ -1479,6 +1441,9 @@ pub async fn create_bot_and_home_chat_with_kickoff(
     input: BotCreateInput,
     run_kickoff: bool,
 ) -> Result<(BotSummary, Conversation), String> {
+    if let Some(runtime) = input.runtime.as_ref() {
+        runtime.validate_model_source(&app.state::<AppState>().settings_read())?;
+    }
     let include_schedules = input.include_schedules.unwrap_or(true);
     let (bot, template) = service(app).store.create_bot(input)?;
     let home_conv = match ensure_home_conversation(app, &bot.id).await {
@@ -1506,6 +1471,7 @@ pub async fn create_bot_and_home_chat_with_kickoff(
                     precheck: sched.precheck.clone(),
                     provider_id_override: None,
                     model_override: None,
+                    connection_id_override: None,
                     thinking_level_override: None,
                     silent_on_no_change: None,
                 };
@@ -1566,7 +1532,13 @@ async fn apply_pending_runtime(
     conversation_id: &str,
 ) -> Result<Option<Conversation>, String> {
     let bots = service(app);
-    let (runtime, provider, model, thinking) = resolve_effective_bot_runtime_and_model(app, bot);
+    // 旧版可能已为子代理会话落盘待同步记录，清理记录时保留角色自己的运行配置。
+    if is_subagent_child_conversation_id(conversation_id) {
+        bots.store.finish_runtime_sync(&bot.id, conversation_id)?;
+        return Ok(None);
+    }
+    let (runtime, provider, model, connection_id, thinking) =
+        resolve_effective_bot_runtime_and_model(app, bot);
     let changed = crate::chat::repository::repository(app)
         .mutate_if(app, conversation_id, None, |conv| {
             if conv.bot_id.as_deref() != Some(bot.id.as_str())
@@ -1585,6 +1557,7 @@ async fn apply_pending_runtime(
             conv.agent_runtime = runtime;
             conv.provider_id = provider;
             conv.model = model;
+            conv.connection_id = connection_id;
             conv.thinking_level = thinking;
             conv.external_cwd
                 .get_or_insert_with(|| bots.store.bot_home_dir(bot).to_string_lossy().into_owned());
@@ -1654,6 +1627,9 @@ pub async fn update_bot_and_sync(
     bot_id: &str,
     patch: BotUpdateInput,
 ) -> Result<BotSummary, String> {
+    if let Some(runtime) = patch.runtime.as_ref() {
+        runtime.validate_model_source(&app.state::<AppState>().settings_read())?;
+    }
     let bots = service(app);
     let runtime_changed = patch.runtime.is_some();
     let name_changed = patch.name.is_some();
@@ -1671,9 +1647,12 @@ pub async fn update_bot_and_sync(
         bots.ensure_available(bot_id)?;
         let repo = crate::chat::repository::repository(app);
         let runtime_topics = if runtime_changed {
-            repo.bot_conversation_ids(app, bot_id, false)
+            let mut topics = repo
+                .bot_conversation_ids(app, bot_id, false)
                 .await
-                .map_err(crate::chat::repository::repository_error)?
+                .map_err(crate::chat::repository::repository_error)?;
+            topics.retain(|id| !is_subagent_child_conversation_id(id));
+            topics
         } else {
             Vec::new()
         };
@@ -1819,6 +1798,9 @@ pub async fn delete_bot_and_cleanup(app: &AppHandle, bot_id: &str) -> Result<(),
 }
 
 #[cfg(test)]
+mod runtime_tests;
+
+#[cfg(test)]
 mod deletion_tests {
     use super::*;
 
@@ -1851,14 +1833,30 @@ mod deletion_tests {
 #[cfg(test)]
 #[test]
 fn bot_runtime_switch_reaches_next_reserved_turn() {
+    use crate::chat::agent::loop_::tests::test_provider;
     use crate::chat::commands::ChatSendReservation;
     use crate::chat::repository::{repository, ConversationRepository};
+    use crate::settings::ProviderConnection;
 
     let dir = tempfile::tempdir().unwrap();
     let app = &crate::host::AppHandle::new(dir.path().join("app"));
     app.manage(crate::state::test_app_state());
     app.manage(ConversationRepository::default());
     app.manage(Bots::load(dir.path().join("bots")).unwrap());
+    app.state::<AppState>()
+        .update_settings_for_test(|settings| {
+            let mut provider = test_provider("http://127.0.0.1:1/v1");
+            provider.id = "test".into();
+            provider.connections = ["first", "second"]
+                .into_iter()
+                .map(|id| ProviderConnection {
+                    id: id.into(),
+                    available_models: vec!["before".into(), "after".into()],
+                    ..Default::default()
+                })
+                .collect();
+            settings.providers = vec![provider];
+        });
     let bots = service(app);
     let (bot, _) = bots
         .store
@@ -1871,6 +1869,7 @@ fn bot_runtime_switch_reaches_next_reserved_turn() {
         for id in ["conv_home", "conv_active", "conv_override"] {
             let chat = serde_json::from_value(serde_json::json!({
                 "id": id, "bot_id": bot.id, "title": id, "provider_id": "test", "model": "before",
+                "connection_id": "first",
                 "messages": [], "created_at": 1, "updated_at": 1
             }))
             .unwrap();
@@ -1890,6 +1889,7 @@ fn bot_runtime_switch_reaches_next_reserved_turn() {
                     follow_default: false,
                     provider_id: Some("test".into()),
                     model: Some("after".into()),
+                    connection_id: Some("second".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -1897,23 +1897,19 @@ fn bot_runtime_switch_reaches_next_reserved_turn() {
         )
         .await
         .unwrap();
-        assert_eq!(
-            repository(app).get(app, "conv_home").await.unwrap().model,
-            "after"
-        );
-        assert_eq!(
-            repository(app).get(app, "conv_active").await.unwrap().model,
-            "before"
-        );
+        let home = repository(app).get(app, "conv_home").await.unwrap();
+        assert_eq!(home.model, "after");
+        assert_eq!(home.connection_id.as_deref(), Some("second"));
+        let running = repository(app).get(app, "conv_active").await.unwrap();
+        assert_eq!(running.model, "before");
+        assert_eq!(running.connection_id.as_deref(), Some("first"));
         drop(active);
         let _next = ChatSendReservation::try_acquire(&state, "conv_active").unwrap();
-        assert_eq!(
-            load_conversation_for_turn(app, "conv_active")
-                .await
-                .unwrap()
-                .model,
-            "after"
-        );
+        let next = load_conversation_for_turn(app, "conv_active")
+            .await
+            .unwrap();
+        assert_eq!(next.model, "after");
+        assert_eq!(next.connection_id.as_deref(), Some("second"));
         drop(overridden);
         crate::external_agents::commands::set_agent_runtime(
             app,

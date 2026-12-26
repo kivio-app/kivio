@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose, Engine as _};
-use kivio_host_core::settings::{ModelProvider, ProviderApiFormat};
+use kivio_host_core::settings::{ModelProvider, ProviderApiFormat, ProviderKeyContext};
 use regex::Regex;
 use reqwest::Url;
 
@@ -151,6 +151,19 @@ pub fn host() -> &'static dyn ProvidersHost {
 /// Implemented by `src-tauri`'s `ProviderRuntimeState` and by [`DefaultProviderRuntime`]
 /// for standalone callers and tests.
 pub trait ProviderRuntime: Send + Sync {
+    fn pick_active_context(
+        &self,
+        provider_id: &str,
+        contexts: &[ProviderKeyContext],
+        tried: &HashSet<usize>,
+    ) -> Option<usize>;
+    fn mark_key_failed_for_connection(
+        &self,
+        provider_id: &str,
+        connection_id: Option<&str>,
+        key: &str,
+    );
+    fn mark_key_ok_for_connection(&self, provider_id: &str, connection_id: Option<&str>, key: &str);
     fn pick_active_key(
         &self,
         provider_id: &str,
@@ -178,39 +191,80 @@ pub struct DefaultProviderRuntime {
 }
 
 impl ProviderRuntime for DefaultProviderRuntime {
+    fn pick_active_context(
+        &self,
+        provider_id: &str,
+        contexts: &[ProviderKeyContext],
+        tried: &HashSet<usize>,
+    ) -> Option<usize> {
+        let now = Instant::now();
+        let cooldowns = self.key_cooldowns.lock().unwrap_or_else(|e| e.into_inner());
+        let available = (0..contexts.len()).filter(|i| !tried.contains(i));
+        available
+            .clone()
+            .find(|&i| {
+                let id = self.key_hasher.hash_one((
+                    provider_id,
+                    contexts[i].connection_id.as_deref(),
+                    contexts[i].key.as_str(),
+                ));
+                cooldowns.get(&id).is_none_or(|until| *until <= now)
+            })
+            // 仅旧裸 Key 池保留全冷却时的轮询；显式来源只能重新探测主连接。
+            .or_else(|| {
+                available
+                    .into_iter()
+                    .find(|i| *i == 0 || contexts[*i].connection_id.is_none())
+            })
+    }
+
+    fn mark_key_failed_for_connection(
+        &self,
+        provider_id: &str,
+        connection_id: Option<&str>,
+        key: &str,
+    ) {
+        let now = Instant::now();
+        let mut cooldowns = self.key_cooldowns.lock().unwrap_or_else(|e| e.into_inner());
+        cooldowns.retain(|_, until| *until > now);
+        cooldowns.insert(
+            self.key_hasher.hash_one((provider_id, connection_id, key)),
+            now + KEY_COOLDOWN,
+        );
+    }
+
+    fn mark_key_ok_for_connection(
+        &self,
+        provider_id: &str,
+        connection_id: Option<&str>,
+        key: &str,
+    ) {
+        self.key_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key_hasher.hash_one((provider_id, connection_id, key)));
+    }
+
     fn pick_active_key(
         &self,
         provider_id: &str,
         keys: &[String],
         tried: &HashSet<usize>,
     ) -> Option<usize> {
-        let now = Instant::now();
-        let cooldowns = self.key_cooldowns.lock().unwrap_or_else(|e| e.into_inner());
-        let available = (0..keys.len()).filter(|i| !tried.contains(i));
-        available
-            .clone()
-            .find(|&i| {
-                let id = self.key_hasher.hash_one((provider_id, keys[i].as_str()));
-                cooldowns.get(&id).is_none_or(|until| *until <= now)
+        let contexts: Vec<_> = keys
+            .iter()
+            .map(|key| ProviderKeyContext {
+                key: key.clone(),
+                connection_id: None,
             })
-            .or_else(|| available.into_iter().next())
+            .collect();
+        self.pick_active_context(provider_id, &contexts, tried)
     }
-
     fn mark_key_failed(&self, provider_id: &str, key: &str) {
-        let now = Instant::now();
-        let mut cooldowns = self.key_cooldowns.lock().unwrap_or_else(|e| e.into_inner());
-        cooldowns.retain(|_, until| *until > now);
-        cooldowns.insert(
-            self.key_hasher.hash_one((provider_id, key)),
-            now + KEY_COOLDOWN,
-        );
+        self.mark_key_failed_for_connection(provider_id, None, key);
     }
-
     fn mark_key_ok(&self, provider_id: &str, key: &str) {
-        self.key_cooldowns
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.key_hasher.hash_one((provider_id, key)));
+        self.mark_key_ok_for_connection(provider_id, None, key);
     }
 
     fn prompt_cache_key_unsupported(&self, base_url: &str) -> bool {

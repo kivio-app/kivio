@@ -1,8 +1,8 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { render } from '../../test/renderWithNotices'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RemoteHttpError } from '../../api/environmentContracts'
-import { api } from '../../api/tauri'
+import { api, type ModelProvider } from '../../api/tauri'
 import { confirmDialog } from '../../components/dialogQueue'
 import type { ScheduledTask } from '../../api/scheduledTaskContracts'
 import type { DetectedExternalAgent, ExternalAgentModels } from '../../api/externalCliSettings'
@@ -20,17 +20,40 @@ vi.mock('../api', async importOriginal => ({
   ...await importOriginal<typeof import('../api')>(),
   chatApi: {
     getProjects: vi.fn().mockResolvedValue([]), getConversationSummaries: vi.fn(), getConversations: vi.fn().mockResolvedValue([]),
+    getConversationWindow: vi.fn(),
     detectExternalAgents: vi.fn().mockResolvedValue([]), detectExternalAgentModels: vi.fn(),
   },
 }))
-vi.mock('../ModelSelector', () => ({ ModelSelector: () => null }))
+vi.mock('../../api/settingsCache', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api/settingsCache')>(),
+  peekSettings: () => ({ providers: [sourceProvider], favoriteModels: [], favoriteProviders: [] }),
+  subscribeSettings: () => () => undefined,
+}))
 vi.mock('../../components/dialogQueue', () => ({ confirmDialog: vi.fn() }))
+
+const sourceProvider: ModelProvider = {
+  id: 'shared-provider', name: 'Shared Provider', enabled: true, availableModels: [], enabledModels: [],
+  apiKeys: [], baseUrl: '', apiFormat: 'openai_chat',
+  request: { proxyMode: 'inherit', customHeaders: [], cliIdentity: '', promptCacheRetention: 'none', cliIdentityVersion: '' },
+  connections: ['First', 'Second'].map(label => ({
+    id: label.toLowerCase(), label, enabled: true, apiKey: '', apiFormat: 'openai_chat',
+    availableModels: ['shared-model'], enabledModels: ['shared-model'], enabledModelsConfigured: true,
+    modelInfo: { 'shared-model': { supportsChat: true } },
+  })),
+}
 
 const task: ScheduledTask = {
   id: 'task', name: 'Research', prompt: 'Summarize research', schedule: { kind: 'interval', minutes: 90, anchorAt: 1234567890 },
   conversationId: 'bound-conversation', enabled: true, status: 'active', nextRunAt: 2000000000, lastRunAt: null,
   runCount: 0, lastError: null, source: 'user', createdAt: 1, updatedAt: 1,
 }
+const boundConversation = {
+  id: task.conversationId, title: 'Research conversation', revision: 0, provider_id: 'provider', model: 'model',
+  preview: '', message_count: 0, created_at: 1, updated_at: 1,
+}
+const sharedModelConversation = { ...boundConversation, provider_id: sourceProvider.id, model: 'shared-model' }
+const sharedModelRef = { provider_id: sourceProvider.id, model: 'shared-model', connection_id: 'second' }
+
 const codex: DetectedExternalAgent = {
   id: 'codex', name: 'Codex', available: true, models: [],
   sandboxOptions: [{ id: 'read-only', label: 'Read only' }, { id: 'danger-full-access', label: '完全 (默认)' }],
@@ -45,10 +68,8 @@ beforeEach(() => {
   vi.mocked(api.scheduledTaskRuns).mockResolvedValue([])
   vi.mocked(api.onScheduledTasksChanged).mockResolvedValue(() => undefined)
   vi.mocked(api.thinkingCapabilitiesForModel).mockRejectedValue(new Error('not mocked'))
-  vi.mocked(chatApi.getConversationSummaries).mockResolvedValue([{
-    id: task.conversationId, title: 'Research conversation', revision: 0, provider_id: 'provider', model: 'model',
-    preview: '', message_count: 0, created_at: 1, updated_at: 1,
-  }])
+  vi.mocked(chatApi.getConversationSummaries).mockImplementation(async ([id]) => [{ ...boundConversation, id }])
+  vi.mocked(chatApi.getConversationWindow).mockImplementation(async id => ({ ...boundConversation, id, messages: [] }))
   vi.mocked(chatApi.getConversations).mockResolvedValue([{
     id: 'picked', title: 'Picked conversation', preview: '', provider_id: 'provider', model: 'model',
     message_count: 0, created_at: 1, updated_at: 1,
@@ -66,7 +87,119 @@ async function ready() {
   await waitFor(() => expect(screen.getByRole('button', { name: '保存' })).toBeEnabled())
 }
 
+function mockSourceThinking() {
+  vi.mocked(api.thinkingCapabilitiesForModel).mockImplementation(async (_model, _providerId, connectionId) => ({
+    levels: connectionId === 'second' ? ['high'] : ['low'], offMode: 'unsupported',
+  }))
+}
+
+async function expectOnlyThinkingOption(label: string, unavailable: string) {
+  const thinking = screen.getByRole('button', { name: '思考等级覆盖' })
+  fireEvent.click(thinking)
+  await waitFor(() => {
+    expect(screen.getByRole('option', { name: label })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: unavailable })).toBeNull()
+  })
+  fireEvent.click(thinking)
+}
+
 describe('ScheduledTaskEditor', () => {
+  it('waits for the existing conversation connection before looking up thinking capabilities', async () => {
+    mockSourceThinking()
+    vi.mocked(chatApi.getConversationSummaries).mockResolvedValueOnce([sharedModelConversation])
+    let resolveConversation: (() => void) | undefined
+    vi.mocked(chatApi.getConversationWindow).mockImplementationOnce(() => new Promise(resolve => {
+      resolveConversation = () => resolve({ ...sharedModelConversation, connection_id: 'second', messages: [] })
+    }))
+    render(<ScheduledTaskEditor task={{ ...task, thinkingLevelOverride: 'high' }}
+      onClose={() => undefined} onSaved={() => undefined} />)
+    await screen.findByText(sharedModelConversation.title)
+    expect(api.thinkingCapabilitiesForModel).not.toHaveBeenCalled()
+
+    await act(async () => { resolveConversation?.() })
+    await expectOnlyThinkingOption('高', '低')
+    expect(vi.mocked(api.thinkingCapabilitiesForModel).mock.calls).toEqual([['shared-model', sourceProvider.id, 'second']])
+    expect(screen.getByRole('button', { name: '思考等级覆盖' })).toHaveTextContent('高')
+  })
+
+  it('retains the saved source, changes a same-name override, and clears the full override', async () => {
+    mockSourceThinking()
+    vi.mocked(chatApi.getConversationSummaries).mockResolvedValueOnce([sharedModelConversation])
+    vi.mocked(chatApi.getConversationWindow).mockResolvedValueOnce({
+      ...sharedModelConversation, connection_id: 'second', messages: [],
+    })
+    const savedTask = {
+      ...task, providerIdOverride: sourceProvider.id, modelOverride: 'shared-model', connectionIdOverride: 'second',
+    }
+    render(<ScheduledTaskEditor task={savedTask} onClose={() => undefined} onSaved={() => undefined} />)
+    const selector = screen.getByRole('button', { name: 'shared-model', expanded: false })
+    expect(selector).toHaveAttribute('title', 'Shared Provider · shared-model · Second')
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.scheduledTaskSave).toHaveBeenLastCalledWith(expect.objectContaining({
+      providerIdOverride: sourceProvider.id, modelOverride: 'shared-model', connectionIdOverride: 'second',
+    })))
+    fireEvent.click(selector)
+    const provider = within(screen.getByRole('group', { name: sourceProvider.name }))
+    expect(provider.getByRole('button', { name: 'shared-model Second', current: true })).toBeInTheDocument()
+    fireEvent.click(provider.getByRole('button', { name: 'shared-model First' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.scheduledTaskSave).toHaveBeenLastCalledWith(expect.objectContaining({
+      providerIdOverride: sourceProvider.id, modelOverride: 'shared-model', connectionIdOverride: 'first',
+    })))
+    await expectOnlyThinkingOption('低', '高')
+
+    fireEvent.click(screen.getByRole('button', { name: '跟随对话' }))
+    await expectOnlyThinkingOption('高', '低')
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.scheduledTaskSave).toHaveBeenLastCalledWith(expect.objectContaining({
+      providerIdOverride: null, modelOverride: null, connectionIdOverride: null,
+    })))
+  })
+
+  it('uses the default source for a legacy same-name override and follows the old single reply source after clearing', async () => {
+    mockSourceThinking()
+    vi.mocked(chatApi.getConversationSummaries).mockResolvedValueOnce([sharedModelConversation])
+    vi.mocked(chatApi.getConversationWindow).mockResolvedValueOnce({
+      ...sharedModelConversation, reply_models: [sharedModelRef], messages: [],
+    })
+    render(<ScheduledTaskEditor task={{ ...task, providerIdOverride: sourceProvider.id, modelOverride: 'shared-model' }}
+      onClose={() => undefined} onSaved={() => undefined} />)
+    await ready()
+    await expectOnlyThinkingOption('低', '高')
+
+    fireEvent.click(screen.getByRole('button', { name: '跟随对话' }))
+    await expectOnlyThinkingOption('高', '低')
+  })
+
+  it('uses the selected new conversation source for thinking without saving it as a run override', async () => {
+    mockSourceThinking()
+    render(<ScheduledTaskEditor task={null} template={task} onClose={() => undefined} onSaved={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: '代理' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Kivio Agent' }))
+    fireEvent.click(screen.getAllByRole('button', { name: '选择模型', expanded: false })[0])
+    const provider = within(await screen.findByRole('group', { name: sourceProvider.name }))
+    fireEvent.click(provider.getByRole('button', { name: 'shared-model Second' }))
+    await expectOnlyThinkingOption('高', '低')
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.scheduledTaskSave).toHaveBeenLastCalledWith(expect.objectContaining({
+      target: expect.objectContaining({ kind: 'newConversation', connectionId: 'second' }),
+      connectionIdOverride: null,
+    })))
+  })
+
+  it('passes a same-name choice and its source to the new conversation target', async () => {
+    const onChange = vi.fn()
+    const target = { kind: 'newConversation', agentRuntime: { kind: 'builtin' },
+      providerId: sourceProvider.id, model: 'shared-model', connectionId: 'first' } as const
+    render(<ScheduledRuntimeFields target={target} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'shared-model', expanded: false }))
+    const provider = within(await screen.findByRole('group', { name: sourceProvider.name }))
+    fireEvent.click(provider.getByRole('button', { name: 'shared-model Second' }))
+    expect(onChange).toHaveBeenLastCalledWith({ ...target, connectionId: 'second' })
+  })
+
   it('saves a detected CLI with its own model, effort and permission in a new project conversation', async () => {
     vi.mocked(chatApi.detectExternalAgents).mockResolvedValueOnce([
       codex, { ...codex, id: 'claude', name: 'Claude Code', disabled: true }, { ...codex, id: 'kimi', name: 'Kimi', available: false },
@@ -456,10 +589,12 @@ describe('ScheduledTaskEditor', () => {
       ...task,
       providerIdOverride: 'provider',
       modelOverride: 'gpt-4o-mini',
+      connectionIdOverride: 'old-source',
       thinkingLevelOverride: 'low',
     }
     render(<ScheduledTaskEditor task={taskWithOverrides} onClose={() => undefined} onSaved={() => undefined} />)
     await screen.findByText('External CLI Thread')
+    expect(chatApi.getConversationWindow).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: '思考等级覆盖' })).toBeNull()
     expect(screen.queryByText('单次运行模型覆盖')).toBeNull()
     await ready()
@@ -467,6 +602,7 @@ describe('ScheduledTaskEditor', () => {
     await waitFor(() => expect(api.scheduledTaskSave).toHaveBeenCalledWith(expect.objectContaining({
       providerIdOverride: null,
       modelOverride: null,
+      connectionIdOverride: null,
       thinkingLevelOverride: null,
     })))
   })

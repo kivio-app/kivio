@@ -79,7 +79,7 @@ lifecycleId: number,
  */
 segments?: Array<ChatContextUsageSegmentPayload>, };
 
-export type ChatRunRecoveryMetadata = { groupId: string, groupSize: number, activeArmCount?: number, armIndex: number, providerId: string, model: string, };
+export type ChatRunRecoveryMetadata = { groupId: string, groupSize: number, activeArmCount?: number, armIndex: number, providerId: string, model: string, connectionId?: string, };
 
 export type ChatTodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
 
@@ -109,7 +109,15 @@ export type ChatFileLedgerPayload = { readFiles: Array<string>, modifiedFiles: A
 
 export type ChatContextSummaryPayload = { id: string, content: string, sourceMessageIds: Array<string>, sourceUntilMessageId: string, tokenEstimateBefore: number, tokenEstimateAfter: number, createdAt: number, providerId: string, model: string, stale: boolean, fileLedger: ChatFileLedgerPayload | null, };
 
-export type TurnModelSelection = { provider: string, provider_name: string, model_name?: string, model: string | null, effort: string | null, };
+export type TurnModelSelection = { provider: string, provider_name: string,
+/**
+ * Stable provider connection identity used for this turn; absent on legacy records.
+ */
+connection_id?: string,
+/**
+ * 只有未绑定的旧手动模型借用默认来源时才写入。中断后只允许沿用该来源。
+ */
+legacy_unlisted?: boolean, model_name?: string, model: string | null, effort: string | null, };
 
 export type TurnModel = { current: TurnModelSelection, previous?: TurnModelSelection, };
 

@@ -97,7 +97,7 @@ import { desktopComposerDefaults, hostRuntime, loadLastAgentRuntime, sameCompose
 import { isRemoteWebSession } from '../api/remoteBridge'
 import { flushAutomationDraft } from './automation/automationDraftStore'
 import { flushNoteDraft } from './notes/notesDraftStore'
-import { loadLastModel, resolvePreferredChatModel } from '../data/chatModelPreference'
+import { loadLastModel, resolvePreferredChatModel, saveLastModel } from '../data/chatModelPreference'
 import {
   asThinkingLevel,
   loadLastThinkingLevel,
@@ -116,7 +116,7 @@ import {
   pruneSettledOptimisticItems,
   settleOptimisticConversationListItems,
 } from './optimisticSidebar'
-import { additionalDirectoriesOf, isPlainBlankConversation } from './conversationFields'
+import { additionalDirectoriesOf, conversationConnectionId, isPlainBlankConversation } from './conversationFields'
 import { isEmptyChatPresentation } from './emptyHero'
 import {
   chatTitlebarMacInsetClass,
@@ -142,7 +142,6 @@ import type {
 } from './types'
 import {
   api,
-  builtinWebSearchSupported,
   resolveProviderWebSearchMode,
   type ChatHookPayload,
 } from '../api/tauri'
@@ -244,6 +243,14 @@ type SendMessageOptions = {
 /** 稳定空数组：没有排队消息或消息列表为空时不要每次渲染都造一个新引用。 */
 const NO_QUEUED_MESSAGES: QueuedMessage[] = []
 const EMPTY_MESSAGES: ChatMessage[] = []
+const NO_REPLY_MODELS: ModelRef[] = []
+
+// 展示和发送使用同一口径；指定发送目标时不能借用当前窗口正在显示的会话配置。
+function replyModelsFor(conversation: Conversation | null, draft: ModelRef[]) {
+  return conversation && !isPlainBlankConversation(conversation)
+    ? conversation.reply_models ?? conversation.replyModels ?? NO_REPLY_MODELS
+    : draft
+}
 
 // 仅存每个存活已验证会话上已确认过的轻量会话外观摘要（最多 64 条），供切对话/切设备返回
 // 加载期间直接展示顶栏模型栏或 Bot 标识，不替代后端权威数据、绝不参与写回。
@@ -552,6 +559,7 @@ const ChatEditor = memo(function ChatEditor({
     value: {
       providerId: draftProviderId,
       model: draftModel,
+      connectionId: draftConnectionId,
       knowledgeBaseIds: draftKnowledgeBaseIds,
       forceKnowledgeSearch: draftForceKnowledgeSearch,
       additionalDirectories: draftAdditionalDirectories,
@@ -582,7 +590,8 @@ const ChatEditor = memo(function ChatEditor({
     webSearchEnabled,
     providerApiFormats,
     providerOAuthTypes,
-    providerBaseUrls,
+    chatProviders,
+    supportsBuiltinWebSearch,
     enabledToolCount,
     toolDiscoveryPending,
     toolsDisabledReason,
@@ -1063,6 +1072,10 @@ const ChatEditor = memo(function ChatEditor({
   const activeModel = currentConversation && !currentConversationIsBlank
     ? currentConversation.model
     : draftModel
+  const activeConnectionId = useMemo(() => currentConversation && !currentConversationIsBlank
+    ? conversationConnectionId(currentConversation, chatProviders)
+    : draftConnectionId ?? undefined,
+  [currentConversation, currentConversationIsBlank, chatProviders, draftConnectionId])
   const activeThinkingLevel = currentConversation?.thinking_level
     ?? currentConversation?.thinkingLevel
     ?? draftThinkingLevel
@@ -1081,20 +1094,10 @@ const ChatEditor = memo(function ChatEditor({
   }, [currentConversation, currentConversationIsBlank, draftWebSearchMode, webSearchEnabled])
   const activeWebSearchMode = resolveProviderWebSearchMode(requestedWebSearchMode, providerOAuthTypes[activeProviderId ?? ''])
   const activeBuiltinWebSearchSupported = useMemo(
-    () => builtinWebSearchSupported(
-      providerApiFormats[activeProviderId ?? ''],
-      providerBaseUrls[activeProviderId ?? ''],
-      providerOAuthTypes[activeProviderId ?? ''],
-    ),
-    [providerApiFormats, providerBaseUrls, providerOAuthTypes, activeProviderId],
+    () => supportsBuiltinWebSearch(activeProviderId, activeModel, activeConnectionId),
+    [supportsBuiltinWebSearch, activeProviderId, activeModel, activeConnectionId],
   )
-  // 多模型一问多答（任务 06-30）：当前生效的多答模型集（会话级持久 reply_models，欢迎页用草稿）。
-  const activeReplyModels = useMemo<ModelRef[]>(
-    () => (currentConversation && !currentConversationIsBlank
-      ? currentConversation.reply_models ?? currentConversation.replyModels ?? []
-      : draftReplyModels),
-    [currentConversation, currentConversationIsBlank, draftReplyModels],
-  )
+  const activeReplyModels = replyModelsFor(currentConversation, draftReplyModels)
   const storedActiveSkillId = currentConversation
     ? currentConversation.active_skill_id ?? currentConversation.activeSkillId ?? null
     : null
@@ -1370,10 +1373,12 @@ const ChatEditor = memo(function ChatEditor({
         lens: {
           providerId: settings.lens?.providerId || '',
           model: settings.lens?.model || '',
+          connectionId: settings.lens?.connectionId,
         },
         translator: {
           providerId: settings.translatorProviderId || '',
           model: settings.translatorModel || '',
+          connectionId: settings.translatorConnectionId,
         },
       })
       applyDefaults({
@@ -1387,9 +1392,12 @@ const ChatEditor = memo(function ChatEditor({
         last
         && last.providerId === preferred.providerId
         && last.model === preferred.model
-        && (stored?.providerId !== last.providerId || stored?.model !== last.model)
+        && (!last.connectionId || last.connectionId === preferred.connectionId)
       ) {
-        void persistLastChatModelToSettings(last.providerId, last.model)
+        if (!last.connectionId && preferred.connectionId) saveLastModel(last.providerId, last.model, preferred.connectionId)
+        if (stored?.providerId !== last.providerId || stored?.model !== last.model || (stored?.connectionId ?? null) !== (preferred.connectionId ?? null)) {
+          void persistLastChatModelToSettings(last.providerId, last.model, preferred.connectionId)
+        }
       }
     } catch {
       // No synthetic model when the host is unavailable. The picker owns retry.
@@ -1832,12 +1840,13 @@ const ChatEditor = memo(function ChatEditor({
   }, [navigation])
 
   const assistantIdentity = useMemo(() => ({
+    activeConnectionId,
     activeProviderId,
     activeModel,
     projectId: selectedProject?.id ?? null,
     projectName: selectedProject?.name,
     setId: selectedSet?.id ?? null,
-  }), [activeModel, activeProviderId, selectedProject?.id, selectedProject?.name, selectedSet?.id])
+  }), [activeConnectionId, activeModel, activeProviderId, selectedProject?.id, selectedProject?.name, selectedSet?.id])
 
   const {
     startAssistantChat: handleStartAssistantChat,
@@ -1868,6 +1877,7 @@ const ChatEditor = memo(function ChatEditor({
       selectedProject?.id ?? null,
       undefined,
       selectedSet?.id ?? null,
+      activeConnectionId,
     )
     requireCurrentView(view)
     if (!agentRuntimesEqual(normalizeAgentRuntime(conversation), draftAgentRuntime)) {
@@ -1876,7 +1886,7 @@ const ChatEditor = memo(function ChatEditor({
     refreshSidebar()
     navigation.commitCreatedConversation(creation, conversation)
     return conversation
-  }, [chatApi, activeModel, activeProviderId, currentConversation, draftAgentRuntime, navigation, refreshSidebar, selectedProject?.id, selectedProject?.name, selectedSet?.id, view])
+  }, [chatApi, activeConnectionId, activeModel, activeProviderId, currentConversation, draftAgentRuntime, navigation, refreshSidebar, selectedProject?.id, selectedProject?.name, selectedSet?.id, view])
 
   const handleAgentPlanModeChange = useCallback(async (mode: AgentPlanMode) => {
     const creation = currentConversation ? null : navigation.beginConversationCreation()
@@ -2106,7 +2116,7 @@ const ChatEditor = memo(function ChatEditor({
     attachments: PendingAttachment[] = [],
     options: SendMessageOptions = {},
   ) => {
-    const target = options.conversationOverride ?? currentConversation
+    const target = options.conversationOverride ?? (options.forceNewConversation ? null : currentConversation)
     const transition = getConversationTransitionSnapshot()
     if (!options.forceNewConversation && !options.conversationOverride && transition.loading
       && transition.targetConversationId !== currentConversationIdRef.current) return false
@@ -2120,11 +2130,12 @@ const ChatEditor = memo(function ChatEditor({
       content,
       attachments,
       preparation: {
-        conversation: options.conversationOverride ?? currentConversation,
+        conversation: target,
         override: Boolean(options.conversationOverride),
         forceNew: Boolean(options.forceNewConversation),
         providerId: activeProviderId,
         model: activeModel,
+        connectionId: activeConnectionId,
         groupOwner: selectedProject?.environmentId ?? selectedProject?.environment_id ?? selectedSet?.environmentId,
         projectName: selectedProject?.name ?? null,
         projectId: selectedProject?.id ?? null,
@@ -2138,7 +2149,7 @@ const ChatEditor = memo(function ChatEditor({
           thinkingLevel: draftThinkingLevel,
           webSearchMode: draftWebSearchMode,
           rememberedWebSearchMode: loadLastWebSearchMode(),
-          replyModels: draftReplyModels,
+          replyModels: replyModelsFor(target, draftReplyModels),
           worktree: draftWorktree,
           repository: repositories.relative,
         },
@@ -2153,7 +2164,7 @@ const ChatEditor = memo(function ChatEditor({
     })
     return result.composerAccepted
   }, [
-    activeModel, activeProviderId, currentConversation, draftAgentRuntime,
+    activeConnectionId, activeModel, activeProviderId, currentConversation, draftAgentRuntime,
     draftKnowledgeBaseIds, draftForceKnowledgeSearch, draftAdditionalDirectories,
     draftThinkingLevel, draftReplyModels, draftWebSearchMode, draftWorktree, repositories.relative, providerOAuthTypes,
     effectiveSkillId, enabledSkills, usesChatRuntime, selectedProject?.id,
@@ -2179,6 +2190,7 @@ const ChatEditor = memo(function ChatEditor({
       selectedProject?.id ?? null,
       null,
       selectedSet?.id ?? null,
+      activeConnectionId,
     )
     requireCurrentView(view)
     conversation = await chatApi.updateConversation(conversation.id, {
@@ -2194,7 +2206,7 @@ const ChatEditor = memo(function ChatEditor({
     })
     if (!accepted) throw new Error(uiLang === 'zh' ? '开场消息未发送，请在对话中重试。' : 'The first message was not sent. Retry in the conversation.')
   }, [chatApi,
-    view, activeModel, activeProviderId, loadSkills, navigation, refreshSidebar,
+    view, activeConnectionId, activeModel, activeProviderId, loadSkills, navigation, refreshSidebar,
     selectedProject?.id, selectedProject?.name, selectedSet?.id, uiLang, usesChatRuntime, usesExternalRuntime,
   ])
 
@@ -2210,6 +2222,7 @@ const ChatEditor = memo(function ChatEditor({
         activeProviderId || undefined,
         activeModel || undefined,
         selectedProject?.id ?? null,
+        activeConnectionId,
       )
       refreshSidebar()
       navigation.commitCreatedConversation(creation, conversation)
@@ -2221,7 +2234,7 @@ const ChatEditor = memo(function ChatEditor({
       }
       return false
     }
-  }, [chatApi, activeModel, activeProviderId, navigation, refreshSidebar, selectedProject?.id])
+  }, [chatApi, activeConnectionId, activeModel, activeProviderId, navigation, refreshSidebar, selectedProject?.id])
 
   const currentQueuedMessages = currentConversation
     ? messageQueue.queued[currentConversation.id] ?? NO_QUEUED_MESSAGES
@@ -2449,13 +2462,14 @@ const ChatEditor = memo(function ChatEditor({
   }, [runCommands])
 
   const handleReplyWithModel = useCallback(async (
-    messageId: string, providerId: string, model: string,
+    messageId: string, providerId: string, model: string, connectionId?: string,
   ) => {
     await runCommands.replyWithModel({
       conversation: currentConversationRef.current,
       messageId,
       providerId,
       model,
+      connectionId,
     })
   }, [runCommands])
 
@@ -3019,6 +3033,7 @@ const ChatEditor = memo(function ChatEditor({
       usesExternalRuntime={usesExternalRuntime}
       usesChatRuntime={usesChatRuntime}
       activeProviderId={activeProviderId}
+      activeConnectionId={activeConnectionId}
       activeModel={activeModel}
       thinkingLevel={activeThinkingLevel}
       approvalPolicy={approvalPolicy}
@@ -3060,6 +3075,7 @@ const ChatEditor = memo(function ChatEditor({
         conversation: currentConversation,
         draftProjectId: selectedProject?.id,
         providerId: activeProviderId,
+        connectionId: activeConnectionId,
         externalAgentId: usesExternalRuntime ? activeAgentRuntime.externalAgentId ?? null : null,
         externalAccount: activeExternalAgent?.capabilities.account === 'native',
       }}
@@ -3072,6 +3088,7 @@ const ChatEditor = memo(function ChatEditor({
     agentScanStatus,
     activeModel,
     activeProviderId,
+    activeConnectionId,
     activeThinkingLevel,
     approvalPolicy,
     currentConversation,
@@ -3186,7 +3203,7 @@ const ChatEditor = memo(function ChatEditor({
     webSearchMode: activeWebSearchMode,
     onSetWebSearchMode: handleSetWebSearchMode,
     builtinWebSearchSupported: activeBuiltinWebSearchSupported,
-    replyModels: activeBotId ? [] : activeReplyModels,
+    replyModels: activeBotId ? NO_REPLY_MODELS : activeReplyModels,
     onChangeReplyModels: activeBotId ? undefined : handleChangeReplyModels,
     contextSlot: composerContextSlot,
     modeOptions: composerModes.options,
@@ -3279,6 +3296,7 @@ const ChatEditor = memo(function ChatEditor({
       historyArtifacts: conversation?.history_artifacts,
       agentPlanState: conversation?.agent_plan_state ?? conversation?.agentPlanState,
       sessionProviderId: conversation?.provider_id,
+      sessionConnectionId: activeConnectionId,
       sessionModel: conversation?.model,
       groupSelections: conversation?.group_selections ?? conversation?.groupSelections,
       lang: uiLang,
@@ -3334,6 +3352,7 @@ const ChatEditor = memo(function ChatEditor({
     }
   }, [
     resuming,
+    activeConnectionId,
     animateClearBoundaryId,
     assistantStreamStatsByMessageId,
     contextCompressing,
@@ -3665,6 +3684,7 @@ const ChatEditor = memo(function ChatEditor({
               sideAskRequest={dock.sideAsk}
               onSideAskRequestHandled={dock.onSideAskRequestHandled}
               sideAskProviderId={activeProviderId}
+              sideAskConnectionId={activeConnectionId}
               sideAskModel={activeModel}
               sideAskThinkingLevel={activeThinkingLevel}
               conversationTitle={currentConversation?.title}

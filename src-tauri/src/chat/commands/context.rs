@@ -803,7 +803,15 @@ pub(super) async fn compress_conversation_context(
     history.set_system_prompt("");
     let runtime_messages =
         project_canonical_history(Some(app), &conversation.id, history.context(), false)?;
-    let main = settings.get_provider(&conversation.provider_id);
+    let options = super::reply::ReplyOptions::default();
+    let mut session = options.selection(conversation);
+    let main = settings.get_provider(session.provider_id).map(|provider| {
+        session.connection_id = session
+            .connection_id
+            .or_else(|| provider.legacy_chat_connection_id(session.model));
+        provider.resolve_connection_for_model_id(session.model, session.connection_id)
+    });
+    let main = main.as_ref();
     let window = context_window_for_model(main, &conversation.model).0;
     let max_output = crate::chat::model_metadata::chat_max_output_tokens_on_wire(
         main,
@@ -824,14 +832,12 @@ pub(super) async fn compress_conversation_context(
     if manual_compaction_already_current(&history, before, history_budget) {
         return Ok(false);
     }
-    let (provider_id, model) =
-        settings.effective_compression_model_for_session(Some(crate::settings::SessionModel {
-            provider_id: &conversation.provider_id,
-            model: &conversation.model,
-        }));
-    let provider = settings
-        .get_provider(&provider_id)
-        .ok_or("Compression provider not found")?;
+    let (selection, routed) =
+        crate::chat::context_policy::resolve_compression_target(&settings, session, main);
+    let model = &selection.model;
+    let provider = routed
+        .as_ref()
+        .ok_or("Compression provider or selected connection unavailable")?;
     let until = conversation
         .messages
         .last()
@@ -841,7 +847,7 @@ pub(super) async fn compress_conversation_context(
     let outcome = summarize_runtime_history(
         state.inner(),
         provider,
-        &model,
+        model,
         &runtime_messages,
         false,
         Some(kivio_agent_sdk::context::HistoryBudget::new(
@@ -852,7 +858,7 @@ pub(super) async fn compress_conversation_context(
         )),
         crate::chat::model_metadata::chat_max_output_tokens_on_wire(
             Some(provider),
-            &model,
+            model,
             settings.chat.max_output_tokens,
         )
         .min(SUMMARY_OUTPUT_TOKENS),
@@ -902,8 +908,8 @@ pub(super) async fn compress_conversation_context(
         token_estimate_before: before,
         token_estimate_after: agent_prepare::estimate_tokens(&text),
         created_at,
-        provider_id,
-        model,
+        provider_id: selection.provider_id.clone(),
+        model: selection.model.clone(),
         stale: false,
         file_ledger: (!ledger.is_empty()).then_some(ledger),
         replay: None,

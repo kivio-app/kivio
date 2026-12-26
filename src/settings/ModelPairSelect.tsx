@@ -1,44 +1,51 @@
 import { useEffect, useState } from 'react'
 import { api, type ModelProvider, type ThinkingCapabilities } from '../api/tauri'
 import { useT } from '../components/i18n'
+import { providerConnectionLabel, type ProviderModelCandidate } from '../data/modelCatalog'
 import { Select } from './components'
 import { buildModelPairOptions, modelPairValue, parseModelPairValue } from './utils'
 
 interface ModelPairSelectProps {
   providerId: string
   model: string
+  connectionId?: string | null
   providers: ModelProvider[]
-  onChange: (providerId: string, model: string) => void
+  onChange: (providerId: string, model: string, connectionId?: string) => void
   inheritLabel?: string
   offOption?: { label: string; selected: boolean; onSelect: () => void }
   className?: string
   ariaLabel?: string
-  /** 可选：只保留满足谓词的模型（如生图模型仅列 imageGeneration=true）。 */
-  filterModel?: (provider: ModelProvider, model: string) => boolean
+  purpose?: 'chat'
+  /** 可按实际来源的能力筛选模型，已有依赖供应商和模型名的谓词仍适用。 */
+  filterModel?: (provider: ModelProvider, model: string, candidate: ProviderModelCandidate) => boolean
 }
 
 /** Reuses the request layer's model capabilities, including provider overrides. */
-export function ModelEffortSelect({ providerId, model, providers, value, onChange }: {
+export function ModelEffortSelect({ providerId, model, connectionId, providers, value, onChange }: {
   providerId: string
   model: string
+  connectionId?: string | null
   providers: ModelProvider[]
   value: string
   onChange: (value: string) => void
 }) {
   const t = useT()
   const [result, setResult] = useState<{ key: string; capabilities: ThinkingCapabilities } | null>(null)
-  const key = JSON.stringify([providerId, model, providers])
+  const key = JSON.stringify([providerId, model, connectionId, providers])
   useEffect(() => {
     let active = true
     if (providerId && model) {
-      void api.thinkingCapabilitiesForModel(model, providerId).then((capabilities) => {
+      const request = connectionId == null
+        ? api.thinkingCapabilitiesForModel(model, providerId)
+        : api.thinkingCapabilitiesForModel(model, providerId, connectionId)
+      void request.then((capabilities) => {
         if (active) setResult({ key, capabilities })
       }).catch(() => {
         if (active) setResult(null)
       })
     }
     return () => { active = false }
-  }, [key, providerId, model])
+  }, [key, providerId, model, connectionId])
   const current = result?.key === key ? result.capabilities : null
   if (!current) return null
   const supportsOff = current.offMode !== 'unsupported' && current.offMode !== 'not_applicable'
@@ -63,46 +70,58 @@ export function ModelEffortSelect({ providerId, model, providers, value, onChang
 export function ModelPairSelect({
   providerId,
   model,
+  connectionId,
   providers,
   onChange,
   inheritLabel,
   offOption,
   className = 'kv-ctl',
   ariaLabel,
+  purpose,
   filterModel,
 }: ModelPairSelectProps) {
   const t = useT()
-  const filtered = buildModelPairOptions(providers, filterModel)
-  // 当前已选模型若被筛掉（如老配置选了非生图模型），仍补进选项，避免显示空白。
-  const currentValue = modelPairValue(providerId, model)
-  const hasCurrent = !providerId && !model
-    ? true
-    : filtered.some(option => option.value === currentValue)
-  const currentLabel = providers.find(p => p.id === providerId)?.name
+  const filtered = buildModelPairOptions(providers, filterModel, purpose)
+  const currentValue = modelPairValue(providerId, model, connectionId)
+  const hasBinding = Boolean(providerId || model)
+  const hasCurrent = filtered.some(option => option.value === currentValue)
   const options = [
     ...(offOption ? [{ value: 'off', label: offOption.label }] : []),
-    ...(inheritLabel
-      ? [{ value: modelPairValue('', ''), label: inheritLabel }]
-      : !providerId && !model ? [{ value: currentValue, label: t.chatSelectModel, disabled: true }] : []),
+    ...(inheritLabel ? [{ value: modelPairValue('', ''), label: inheritLabel }] : []),
     ...filtered,
-    ...(hasCurrent
-      ? []
-      : [{ value: currentValue, label: `${currentLabel ?? providerId} - ${model}`, title: `${currentLabel ?? providerId} - ${model}` }]),
   ]
+
+  // 旧绑定和失效来源仍显示在按钮上。只有可用候选能写回配置。
+  let placeholder = t.chatSelectModel
+  if (hasBinding && !hasCurrent) {
+    const provider = providers.find(candidate => candidate.id === providerId)
+    const connections = provider?.connections ?? []
+    const index = connectionId ? connections.findIndex(connection => connection.id === connectionId) : -1
+    const source = index >= 0 ? ` (${providerConnectionLabel(connections, index)})` : ''
+    const hasLegacyMatch = !connectionId && filtered.some(option => {
+      const [id, modelId] = parseModelPairValue(option.value)
+      return id === providerId && modelId === model
+    })
+    const status = hasLegacyMatch ? '' : ` (${t.workspaceShortUnavailable})`
+    placeholder = `${provider?.name ?? providerId}${source} - ${model}${status}`
+  }
+  const selectedValue = hasCurrent || (!hasBinding && inheritLabel) ? currentValue : ''
 
   return (
     <Select
       className={className}
       ariaLabel={ariaLabel}
       disabled={filtered.length === 0 && !inheritLabel && !offOption}
-      value={offOption?.selected ? 'off' : currentValue}
+      value={offOption?.selected ? 'off' : selectedValue}
+      placeholder={placeholder}
       onChange={(value) => {
         if (value === 'off' && offOption) {
           offOption.onSelect()
           return
         }
-        const [nextProviderId, nextModel] = parseModelPairValue(value)
-        onChange(nextProviderId, nextModel)
+        const [nextProviderId, nextModel, nextConnectionId] = parseModelPairValue(value)
+        if (nextConnectionId) onChange(nextProviderId, nextModel, nextConnectionId)
+        else onChange(nextProviderId, nextModel)
       }}
       options={options}
     />

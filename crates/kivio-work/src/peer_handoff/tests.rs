@@ -1594,6 +1594,23 @@ async fn import_body(response: Response) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+#[test]
+fn handoff_wire_drops_source_device_connection_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = PeerLinkStore::load_or_init(tmp.path().join("link"), "B".into()).unwrap();
+    let (_, legacy, _) = linked_import(&store);
+    let mut wire = serde_json::to_value(&legacy).unwrap();
+    wire["connectionId"] = json!("sender-only");
+    wire["messages"][0]["connectionId"] = json!("sender-only");
+    let decoded: RemoteImportRequest = serde_json::from_value(wire).unwrap();
+    assert_eq!(decoded.provider_id, "provider");
+    assert_eq!(decoded.model, "model");
+    assert_eq!(
+        serde_json::to_value(decoded).unwrap(),
+        serde_json::to_value(legacy).unwrap()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn handoff_import_replays_once_after_concurrency_and_reopen() {
     let tmp = tempfile::tempdir().unwrap();

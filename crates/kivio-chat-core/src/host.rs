@@ -103,7 +103,7 @@ pub trait ChatCoreHost: Send + Sync + 'static {
         tool_calls: Vec<kivio_host_core::chat_types::ToolCallRecord>,
         segments: Vec<kivio_host_core::chat_types::ChatMessageSegment>,
         stream_outcome: Option<&str>,
-        group_meta: Option<(String, String, String)>,
+        group_meta: Option<(String, String, String, Option<String>)>,
     ) -> ChatMessage;
 
     /// Returns true if the conversation has an import record under `app_data_dir`.
@@ -263,7 +263,7 @@ impl ChatCoreHost for StandaloneChatCoreHost {
         tool_calls: Vec<kivio_host_core::chat_types::ToolCallRecord>,
         segments: Vec<kivio_host_core::chat_types::ChatMessageSegment>,
         stream_outcome: Option<&str>,
-        group_meta: Option<(String, String, String)>,
+        group_meta: Option<(String, String, String, Option<String>)>,
     ) -> ChatMessage {
         default_build_recovered_assistant_message(
             message_id,
@@ -714,14 +714,14 @@ pub fn default_build_recovered_assistant_message(
     mut tool_calls: Vec<kivio_host_core::chat_types::ToolCallRecord>,
     segments: Vec<kivio_host_core::chat_types::ChatMessageSegment>,
     stream_outcome: Option<&str>,
-    group_meta: Option<(String, String, String)>,
+    group_meta: Option<(String, String, String, Option<String>)>,
 ) -> ChatMessage {
     for tool in &mut tool_calls {
         settle_recovered_question(tool);
     }
-    let (group_id, provider_id, model) = match group_meta {
-        Some((g, p, m)) => (Some(g), Some(p), Some(m)),
-        None => (None, None, None),
+    let (group_id, provider_id, model, connection_id) = match group_meta {
+        Some((g, p, m, c)) => (Some(g), Some(p), Some(m), c),
+        None => (None, None, None, None),
     };
     ChatMessage {
         turn_model: None,
@@ -753,6 +753,7 @@ pub fn default_build_recovered_assistant_message(
         cache_pair_read: None,
         group_id,
         provider_id,
+        connection_id,
         model,
         timestamp: chrono::Utc::now().timestamp(),
     }

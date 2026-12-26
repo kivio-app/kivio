@@ -58,6 +58,7 @@ export interface SideAskStreamRequest {
   conversationId?: string | null
   includeConversationContext?: boolean
   sourceMessageId?: string | null
+  connectionId?: string | null
   providerId?: string | null
   model?: string | null
   thinkingLevel?: ThinkingLevel | null
@@ -71,6 +72,7 @@ export interface SideAskStreamResult {
   reasoning: string
   providerId: string
   model: string
+  connectionId?: string | null
 }
 
 export interface SideAskStreamEvent {
@@ -83,6 +85,7 @@ export interface SideAskStreamEvent {
   error?: string
   providerId?: string
   model?: string
+  connectionId?: string
 }
 
 export interface ConversationBranch {
@@ -537,6 +540,7 @@ const mockChatApi = {
     folder?: string,
     projectId?: string | null,
     assistantId?: string | null,
+    connectionId?: string | null,
   ): Promise<Conversation> {
     const now = nowSeconds()
     const assistant = assistantId
@@ -549,6 +553,7 @@ const mockChatApi = {
       title: '新对话',
       provider_id: providerId?.trim() || snapshot?.provider_id || snapshot?.providerId || 'dev-provider',
       model: model?.trim() || snapshot?.model || 'dev-model',
+      ...(connectionId ? { connection_id: connectionId, connectionId } : {}),
       messages: [],
       active_skill_id: null,
       activeSkillId: null,
@@ -894,6 +899,7 @@ const mockChatApi = {
       projectId?: string | null
       providerId?: string
       model?: string
+      connectionId?: string | null
       activeSkillId?: string | null
       assistantId?: string | null
       knowledgeBaseIds?: string[]
@@ -926,6 +932,16 @@ const mockChatApi = {
         : conversations[index].projectId ?? conversations[index].project_id ?? null,
       provider_id: updates.providerId ?? conversations[index].provider_id,
       model: updates.model ?? conversations[index].model,
+      ...(updates.connectionId !== undefined || conversations[index].connection_id !== undefined || conversations[index].connectionId !== undefined
+        ? {
+            connection_id: updates.connectionId !== undefined
+              ? updates.connectionId || null
+              : conversations[index].connection_id ?? conversations[index].connectionId ?? null,
+            connectionId: updates.connectionId !== undefined
+              ? updates.connectionId || null
+              : conversations[index].connectionId ?? conversations[index].connection_id ?? null,
+          }
+        : {}),
       active_skill_id:
         updates.activeSkillId !== undefined
           ? updates.activeSkillId || null
@@ -1096,8 +1112,12 @@ const mockChatApi = {
     messageId: string,
     providerId: string,
     model: string,
+    connectionIdOrLegacyGroupId?: string | null,
     groupId?: string,
   ): Promise<Conversation> {
+    // Five-argument callers from older builds passed groupId in this slot.
+    const connectionId = groupId === undefined ? undefined : connectionIdOrLegacyGroupId
+    const resolvedGroupId = groupId === undefined ? connectionIdOrLegacyGroupId ?? undefined : groupId
     const conversations = loadMockConversations()
     const index = conversations.findIndex((item) => item.id === conversationId)
     if (index < 0) throw new Error('Conversation not found')
@@ -1110,7 +1130,7 @@ const mockChatApi = {
       && conversation.messages.slice(messageIndex + 1).some((message) => message.role !== 'assistant')) {
       throw new Error('只能对最后一轮回答换模型')
     }
-    const resolvedGroup = target.group_id ?? target.groupId ?? groupId ?? `grp_dev_${crypto.randomUUID()}`
+    const resolvedGroup = target.group_id ?? target.groupId ?? resolvedGroupId ?? `grp_dev_${crypto.randomUUID()}`
     conversation.messages = conversation.messages.map((message, idx) => {
       if (idx < messageIndex) return message
       if (message.role !== 'assistant') return message
@@ -1132,6 +1152,7 @@ const mockChatApi = {
         group_id: resolvedGroup,
         provider_id: providerId,
         model,
+        ...(connectionId ? { connection_id: connectionId, connectionId } : {}),
       },
     ]
     conversation.group_selections = {
@@ -1571,11 +1592,12 @@ export function chatApiFor(view?: EnvironmentView) {
     projectId?: string | null,
     assistantId?: string | null,
     setId?: string | null,
+    connectionId?: string | null,
   ): Promise<Conversation> {
-    if (!isTauriRuntime()) return mockChatApi.createConversation(providerId, model, folder, projectId, assistantId)
+    if (!isTauriRuntime()) return mockChatApi.createConversation(providerId, model, folder, projectId, assistantId, connectionId)
     const result = await invoke<{ success: boolean; conversation: Conversation }>(
       'chat_create_conversation',
-      { providerId, model, folder, projectId, setId, assistantId }
+      { providerId, model, folder, projectId, setId, assistantId, connectionId }
     )
     if (!result.success) {
       throw new Error('Failed to create conversation')
@@ -1590,11 +1612,12 @@ export function chatApiFor(view?: EnvironmentView) {
     providerId?: string,
     model?: string,
     projectId?: string | null,
+    connectionId?: string | null,
   ): Promise<Conversation> {
-    if (!isTauriRuntime()) return mockChatApi.createConversation(providerId, model, undefined, projectId, null)
+    if (!isTauriRuntime()) return mockChatApi.createConversation(providerId, model, undefined, projectId, null, connectionId)
     const result = await invoke<{ success: boolean; conversation: Conversation }>(
       'chat_import_external_conversation',
-      { messages, attachments: attachmentPaths, providerId, model, projectId },
+      { messages, attachments: attachmentPaths, providerId, model, projectId, connectionId },
     )
     if (!result.success) {
       throw new Error('Failed to import external conversation')
@@ -1607,14 +1630,15 @@ export function chatApiFor(view?: EnvironmentView) {
     providerId?: string,
     model?: string,
     projectId?: string | null,
+    connectionId?: string | null,
   ): Promise<Conversation> {
     if (!isTauriRuntime()) {
       // dev 浏览器无后端 LLM,搭建流程只在 Tauri 内真正可用;这里仅返回一个占位会话。
-      return mockChatApi.createConversation(providerId, model, undefined, projectId, null)
+      return mockChatApi.createConversation(providerId, model, undefined, projectId, null, connectionId)
     }
     const result = await invoke<{ success: boolean; conversation: Conversation }>(
       'chat_create_builder_conversation',
-      { providerId, model, projectId }
+      { providerId, model, projectId, connectionId }
     )
     if (!result.success) {
       throw new Error('Failed to create builder conversation')
@@ -2020,6 +2044,7 @@ export function chatApiFor(view?: EnvironmentView) {
       setId?: string | null
       providerId?: string
       model?: string
+      connectionId?: string | null
       activeSkillId?: string | null
       assistantId?: string | null
       knowledgeBaseIds?: string[]
@@ -2049,6 +2074,7 @@ export function chatApiFor(view?: EnvironmentView) {
         setId: hasSetUpdate ? updates.setId ?? '' : undefined,
         providerId: updates.providerId,
         model: updates.model,
+        connectionId: updates.connectionId,
         activeSkillId: updates.activeSkillId,
         assistantId: updates.assistantId,
         knowledgeBaseIds: updates.knowledgeBaseIds,
@@ -2232,10 +2258,11 @@ export function chatApiFor(view?: EnvironmentView) {
     messageId: string,
     providerId: string,
     model: string,
+    connectionIdOrLegacyGroupId?: string | null,
     groupId?: string,
   ): Promise<Conversation> {
     if (!isTauriRuntime()) {
-      return mockChatApi.replyWithModel(conversationId, messageId, providerId, model, groupId)
+      return mockChatApi.replyWithModel(conversationId, messageId, providerId, model, connectionIdOrLegacyGroupId, groupId)
     }
     const result = await invoke<{
       success: boolean
@@ -2247,7 +2274,8 @@ export function chatApiFor(view?: EnvironmentView) {
       messageId,
       providerId,
       model,
-      groupId: groupId ?? null,
+      connectionId: (groupId === undefined ? null : connectionIdOrLegacyGroupId ?? null),
+      groupId: groupId ?? connectionIdOrLegacyGroupId ?? null,
     })
     if (!result.success || !result.conversation) {
       throw new Error(result.error || 'Failed to reply with model')

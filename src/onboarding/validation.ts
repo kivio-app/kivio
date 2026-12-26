@@ -1,30 +1,40 @@
-import { providerAuthenticationReady } from '../api/tauri'
-import type { Settings } from '../api/tauri'
+import { providerAuthenticationReady, type DefaultModelSelection, type ModelProvider, type Settings } from '../api/tauri'
+import { providerCatalogConnections, providerModelCandidates } from '../data/modelCatalog'
 import { isWebSearchConfigured } from '../settings/public/webSearch'
 
+/** 引导验证、默认候选与测试校验同一个尚未保存的连接来源。 */
+export function onboardingConnectionSources(provider: ModelProvider) {
+  if (!provider.request.oauth && provider.connections?.length) {
+    return providerCatalogConnections(provider).filter(connection =>
+      Boolean(connection.baseUrl?.trim() || provider.baseUrl.trim()),
+    )
+  }
+  return provider.baseUrl.trim() && providerAuthenticationReady(provider) ? [undefined] : []
+}
+
+export function onboardingModelCandidates(provider: ModelProvider, purpose?: 'chat') {
+  const sourceIds = new Set(onboardingConnectionSources(provider).map(connection => connection?.id))
+  return providerModelCandidates(provider, purpose).filter(candidate => sourceIds.has(candidate.connectionId))
+}
+
 export function providerHasUsableConfig(settings: Settings): boolean {
-  return settings.providers.some((provider) =>
-    provider.enabled !== false
-    && providerAuthenticationReady(provider)
-    && provider.enabledModels.length > 0,
-  )
+  return settings.providers.some(provider => onboardingModelCandidates(provider, 'chat').length > 0)
 }
 
 export function isProviderModelBindingUsable(
   settings: Settings,
   providerId: string,
   model: string,
+  connectionId?: string | null,
 ): boolean {
-  const id = providerId.trim()
-  const modelName = model.trim()
-  if (!id || !modelName) return false
+  const provider = settings.providers.find(item => item.id === providerId.trim())
+  return Boolean(provider && onboardingModelCandidates(provider, 'chat').some(candidate =>
+    candidate.model === model.trim() && (!connectionId || candidate.connectionId === connectionId),
+  ))
+}
 
-  const provider = settings.providers.find((item) => item.id === id)
-  if (!provider || provider.enabled === false) return false
-  if (!provider.baseUrl || provider.baseUrl.trim() === '') return false
-  if (!providerAuthenticationReady(provider)) return false
-  if (provider.enabledModels.length === 0) return false
-  return provider.enabledModels.includes(modelName)
+export function onboardingChatBinding(settings: Settings): DefaultModelSelection {
+  return settings.defaultModels?.chat ?? { providerId: settings.chatProviderId, model: settings.chatModel }
 }
 
 export function validateProviderStep(settings: Settings): { ok: boolean; reason?: string } {
@@ -32,9 +42,8 @@ export function validateProviderStep(settings: Settings): { ok: boolean; reason?
     return { ok: false, reason: 'no_provider' }
   }
 
-  const chatProviderId = (settings.defaultModels?.chat?.providerId || settings.chatProviderId || '').trim()
-  const chatModel = (settings.defaultModels?.chat?.model || settings.chatModel || '').trim()
-  if (!isProviderModelBindingUsable(settings, chatProviderId, chatModel)) {
+  const { providerId, model, connectionId } = onboardingChatBinding(settings)
+  if (!isProviderModelBindingUsable(settings, providerId, model, connectionId)) {
     return { ok: false, reason: 'missing_chat_model' }
   }
 

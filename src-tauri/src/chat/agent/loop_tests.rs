@@ -803,6 +803,9 @@ pub(crate) fn test_provider(base_url: &str) -> ModelProvider {
         request: Default::default(),
         active_key_index: 0,
         disabled_key_indices: Vec::new(),
+        enabled_models_configured: false,
+        model_info: Default::default(),
+        connections: Vec::new(),
     }
 }
 
@@ -851,6 +854,7 @@ pub(crate) fn test_run_config<'a>(state: &'a AppState, base_url: &str) -> AgentR
             generation: 1,
             provider: test_provider(base_url),
             model: "test-model".to_string(),
+            connection_id: None,
             history: Default::default(),
             tools: vec![native_read_file_tool()],
             blocked_tool_calls: Vec::new(),

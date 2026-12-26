@@ -3,7 +3,7 @@ export type MediaKind = "image" | "video";
 
 export type MediaStatus = "running" | "completed" | "failed" | "cancelled" | "interrupted";
 
-export type MediaRequest = { kind: MediaKind, providerId: string, model: string, prompt: string, aspectRatio: string, duration: number, referencePaths: Array<string>, };
+export type MediaRequest = { kind: MediaKind, providerId: string, model: string, connectionId?: string, prompt: string, aspectRatio: string, duration: number, referencePaths: Array<string>, };
 
 export type MediaOutput = { name: string, mimeType: string, preview: string, };
 

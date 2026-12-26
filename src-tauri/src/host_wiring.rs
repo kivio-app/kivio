@@ -250,7 +250,7 @@ impl kivio_chat_core::ChatCoreHost for KivioChatCoreHost {
         tool_calls: Vec<kivio_host_core::chat_types::ToolCallRecord>,
         segments: Vec<kivio_host_core::chat_types::ChatMessageSegment>,
         stream_outcome: Option<&str>,
-        group_meta: Option<(String, String, String)>,
+        group_meta: Option<(String, String, String, Option<String>)>,
     ) -> crate::chat::ChatMessage {
         crate::chat::commands::build_assistant_message(
             message_id,

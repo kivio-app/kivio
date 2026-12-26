@@ -132,6 +132,8 @@ pub(crate) struct SideAskStreamRequest {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    pub connection_id: Option<String>,
+    #[serde(default)]
     pub thinking_level: Option<String>,
     pub messages: Vec<SideAskTurnInput>,
 }
@@ -149,6 +151,8 @@ pub(crate) struct SideAskStreamResult {
     pub reasoning: String,
     pub provider_id: String,
     pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -170,6 +174,8 @@ struct SideAskStreamEvent {
     provider_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_id: Option<String>,
 }
 
 fn localize(language: &str, zh: &str, en: &str) -> String {
@@ -180,74 +186,74 @@ fn localize(language: &str, zh: &str, en: &str) -> String {
     }
 }
 
-fn is_usable_side_ask_model(provider: &ModelProvider, model: &str) -> bool {
-    !model.trim().is_empty() && !model_can_generate_images_directly(provider, model)
-}
-
-fn provider_selectable_models(provider: &ModelProvider) -> &[String] {
-    if !provider.enabled_models.is_empty() {
-        &provider.enabled_models
-    } else {
-        &provider.available_models
-    }
-}
-
 fn resolve_side_ask_model(
     settings: &Settings,
     explicit_provider_id: Option<&str>,
     explicit_model: Option<&str>,
+    explicit_connection_id: Option<&str>,
     session: Option<SessionModel<'_>>,
 ) -> Option<(ModelProvider, String)> {
-    let try_pair =
-        |provider_id: &str, model: &str, require_auth: bool| -> Option<(ModelProvider, String)> {
-            let pid = provider_id.trim();
-            let mid = model.trim();
-            if pid.is_empty() || mid.is_empty() {
-                return None;
-            }
-            let provider = settings.get_provider(pid)?;
-            if !provider.enabled || !is_usable_side_ask_model(provider, mid) {
-                return None;
-            }
-            if require_auth && !provider.authentication_ready() {
-                return None;
-            }
-            Some((provider.clone(), mid.to_string()))
-        };
-
+    let try_pair = |pid: &str, mid: &str, source: Option<&str>, require_auth: bool| {
+        let provider = settings.get_provider(pid.trim())?;
+        let (model, connection) = provider.chat_candidates().find(|(model, id)| {
+            *model == mid.trim() && source.is_none_or(|s| Some(s.trim()) == *id)
+        })?;
+        let routed = provider.resolve_connection_for_model_id(model, connection);
+        if !routed.enabled
+            || (require_auth && !routed.authentication_ready())
+            || model_can_generate_images_directly(&routed, model)
+        {
+            return None;
+        }
+        Some((routed, model.to_owned()))
+    };
+    let explicit = explicit_connection_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if let (Some(pid), Some(mid)) = (
-        explicit_provider_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        explicit_model.map(str::trim).filter(|s| !s.is_empty()),
+        explicit_provider_id.filter(|s| !s.trim().is_empty()),
+        explicit_model.filter(|s| !s.trim().is_empty()),
     ) {
-        // Keep the request on the displayed model, including authentication errors.
-        return try_pair(pid, mid, false);
+        // 明确选择的模型、会话或默认来源失效时不能改用另一个同名来源。
+        return try_pair(pid, mid, explicit, false);
     }
-
-    // 自动回退链先找已启用且认证就绪的模型，避免命中未配 Key 的启用服务商而阻断后续可用服务商。
-    let (default_pid, default_model) = settings.effective_chat_model();
+    if explicit.is_some() {
+        return None;
+    }
+    let default = settings.effective_chat_model_selection();
     for require_auth in [true, false] {
         if let Some(sess) = session {
-            if let Some(found) = try_pair(sess.provider_id, sess.model, require_auth) {
-                return Some(found);
+            let found = try_pair(
+                sess.provider_id,
+                sess.model,
+                sess.connection_id,
+                require_auth && sess.connection_id.is_none(),
+            );
+            if found.is_some() || sess.connection_id.is_some() {
+                return found;
             }
         }
-        if let Some(found) = try_pair(&default_pid, &default_model, require_auth) {
-            return Some(found);
+        let source = default.connection_id.as_deref();
+        let found = try_pair(
+            &default.provider_id,
+            &default.model,
+            source,
+            require_auth && source.is_none(),
+        );
+        if found.is_some() || source.is_some() {
+            return found;
         }
         for provider in &settings.providers {
-            if !provider.enabled || (require_auth && !provider.authentication_ready()) {
+            if require_auth && !provider.authentication_ready() {
                 continue;
             }
-            for model in provider_selectable_models(provider) {
-                if is_usable_side_ask_model(provider, model) {
-                    return Some((provider.clone(), model.clone()));
+            if let Some((model, source)) = provider.chat_candidates().next() {
+                if let Some(found) = try_pair(&provider.id, model, source, require_auth) {
+                    return Some(found);
                 }
             }
         }
     }
-
     None
 }
 
@@ -570,6 +576,7 @@ impl<F: FnMut(SideAskStreamEvent) + Send> StreamSink for SideAskStreamSink<F> {
                     full: None,
                     reasoning: None,
                     error: None,
+                    connection_id: None,
                     provider_id: None,
                     model: None,
                 });
@@ -587,6 +594,7 @@ impl<F: FnMut(SideAskStreamEvent) + Send> StreamSink for SideAskStreamSink<F> {
                     full: None,
                     reasoning: None,
                     error: None,
+                    connection_id: None,
                     provider_id: None,
                     model: None,
                 });
@@ -610,6 +618,7 @@ async fn run_side_ask_stream_with_emitter<F>(
     conversation_context: &str,
     explicit_provider_id: Option<&str>,
     explicit_model: Option<&str>,
+    explicit_connection_id: Option<&str>,
     requested_thinking_level: Option<&str>,
     turns: &[SideAskTurnInput],
     existing_cancel: Option<SideAskCancelHandle>,
@@ -635,6 +644,7 @@ where
             full: Some(String::new()),
             reasoning: Some(String::new()),
             error: None,
+            connection_id: None,
             provider_id: None,
             model: None,
         });
@@ -643,6 +653,7 @@ where
             reason: "cancelled".to_string(),
             content: String::new(),
             reasoning: String::new(),
+            connection_id: None,
             provider_id: String::new(),
             model: String::new(),
         });
@@ -664,9 +675,13 @@ where
         ));
     }
 
-    let Some((provider, model)) =
-        resolve_side_ask_model(settings, explicit_provider_id, explicit_model, session)
-    else {
+    let Some((provider, model)) = resolve_side_ask_model(
+        settings,
+        explicit_provider_id,
+        explicit_model,
+        explicit_connection_id,
+        session,
+    ) else {
         return Err(localize(
             &language,
             "未找到可用模型，请先在模型设置里配置",
@@ -674,6 +689,7 @@ where
         ));
     };
 
+    let connection_id = provider.connections.first().map(|c| c.id.clone());
     provider.require_authentication(|| {
         localize(
             &language,
@@ -759,6 +775,7 @@ where
                 full: Some(full_text.clone()),
                 reasoning: Some(reasoning_text.clone()),
                 error: None,
+                connection_id: connection_id.clone(),
                 provider_id: Some(provider.id.clone()),
                 model: Some(model.clone()),
             });
@@ -767,6 +784,7 @@ where
                 reason: reason.to_string(),
                 content: full_text,
                 reasoning: reasoning_text,
+                connection_id: connection_id.clone(),
                 provider_id: provider.id,
                 model,
             })
@@ -780,6 +798,7 @@ where
                 full: Some(full_text.clone()),
                 reasoning: Some(reasoning_text.clone()),
                 error: None,
+                connection_id: connection_id.clone(),
                 provider_id: Some(provider.id.clone()),
                 model: Some(model.clone()),
             });
@@ -788,6 +807,7 @@ where
                 reason: "cancelled".to_string(),
                 content: full_text,
                 reasoning: reasoning_text,
+                connection_id: connection_id.clone(),
                 provider_id: provider.id,
                 model,
             })
@@ -806,6 +826,7 @@ where
                 full: Some(full_text),
                 reasoning: Some(reasoning_text),
                 error: Some(err_msg.clone()),
+                connection_id: connection_id.clone(),
                 provider_id: Some(provider.id),
                 model: Some(model),
             });
@@ -825,7 +846,7 @@ pub(crate) async fn chat_side_ask_stream(
     let settings = state.settings_read().clone();
     let language = crate::settings::resolve_chat_language(&settings);
     let mut conversation_context = String::new();
-    let mut session_owned: Option<(String, String)> = None;
+    let mut session_owned: Option<(String, String, Option<String>)> = None;
 
     let has_explicit_model = request
         .provider_id
@@ -875,7 +896,11 @@ pub(crate) async fn chat_side_ask_stream(
                     );
                 }
                 if !snapshot.provider_id.trim().is_empty() && !snapshot.model.trim().is_empty() {
-                    session_owned = Some((snapshot.provider_id.clone(), snapshot.model.clone()));
+                    session_owned = Some((
+                        snapshot.provider_id.clone(),
+                        snapshot.model.clone(),
+                        snapshot.connection_id.clone(),
+                    ));
                 }
             }
         }
@@ -883,7 +908,11 @@ pub(crate) async fn chat_side_ask_stream(
 
     let session = session_owned
         .as_ref()
-        .map(|(provider_id, model)| SessionModel { provider_id, model });
+        .map(|(provider_id, model, connection_id)| SessionModel {
+            provider_id,
+            model,
+            connection_id: connection_id.as_deref(),
+        });
     let conversation_id = request.conversation_id.unwrap_or_default();
 
     run_side_ask_stream_with_emitter(
@@ -895,6 +924,7 @@ pub(crate) async fn chat_side_ask_stream(
         &conversation_context,
         request.provider_id.as_deref(),
         request.model.as_deref(),
+        request.connection_id.as_deref(),
         request.thinking_level.as_deref(),
         &request.messages,
         Some(cancel_handle),
@@ -949,6 +979,7 @@ mod tests {
             group_id: None,
             provider_id: None,
             model: None,
+            connection_id: None,
             timestamp: 1,
             degraded: None,
         }
@@ -1005,14 +1036,19 @@ mod tests {
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                 .expect("set read timeout");
             let mut reader = BufReader::new(&mut stream);
+            let mut used_b = false;
             let mut content_length = None;
             let mut line = String::new();
             while reader.read_line(&mut line).expect("read header") > 0 && line != "\r\n" {
+                used_b |= line
+                    .trim()
+                    .eq_ignore_ascii_case("authorization: Bearer fixture-b");
                 if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                     content_length = Some(value.trim().parse().expect("valid content length"));
                 }
                 line.clear();
             }
+            assert!(used_b);
             let mut request = vec![0; content_length.expect("content length")];
             reader.read_exact(&mut request).expect("read request body");
             let body = concat!(
@@ -1045,6 +1081,7 @@ mod tests {
             model_overrides: HashMap::from([(
                 "side-model".into(),
                 crate::settings::ModelInfo {
+                    supports_chat: Some(true),
                     reasoning_efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
                     ..Default::default()
                 },
@@ -1053,7 +1090,19 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
+        settings.providers[0].connections = ["a", "b"]
+            .into_iter()
+            .map(|id| crate::settings::ProviderConnection {
+                id: id.into(),
+                api_key: format!("fixture-{id}"),
+                enabled_models: vec!["side-model".into()],
+                ..Default::default()
+            })
+            .collect();
         settings.default_models.chat.provider_id = "mock-p".to_string();
         settings.default_models.chat.model = "mock-model".to_string();
 
@@ -1077,6 +1126,7 @@ mod tests {
             "助手：以上目录本身均已保留空文件夹结构。",
             Some("mock-p"),
             Some("side-model"),
+            Some("b"),
             Some("medium"),
             &turns,
             None,
@@ -1089,6 +1139,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
 
         assert_eq!(result.reason, "done");
+        assert_eq!(result.connection_id.as_deref(), Some("b"));
+        assert_eq!(events.last().unwrap().connection_id.as_deref(), Some("b"));
         assert_eq!(request["model"], "side-model");
         assert_eq!(request["reasoning_effort"], "medium");
         assert_eq!(result.content, "Hello side ask!");
@@ -1174,6 +1226,32 @@ mod tests {
     }
 
     #[test]
+    fn side_ask_never_rebinds_an_explicit_source_or_refills_an_empty_selection() {
+        let mut settings = Settings::default();
+        settings.providers.push(serde_json::from_value(serde_json::json!({"id":"p","name":"P","baseUrl":"https://example.org", "connections":[
+            {"id":"a","availableModels":["gpt-4o", "text-embedding-3-small", "unconfirmed-xyz"]},
+            {"id":"b","enabled":false,"enabledModels":["gpt-4o"]}
+        ]})).unwrap());
+        assert!(
+            resolve_side_ask_model(&settings, Some("p"), Some("gpt-4o"), Some("b"), None).is_none()
+        );
+        let session = SessionModel {
+            provider_id: "p",
+            model: "gpt-4o",
+            connection_id: Some("deleted"),
+        };
+        assert!(resolve_side_ask_model(&settings, None, None, None, Some(session)).is_none());
+        assert_eq!(
+            resolve_side_ask_model(&settings, None, None, None, None)
+                .unwrap()
+                .1,
+            "gpt-4o"
+        );
+        settings.providers[0].connections[0].enabled_models_configured = true;
+        assert!(resolve_side_ask_model(&settings, None, None, None, None).is_none());
+    }
+
+    #[test]
     fn resolve_side_ask_model_skips_disabled_provider() {
         let mut settings = Settings::default();
         settings.providers.push(ModelProvider {
@@ -1191,6 +1269,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         settings.providers.push(ModelProvider {
             id: "enabled-p".to_string(),
@@ -1202,19 +1283,31 @@ mod tests {
             enabled_models: vec!["m2".to_string()],
             api_format: "openai".to_string(),
             enabled: true,
-            model_overrides: HashMap::new(),
+            model_overrides: HashMap::from([(
+                "m2".into(),
+                crate::settings::ModelInfo {
+                    supports_chat: Some(true),
+                    ..Default::default()
+                },
+            )]),
             compress_request_body: false,
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
 
-        assert!(resolve_side_ask_model(&settings, Some("disabled-p"), Some("m1"), None).is_none());
+        assert!(
+            resolve_side_ask_model(&settings, Some("disabled-p"), Some("m1"), None, None).is_none()
+        );
         let session = SessionModel {
             provider_id: "disabled-p",
             model: "m1",
+            connection_id: None,
         };
-        let resolved = resolve_side_ask_model(&settings, None, None, Some(session))
+        let resolved = resolve_side_ask_model(&settings, None, None, None, Some(session))
             .expect("should fall back to enabled provider");
         assert_eq!(resolved.0.id, "enabled-p");
         assert_eq!(resolved.1, "m2");
@@ -1301,11 +1394,20 @@ mod tests {
             enabled_models: vec!["m-unauth".to_string()],
             api_format: "openai".to_string(),
             enabled: true,
-            model_overrides: HashMap::new(),
+            model_overrides: HashMap::from([(
+                "m-unauth".into(),
+                crate::settings::ModelInfo {
+                    supports_chat: Some(true),
+                    ..Default::default()
+                },
+            )]),
             compress_request_body: false,
             request: unauth_oauth,
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         settings.providers.push(ModelProvider {
             id: "avail-only-p".to_string(),
@@ -1317,14 +1419,23 @@ mod tests {
             enabled_models: Vec::new(),
             api_format: "openai".to_string(),
             enabled: true,
-            model_overrides: HashMap::new(),
+            model_overrides: HashMap::from([(
+                "m-avail".into(),
+                crate::settings::ModelInfo {
+                    supports_chat: Some(true),
+                    ..Default::default()
+                },
+            )]),
             compress_request_body: false,
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
 
-        let resolved = resolve_side_ask_model(&settings, None, None, None)
+        let resolved = resolve_side_ask_model(&settings, None, None, None, None)
             .expect("should skip unauthenticated provider and pick available_models fallback");
         assert_eq!(resolved.0.id, "avail-only-p");
         assert_eq!(resolved.1, "m-avail");
@@ -1417,11 +1528,20 @@ mod tests {
             enabled_models: vec!["mock-model".to_string()],
             api_format: "openai".to_string(),
             enabled: true,
-            model_overrides: HashMap::new(),
+            model_overrides: HashMap::from([(
+                "mock-model".into(),
+                crate::settings::ModelInfo {
+                    supports_chat: Some(true),
+                    ..Default::default()
+                },
+            )]),
             compress_request_body: false,
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
         settings.default_models.chat.provider_id = "mock-p".to_string();
         settings.default_models.chat.model = "mock-model".to_string();
@@ -1443,6 +1563,7 @@ mod tests {
             "conv-1",
             None,
             "",
+            None,
             None,
             None,
             None,

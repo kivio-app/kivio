@@ -4,7 +4,7 @@ import type { ComponentProps } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { ScreenshotTranslationSettings } from './ScreenshotTranslationSettings'
 import { makeProvider, makeSettings } from './tabs/testFixtures'
-import type { ReplaceTranslationPackStatus } from '../api/tauri'
+import { api, type ReplaceTranslationPackStatus } from '../api/tauri'
 import { i18n } from '../components/i18n'
 
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }))
@@ -57,7 +57,14 @@ describe('ScreenshotTranslationSettings', () => {
 
   it('saves effort beside the selected model and clears it when changing models', async () => {
     const onUpdate = vi.fn()
-    const settings = makeSettings({ providers: [makeProvider()] })
+    const model = 'gpt-4o'
+    const first = {
+      id: 'key-a', label: '账号 A', apiKey: '', enabled: true, apiFormat: 'openai_chat' as const,
+      availableModels: [model], enabledModels: [model],
+    }
+    const second = { ...first, id: 'key-b', label: '账号 B', apiFormat: 'gemini' as const }
+    const settings = makeSettings({ providers: [makeProvider({ connections: [first, second] })] })
+    settings.screenshotTranslation.connectionId = second.id
     render(<ScreenshotTranslationSettings
       settings={settings}
       isMac={false}
@@ -80,12 +87,13 @@ describe('ScreenshotTranslationSettings', () => {
     expect(screen.queryByText(i18n.zh.screenshotTranslationThinking)).toBeNull()
     expect(screen.queryByText(i18n.zh.screenshotTranslationStream)).toBeNull()
     await userEvent.click(await screen.findByRole('button', { name: i18n.zh.reasoningEffort }))
+    expect(api.thinkingCapabilitiesForModel).toHaveBeenLastCalledWith(model, 'p1', second.id)
     await userEvent.click(screen.getByRole('option', { name: 'high' }))
     expect(onUpdate).toHaveBeenCalledWith({ thinkingLevel: 'high' })
     const modelButton = screen.getByRole('button', { name: i18n.zh.sectionModel })
-    expect(modelButton).toHaveTextContent(/gpt-4o/)
+    expect(modelButton).toHaveTextContent(/账号 B.*gpt-4o/i)
     await userEvent.click(modelButton)
-    await userEvent.click(screen.getByRole('option', { name: /gpt-4o/ }))
-    expect(onUpdate).toHaveBeenLastCalledWith({ providerId: 'p1', model: 'gpt-4o', thinkingLevel: '' })
+    await userEvent.click(screen.getByRole('option', { name: /账号 A.*gpt-4o/i }))
+    expect(onUpdate).toHaveBeenLastCalledWith({ providerId: 'p1', model, connectionId: first.id, thinkingLevel: '' })
   })
 })

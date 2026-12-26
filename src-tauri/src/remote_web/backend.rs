@@ -662,7 +662,9 @@ async fn dispatch_direct_rust_command(
             ok_result(
                 crate::provider_oauth::usage::provider_oauth_usage(
                     state,
-                    req_arg(&args, "provider", "provider")?,
+                    opt_arg(&args, "provider", "provider")?,
+                    opt_arg(&args, "providerId", "provider_id")?,
+                    opt_arg(&args, "connectionId", "connection_id")?,
                 )
                 .await,
             )
@@ -969,22 +971,26 @@ async fn dispatch_direct_rust_command(
         ),
         "chat_create_conversation" => {
             let state = app.state::<crate::state::AppState>();
+            let provider_id = opt_arg(&args, "providerId", "provider_id")?;
+            let model = opt_arg(&args, "model", "model")?;
+            let connection_id = opt_arg(&args, "connectionId", "connection_id")?;
+            let created = crate::chat::commands::catalog::create_with_reserved_id(
+                &app,
+                state.inner(),
+                provider_id,
+                model,
+                opt_arg(&args, "folder", "folder")?,
+                opt_arg(&args, "projectId", "project_id")?,
+                opt_arg(&args, "setId", "set_id")?,
+                opt_arg(&args, "assistantId", "assistant_id")?,
+                true,
+                None,
+                reserved_creation_id,
+                connection_id,
+            )
+            .await;
             ok_result(
-                crate::chat::commands::catalog::create_with_reserved_id(
-                    &app,
-                    state.inner(),
-                    opt_arg(&args, "providerId", "provider_id")?,
-                    opt_arg(&args, "model", "model")?,
-                    opt_arg(&args, "folder", "folder")?,
-                    opt_arg(&args, "projectId", "project_id")?,
-                    opt_arg(&args, "setId", "set_id")?,
-                    opt_arg(&args, "assistantId", "assistant_id")?,
-                    true,
-                    None,
-                    reserved_creation_id,
-                )
-                .await
-                .map(|conversation| json!({"success": true, "conversation": conversation})),
+                created.map(|conversation| json!({"success": true, "conversation": conversation})),
             )
         }
         "chat_get_delegated_task" => {
@@ -1238,6 +1244,7 @@ async fn dispatch_direct_rust_command(
                     opt_arg(&args, "setId", "set_id")?,
                     opt_arg(&args, "providerId", "provider_id")?,
                     opt_arg(&args, "model", "model")?,
+                    opt_arg(&args, "connectionId", "connection_id")?,
                     opt_arg(&args, "activeSkillId", "active_skill_id")?,
                     opt_arg(&args, "assistantId", "assistant_id")?,
                     opt_arg(&args, "knowledgeBaseIds", "knowledge_base_ids")?,
@@ -1303,6 +1310,7 @@ async fn dispatch_direct_rust_command(
                     state,
                     req_arg(&args, "model", "model")?,
                     opt_arg(&args, "providerId", "provider_id")?,
+                    opt_arg(&args, "connectionId", "connection_id")?,
                 ),
             )
         }
@@ -1373,6 +1381,7 @@ async fn dispatch_direct_rust_command(
                     req_arg(&args, "messageId", "message_id")?,
                     req_arg(&args, "providerId", "provider_id")?,
                     req_arg(&args, "model", "model")?,
+                    opt_arg(&args, "connectionId", "connection_id")?,
                     opt_arg(&args, "groupId", "group_id")?,
                 )
                 .await,

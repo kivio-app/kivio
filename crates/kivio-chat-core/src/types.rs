@@ -124,6 +124,10 @@ pub struct ChatMessage {
     /// 该 assistant 实际所用 model。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Stable provider connection identity used for this assistant answer.
+    /// Legacy messages omit this field and fall back to the conversation/model binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     pub timestamp: i64,
 }
 
@@ -206,6 +210,10 @@ pub struct Conversation {
     pub title: String,
     pub provider_id: String,
     pub model: String,
+    /// Stable provider connection identity for the conversation's primary model.
+    /// Legacy conversation files omit this field and use the first matching connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
     pub active_skill_id: Option<String>,

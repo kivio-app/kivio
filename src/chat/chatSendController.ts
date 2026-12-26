@@ -150,7 +150,7 @@ export function createChatSendController({
           optimistic: { content, attachments },
           group: fanOut ? {
             groupId: `grp-local-${startedAt}`,
-            arms: replyArms.map((ref) => ({ providerId: ref.provider_id, model: ref.model })),
+            arms: replyArms.map((ref) => ({ providerId: ref.provider_id, model: ref.model, connectionId: ref.connection_id ?? ref.connectionId })),
           } : undefined,
         })
         if (!lease) return reject(new Error('该对话正在生成中，请稍后再试'), conversation.id)

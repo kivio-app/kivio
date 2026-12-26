@@ -6,7 +6,7 @@ use super::{
     ModelFuture, ModelUsage, StreamSink,
 };
 use super::{ModelTransport, ProviderConfig};
-use crate::api::{send_model_with_failover, with_chat_request_timeout};
+use crate::api::with_chat_request_timeout;
 use crate::usage::{
     chat_usage_source_for_label, error_kind_from_message, operation_from_label, UsageRecordInput,
 };
@@ -62,6 +62,9 @@ impl OpenAiChatProvider<'_> {
         let body = self.request_body(request, stream);
         let result = self.post_chat(request, &body, stream, label).await;
         if let Err(ref err) = result {
+            if super::is_client_or_group_restriction(&err.message) {
+                return result;
+            }
             let mut learned = false;
             // key 被拒：key 与 24h 一并消失（24h 只跟 key 一起发）。
             if body.get("prompt_cache_key").is_some()
@@ -106,13 +109,8 @@ impl OpenAiChatProvider<'_> {
         if self.config.opencode_free && !crate::opencode_free::is_free_model(&request.model) {
             return Err("OpenCode Free only supports free models; refresh the model list".into());
         }
-        send_model_with_failover(
-            self.transport.runtime,
-            label,
-            self.transport.retry_attempts,
-            self.config.id,
-            self.config.api_keys,
-            |key| {
+        self.transport
+            .send(self.config, label, |key| {
                 let req = self.transport.client.post(self.chat_completions_url());
                 let req = crate::provider_request::apply_api_key_auth(
                     req,
@@ -134,9 +132,8 @@ impl OpenAiChatProvider<'_> {
                     with_chat_request_timeout(req)
                 };
                 req.send()
-            },
-        )
-        .await
+            })
+            .await
     }
 
     async fn generate_inner(&self, request: GenerateRequest) -> Result<GenerateOutput, ModelError> {
@@ -147,6 +144,7 @@ impl OpenAiChatProvider<'_> {
             .send_chat_body(&request, false, &label)
             .await
             .map_err(|err| {
+                let err = super::error::normalize_client_restriction(err);
                 self.record_usage_failure(
                     &request,
                     &label,
@@ -195,7 +193,8 @@ impl OpenAiChatProvider<'_> {
             );
             ModelError::new(message)
         })?;
-        let mut output = output_from_chat_completion(&value, &raw, &label)?;
+        let mut output = output_from_chat_completion(&value, &raw, &label)
+            .map_err(super::error::normalize_client_restriction)?;
         kivio_agent_sdk::model::openai::bind_output_provenance(
             &mut output,
             &request.model,
@@ -234,6 +233,7 @@ impl OpenAiChatProvider<'_> {
             .send_chat_body(&request, true, &label)
             .await
             .map_err(|err| {
+                let err = super::error::normalize_client_restriction(err);
                 self.record_usage_failure(
                     &request,
                     &label,
@@ -255,6 +255,7 @@ impl OpenAiChatProvider<'_> {
         let mut output = kivio_agent_sdk::model::openai::decode_chat_stream(response, sink, &label)
             .await
             .map_err(|err| {
+                let err = super::error::normalize_client_restriction(err);
                 self.record_usage_failure(
                     &request,
                     &label,
@@ -297,9 +298,11 @@ impl OpenAiChatProvider<'_> {
     }
 
     fn chat_completions_url(&self) -> String {
-        format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
+        crate::provider_request::model_generation_url(
+            kivio_host_core::settings::ProviderApiFormat::OpenAiChat,
+            self.config.base_url,
+            "",
+            false,
         )
     }
 
@@ -489,8 +492,9 @@ impl OpenAiChatProvider<'_> {
             .usage_operation
             .clone()
             .unwrap_or_else(|| operation_from_label(label));
+        let provider = self.transport.usage_provider(self.config.source);
         (self.transport.record_usage)(UsageRecordInput {
-            provider: self.config.source,
+            provider: &provider,
             model: &request.model,
             source: &source,
             operation: &operation,
@@ -526,8 +530,9 @@ impl OpenAiChatProvider<'_> {
             .usage_operation
             .clone()
             .unwrap_or_else(|| operation_from_label(label));
+        let provider = self.transport.usage_provider(self.config.source);
         (self.transport.record_usage)(UsageRecordInput {
-            provider: self.config.source,
+            provider: &provider,
             model: &request.model,
             source: &source,
             operation: &operation,
@@ -599,6 +604,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = OpenAiChatProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -652,6 +660,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = OpenAiChatProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -796,6 +807,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = OpenAiChatProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -869,6 +883,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = OpenAiChatProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -926,6 +943,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = OpenAiChatProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -979,6 +999,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = OpenAiChatProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -1043,6 +1066,9 @@ mod tests {
                 request: Default::default(),
                 active_key_index: 0,
                 disabled_key_indices: Vec::new(),
+                connections: Vec::new(),
+                enabled_models_configured: false,
+                model_info: Default::default(),
             };
             let adapter = OpenAiChatProvider::new(
                 ModelTransport::for_test(&state, &provider),
@@ -1105,6 +1131,9 @@ mod tests {
                 },
                 active_key_index: 0,
                 disabled_key_indices: Vec::new(),
+                connections: Vec::new(),
+                enabled_models_configured: false,
+                model_info: Default::default(),
             };
             let adapter = OpenAiChatProvider::new(
                 ModelTransport::for_test(&state, &provider),
@@ -1161,6 +1190,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         assert_eq!(p.request.prompt_cache_retention, "short");
         assert!(p.prompt_caching_enabled());

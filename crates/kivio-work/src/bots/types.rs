@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use crate::scheduled_tasks::types::{ScheduleRule, TaskPrecheck};
 use kivio_chat_core::types::AgentRuntimeConfig;
+use kivio_host_core::settings::{ModelSelection, SessionModel, Settings};
 
 pub const BOT_KICKOFF_PREFIX: &str = "[Kivio Bot: first-run setup]";
 
@@ -36,7 +37,7 @@ impl Default for BotAvatar {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRuntimeSelection {
-    /// None = follow global chat default runtime/model; Some = pinned runtime for this Bot.
+    /// 是否跟随全局聊天代理和模型。
     #[serde(default)]
     pub follow_default: bool,
     #[serde(default)]
@@ -45,8 +46,76 @@ pub struct BotRuntimeSelection {
     pub provider_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// 固定模型的连接标识。旧配置省略时沿用服务商和模型的默认路由。
+    #[serde(default)]
+    pub connection_id: Option<String>,
     #[serde(default)]
     pub thinking_level: Option<String>,
+}
+
+impl BotRuntimeSelection {
+    pub(crate) fn pinned_builtin_model(&self) -> Option<SessionModel<'_>> {
+        if self.follow_default || self.agent_runtime.is_external() {
+            return None;
+        }
+        Some(SessionModel {
+            provider_id: selection_text(&self.provider_id)?,
+            model: selection_text(&self.model)?,
+            connection_id: selection_text(&self.connection_id),
+        })
+    }
+
+    pub fn effective_builtin_model(&self, settings: &Settings) -> ModelSelection {
+        let mut selection = settings.effective_chat_model_selection();
+        if self.follow_default || self.agent_runtime.is_external() {
+            return selection;
+        }
+        let provider_id = selection_text(&self.provider_id);
+        let model = selection_text(&self.model);
+        if provider_id.is_some() || model.is_some() {
+            // 兼容旧 Bot 中仅填服务商或模型的配置。显式来源只随完整选择使用。
+            if let Some(provider_id) = provider_id {
+                selection.provider_id = provider_id.to_owned();
+            }
+            if let Some(model) = model {
+                selection.model = model.to_owned();
+            }
+            selection.connection_id = self
+                .pinned_builtin_model()
+                .and_then(|model| model.connection_id.map(str::to_owned));
+        }
+        selection
+    }
+
+    pub fn validate_model_source(&self, settings: &Settings) -> Result<(), String> {
+        if self.follow_default || self.agent_runtime.is_external() {
+            return Ok(());
+        }
+        let Some(connection_id) = selection_text(&self.connection_id) else {
+            return Ok(());
+        };
+        let selection = self
+            .pinned_builtin_model()
+            .ok_or("Bot 连接来源需要同时指定服务商和模型")?;
+        let provider = settings
+            .get_provider(selection.provider_id)
+            .filter(|provider| provider.enabled)
+            .ok_or("Bot 选择的服务商不存在或已停用")?;
+        if provider
+            .connection_for_model_id(selection.model, connection_id)
+            .is_none()
+        {
+            return Err("Bot 选择的连接不存在、已停用或未提供该模型".into());
+        }
+        Ok(())
+    }
+}
+
+fn selection_text(value: &Option<String>) -> Option<&str> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
 }
 
 impl Default for BotRuntimeSelection {
@@ -56,6 +125,7 @@ impl Default for BotRuntimeSelection {
             agent_runtime: AgentRuntimeConfig::default(),
             provider_id: None,
             model: None,
+            connection_id: None,
             thinking_level: None,
         }
     }

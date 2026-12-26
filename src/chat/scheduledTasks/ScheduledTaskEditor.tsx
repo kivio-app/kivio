@@ -35,6 +35,7 @@ import { confirmDialog } from '../../components/dialogQueue'
 import { useLang, useT } from '../../components/i18n'
 import { Input, SearchInput, Select, TextArea, Toggle } from '../../settings/public/controls'
 import { chatApi, normalizeAgentRuntime } from '../api'
+import { conversationConnectionId } from '../conversationFields'
 import { useClampedMenuPosition } from '../useClampedMenuPosition'
 import { usePopoverMenu } from '../usePopoverMenu'
 import { BuiltinModelSelectField, BuiltinThinkingSelectField } from '../RuntimeConfigFields'
@@ -120,7 +121,7 @@ function parseIntervalMinutes(value: string, unit: string): number | null {
 
 type ConversationChoice = Pick<
   ConversationListItem,
-  'id' | 'title' | 'project_id' | 'projectId' | 'folder' | 'updated_at' | 'agent_runtime' | 'agentRuntime' | 'provider_id' | 'model'
+  'id' | 'title' | 'project_id' | 'projectId' | 'folder' | 'updated_at' | 'agent_runtime' | 'agentRuntime' | 'provider_id' | 'model' | 'connection_id'
 >
 
 export type RegisterTaskLeaveGuard = (guard: (() => Promise<boolean>) | null) => void
@@ -351,6 +352,7 @@ export function ScheduledTaskEditor({ task, template, onClose, onSaved, initialT
   const [enabled, setEnabled] = useState(task?.enabled ?? true)
   const [providerIdOverride, setProviderIdOverride] = useState<string | null>(task?.providerIdOverride ?? null)
   const [modelOverride, setModelOverride] = useState<string | null>(task?.modelOverride ?? null)
+  const [connectionIdOverride, setConnectionIdOverride] = useState<string | null>(task?.connectionIdOverride ?? null)
   const [thinkingLevelOverride, setThinkingLevelOverride] = useState<ThinkingLevel | null>(
     (task?.thinkingLevelOverride as ThinkingLevel | null) ?? null,
   )
@@ -382,6 +384,7 @@ export function ScheduledTaskEditor({ task, template, onClose, onSaved, initialT
     precheck: normalizedPrecheck,
     providerIdOverride,
     modelOverride,
+    connectionIdOverride,
     thinkingLevelOverride,
     silentOnNoChange,
     target,
@@ -447,8 +450,22 @@ export function ScheduledTaskEditor({ task, template, onClose, onSaved, initialT
     if (!conversationId) return
     let cancelled = false
     void chatApi.getConversationSummaries([conversationId])
-      .then(([conversation]) => {
-        if (!cancelled) setSelectedConversation(conversation ?? { id: conversationId, title: t.chatSchedulesDeletedConversation, updated_at: 0 })
+      .then(async ([conversation]) => {
+        if (cancelled) return
+        setSelectedConversation(conversation ?? {
+          id: conversationId, title: t.chatSchedulesDeletedConversation, updated_at: 0, provider_id: '', model: '',
+        })
+        if (!conversation?.model || normalizeAgentRuntime(conversation).kind === 'external') return
+
+        // 对话摘要不含模型来源。历史窗口保留主绑定和旧版的单列绑定，且不会标记已读。
+        const snapshot = await chatApi.getConversationWindow(conversationId)
+        if (cancelled) return
+        setSelectedConversation({
+          ...conversation,
+          provider_id: snapshot.provider_id,
+          model: snapshot.model,
+          connection_id: conversationConnectionId(snapshot, []) ?? null,
+        })
       })
       .catch(err => { if (!cancelled) setError(formatTaskError(err)) })
     return () => { cancelled = true }
@@ -485,15 +502,17 @@ export function ScheduledTaskEditor({ task, template, onClose, onSaved, initialT
     : Boolean(selected && normalizeAgentRuntime(selected).kind === 'external')
   const effectiveProviderIdOverride = targetIsExternalCli ? null : providerIdOverride
   const effectiveModelOverride = targetIsExternalCli ? null : modelOverride
+  const effectiveConnectionIdOverride = targetIsExternalCli ? null : connectionIdOverride
   const effectiveThinkingLevelOverride = targetIsExternalCli ? null : thinkingLevelOverride
-  const effectiveOverrideModelProviderId = effectiveProviderIdOverride
-    ?? (targetKind === 'newConversation'
-      ? (newTarget.providerId ?? '')
-      : (selected?.provider_id ?? ''))
-  const effectiveOverrideModel = effectiveModelOverride
-    ?? (targetKind === 'newConversation'
-      ? (newTarget.model ?? '')
-      : (selected?.model ?? ''))
+  // 宿主收到任意模型覆盖字段就单独选源，即使供应商和模型恰好与目标一致。
+  const hasModelOverride = effectiveProviderIdOverride !== null || effectiveModelOverride !== null || effectiveConnectionIdOverride !== null
+  const targetProviderId = target.kind === 'newConversation' ? target.providerId : selected?.provider_id
+  const targetModel = target.kind === 'newConversation' ? target.model : selected?.model
+  const targetConnectionId = target.kind === 'newConversation' ? target.connectionId : selected?.connection_id
+  const canUseTargetModel = target.kind === 'newConversation' || hasModelOverride || targetConnectionId !== undefined
+  const effectiveOverrideModelProviderId = effectiveProviderIdOverride ?? targetProviderId ?? ''
+  const effectiveOverrideModel = effectiveModelOverride ?? (canUseTargetModel ? targetModel : '') ?? ''
+  const effectiveOverrideModelConnectionId = hasModelOverride ? effectiveConnectionIdOverride : targetConnectionId
 
   const previewReady = preview?.schedule === schedule
   const canSave = !saving && previewReady && !preview?.error
@@ -519,6 +538,7 @@ export function ScheduledTaskEditor({ task, template, onClose, onSaved, initialT
         precheck: normalizedPrecheck,
         providerIdOverride: effectiveProviderIdOverride,
         modelOverride: effectiveModelOverride,
+        connectionIdOverride: effectiveConnectionIdOverride,
         thinkingLevelOverride: effectiveThinkingLevelOverride as ScheduledTask['thinkingLevelOverride'],
         silentOnNoChange,
       })
@@ -536,6 +556,7 @@ export function ScheduledTaskEditor({ task, template, onClose, onSaved, initialT
         precheck: normalizedPrecheck,
         providerIdOverride,
         modelOverride,
+        connectionIdOverride,
         thinkingLevelOverride,
         silentOnNoChange,
         target: boundTarget,
@@ -1293,16 +1314,19 @@ export function ScheduledTaskEditor({ task, template, onClose, onSaved, initialT
                         <BuiltinModelSelectField
                           providerId={providerIdOverride}
                           model={modelOverride}
+                          connectionId={connectionIdOverride}
                           defaultLabel={lang === 'zh' ? '跟随对话' : 'Follow chat'}
-                          onChange={(nextProviderId, nextModel) => {
+                          onChange={(nextProviderId, nextModel, nextConnectionId) => {
                             setProviderIdOverride(nextProviderId)
                             setModelOverride(nextModel)
+                            setConnectionIdOverride(nextConnectionId)
                           }}
                         />
                       </div>
                       <BuiltinThinkingSelectField
                         label={lang === 'zh' ? '思考等级覆盖' : 'Thinking Effort Override'}
                         defaultLabel={lang === 'zh' ? '跟随对话默认' : 'Follow chat default'}
+                        connectionId={effectiveOverrideModelConnectionId}
                         providerId={effectiveOverrideModelProviderId}
                         model={effectiveOverrideModel}
                         value={thinkingLevelOverride}

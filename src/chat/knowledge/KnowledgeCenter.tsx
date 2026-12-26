@@ -31,7 +31,7 @@ import { getSettingsCached, updateSettingsCached } from '../../api/settingsCache
 import { Button, IconButton } from '../../components/Button'
 import { confirmDialog } from '../../components/dialogQueue'
 import { Input, Select } from '../../settings/public/controls'
-import { resolveModelInfo } from '../../data/modelMatching'
+import { providerModelCandidates, providerSourceModelInfo } from '../../data/modelCatalog'
 import { KnowledgeRagPanel } from '../../settings/public/knowledge'
 import { useLang, useT } from '../../components/i18n'
 import { RetrievalTestPanel } from './RetrievalTestPanel'
@@ -61,18 +61,20 @@ const EMBED_BATCH_DEFAULT = 64
 const EMBED_BATCH_MIN = 1
 const EMBED_BATCH_MAX = 128
 
-// Embedding 模型选择器：从 provider 的 enabledModels 取候选，并保留悬空绑定可见。
+// 同名模型按连接列出，已保存的旧库或暂时不可用的来源仍可见。
 function EmbeddingModelPicker({
   providers,
   providerId,
   model,
+  connectionId,
   onChange,
   showBadges = true,
 }: {
   providers: ModelProvider[]
   providerId: string
   model: string
-  onChange: (providerId: string, model: string) => void
+  connectionId?: string
+  onChange: (providerId: string, model: string, connectionId?: string) => void
   showBadges?: boolean
 }) {
   const t = useT()
@@ -91,22 +93,26 @@ function EmbeddingModelPicker({
     options.unshift({ value: providerId, label })
   }
 
-  // 只列具备 embedding 能力的模型（capabilities.embedding 或有 dimensions，与下方 isEmbedding 同源）；
-  // 当前已选模型即使不符也由下方回退保留可见。
-  const configuredModels = (selected?.enabledModels ?? []).filter((m) => {
-    const mi = resolveModelInfo(m.trim(), selected?.modelOverrides)
-    return Boolean(mi.capabilities?.embedding || mi.dimensions)
-  })
+  const configuredModels = selected ? providerModelCandidates(selected).filter(({ info }) =>
+    info.purpose === 'embedding' || Boolean(info.capabilities?.embedding || info.dimensions),
+  ) : []
+  const modelValue = (name: string, source?: string) => name ? JSON.stringify([source ?? null, name]) : ''
+  const selectedValue = modelValue(model, connectionId)
   const modelOptions = [
     { value: '', label: t.chatKnowledgeSelectEmbeddingModel },
-    ...configuredModels.map((m) => ({ value: m, label: m })),
+    ...configuredModels.map((candidate) => ({
+      value: modelValue(candidate.model, candidate.connectionId),
+      label: candidate.connectionLabel ? candidate.model + ' · ' + candidate.connectionLabel : candidate.model,
+    })),
   ]
-  if (model && !modelOptions.some((o) => o.value === model)) {
-    modelOptions.push({ value: model, label: model })
+  const connection = selected?.connections?.find((item) => item.id === connectionId)
+  if (model && !modelOptions.some((o) => o.value === selectedValue)) {
+    const source = connection?.label || connectionId
+    modelOptions.push({ value: selectedValue, label: source ? model + ' · ' + source : model })
   }
 
-  const info = model.trim() ? resolveModelInfo(model.trim(), selected?.modelOverrides) : null
-  const isEmbedding = Boolean(info?.capabilities?.embedding || info?.dimensions)
+  const info = model && selected ? providerSourceModelInfo(model, selected, connection) : null
+  const isEmbedding = info?.purpose === 'embedding' || Boolean(info?.capabilities?.embedding || info?.dimensions)
   const ctxLabel = (n?: number) => (!n ? null : n >= 1000 ? `${Math.round(n / 1000)}K` : `${n}`)
   return (
     <div className="space-y-2">
@@ -115,7 +121,11 @@ function EmbeddingModelPicker({
           <Select value={providerId} onChange={(pid) => onChange(pid, '')} options={options} />
         </div>
         <div className="w-64">
-          <Select value={model} onChange={(m) => onChange(providerId, m)} options={modelOptions} />
+          <Select value={selectedValue} onChange={(value) => {
+            const candidate = configuredModels.find((item) => modelValue(item.model, item.connectionId) === value)
+            if (candidate) onChange(providerId, candidate.model, candidate.connectionId)
+            else if (!value) onChange(providerId, '')
+          }} options={modelOptions} />
         </div>
       </div>
       {showBadges && isEmbedding && (
@@ -276,10 +286,12 @@ export function KnowledgeCenter() {
   const [newName, setNewName] = useState('')
   const [newProviderId, setNewProviderId] = useState('')
   const [newModel, setNewModel] = useState('')
+  const [newConnectionId, setNewConnectionId] = useState<string>()
 
   // 选中库的 embedding 编辑草稿（改完点「应用并重建」才生效）
   const [editProviderId, setEditProviderId] = useState('')
   const [editModel, setEditModel] = useState('')
+  const [editConnectionId, setEditConnectionId] = useState<string>()
   const [batchDraft, setBatchDraft] = useState(EMBED_BATCH_DEFAULT)
 
   const [urlInput, setUrlInput] = useState('')
@@ -415,9 +427,10 @@ export function KnowledgeCenter() {
   useEffect(() => {
     setEditProviderId(selected?.embeddingProviderId ?? '')
     setEditModel(selected?.embeddingModel ?? '')
+    setEditConnectionId(selected?.embeddingConnectionId ?? undefined)
     setBatchDraft(selected?.embedBatchSize ? selected.embedBatchSize : EMBED_BATCH_DEFAULT)
     setRenaming(false)
-  }, [selected?.id, selected?.embeddingProviderId, selected?.embeddingModel, selected?.embedBatchSize])
+  }, [selected?.id, selected?.embeddingProviderId, selected?.embeddingModel, selected?.embeddingConnectionId, selected?.embedBatchSize])
 
   const commitBatchSize = useCallback(
     async (kbId: string, size: number) => {
@@ -470,7 +483,7 @@ export function KnowledgeCenter() {
     setBusy(true)
     setError(null)
     try {
-      const lib = await kbCreateLibrary(newName.trim(), newProviderId, newModel)
+      const lib = await kbCreateLibrary(newName.trim(), newProviderId, newModel, newConnectionId)
       setNewName('')
       setCreating(false)
       await refreshLibraries()
@@ -622,13 +635,16 @@ export function KnowledgeCenter() {
     }
   }
 
-  const handleChangeEmbedding = async (providerId: string, model: string) => {
-    if (!selected || !providerId || !model) return
-    if (providerId === selected.embeddingProviderId && model === selected.embeddingModel) return
+  const embeddingChanged = selected && (editProviderId !== selected.embeddingProviderId
+    || editModel !== selected.embeddingModel
+    || editConnectionId !== (selected.embeddingConnectionId ?? undefined))
+
+  const handleChangeEmbedding = async () => {
+    if (!selected || !editProviderId || !editModel || !embeddingChanged) return
     if (!(await confirmDialog({ message: t.chatKnowledgeChangeEmbeddingConfirm, confirmLabel: t.dialogConfirm, danger: true }))) return
     setBusy(true)
     try {
-      await kbUpdateEmbedding(selected.id, providerId, model)
+      await kbUpdateEmbedding(selected.id, editProviderId, editModel, editConnectionId)
       await refreshLibraries()
       await refreshDocs(selected.id)
     } catch (e) {
@@ -777,17 +793,19 @@ export function KnowledgeCenter() {
                     providers={providers}
                     providerId={editProviderId}
                     model={editModel}
-                    onChange={(p, m) => {
+                    connectionId={editConnectionId}
+                    onChange={(p, m, connectionId) => {
                       setEditProviderId(p)
                       setEditModel(m)
+                      setEditConnectionId(connectionId)
                     }}
                   />
-                  {(editProviderId !== selected.embeddingProviderId || editModel !== selected.embeddingModel) && (
+                  {embeddingChanged && (
                     <Button
                       size="sm"
                       variant="primary"
                       disabled={busy || !editProviderId || !editModel}
-                      onClick={() => void handleChangeEmbedding(editProviderId, editModel)}
+                      onClick={() => void handleChangeEmbedding()}
                     >
                       {t.chatKnowledgeApplyAndRebuild}
                     </Button>
@@ -909,9 +927,11 @@ export function KnowledgeCenter() {
                       providers={providers}
                       providerId={newProviderId}
                       model={newModel}
-                      onChange={(p, m) => {
+                      connectionId={newConnectionId}
+                      onChange={(p, m, connectionId) => {
                         setNewProviderId(p)
                         setNewModel(m)
+                        setNewConnectionId(connectionId)
                       }}
                       showBadges={false}
                     />
