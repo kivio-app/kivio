@@ -453,6 +453,27 @@ mod tests {
             assert_eq!(reply_text.contains("无法在当前会话中读取"), !isolated);
             assert!(reply_text.contains("旧报告"));
             assert!(!reply_text.contains("未选草稿"));
+
+            let md_reply = json!({"conversation":{"messages":[
+                {"id":"question","role":"user","content":"send"},
+                {"id":"answer","role":"assistant","content":"旧报告 [下载](artifact:art_old)", "tool_calls":[
+                    {"name":"read","source":"native","status":"success","artifacts":[file]}
+                ]}
+            ]}});
+            let ChatImSendOutcome::Sent {
+                reply_text: md_text,
+                artifacts: md_artifacts,
+            } = im_turn_outcome(&md_reply, "question", |id| {
+                assert_eq!(id, "art_old");
+                isolated.then(|| serde_json::from_value(file.clone()).unwrap())
+            })
+            .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(md_artifacts.len(), usize::from(isolated));
+            assert_eq!(md_text.contains("无法在当前会话中读取"), !isolated);
+            assert!(md_text.contains("旧报告"));
         }
     }
 

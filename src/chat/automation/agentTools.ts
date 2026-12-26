@@ -12,7 +12,6 @@ const NATIVE_READ_ONLY = new Set([
   'grep',
   'glob',
   'bash_output',
-  'present_artifacts',
 ])
 
 export function isMemoryTool(tool: { name?: string, id?: string }): boolean {

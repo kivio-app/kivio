@@ -55,11 +55,8 @@ pub(crate) fn redact_mcp_output(
 
 pub(crate) fn from_mcp(
     tool: &ChatToolDefinition,
-    mut output: McpToolCallResult,
+    output: McpToolCallResult,
 ) -> Result<AgentToolOutput, String> {
-    if !output.is_error && tool.name == "present_artifacts" {
-        complete_artifact_presentation(&mut output);
-    }
     let mut content = tool_content_with_structured_output(&output, &tool.source);
     if let Some(server_id) = tool.server_id.as_deref().filter(|_| tool.source == "mcp") {
         if let Some(blocks) = output.raw["content"].as_array() {
@@ -129,27 +126,6 @@ pub(crate) fn from_mcp(
     })
 }
 
-fn complete_artifact_presentation(output: &mut McpToolCallResult) {
-    let Some(structured) = output.structured_content.as_mut() else {
-        return;
-    };
-    let Some(ids) = structured
-        .get_mut("artifactIds")
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    for artifact in &output.artifacts {
-        let Some(id) = artifact.id.as_deref() else {
-            continue;
-        };
-        if !ids.iter().any(|value| value.as_str() == Some(id)) {
-            ids.push(Value::String(id.to_string()));
-        }
-    }
-    output.raw = structured.clone();
-}
-
 fn artifact_presentation_hint(artifacts: &[ChatToolArtifact]) -> Option<String> {
     if artifacts.is_empty() {
         return None;
@@ -197,31 +173,11 @@ fn tool_content_with_structured_output(output: &McpToolCallResult, source: &str)
     } else {
         output.content.clone()
     };
-    let is_presentation = output
-        .structured_content
-        .as_ref()
-        .and_then(|value| value.get("type"))
-        .and_then(Value::as_str)
-        == Some("artifact_presentation");
-    if !is_presentation {
-        if let Some(hint) = artifact_presentation_hint(&output.artifacts) {
-            if !content.trim().is_empty() {
-                content.push_str("\n\n");
-            }
-            content.push_str(&hint);
+    if let Some(hint) = artifact_presentation_hint(&output.artifacts) {
+        if !content.trim().is_empty() {
+            content.push_str("\n\n");
         }
-    } else if let Some(structured) = output.structured_content.as_ref() {
-        // Old records have no mode. New calls need the IDs assigned to local
-        // files after execution, including when native content omits raw JSON.
-        if structured.get("mode").is_some() {
-            if let Some(ids) = structured.get("artifactIds").and_then(Value::as_array) {
-                let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
-                content.push_str(&format!(
-                    "\n\nRegistered artifact IDs: {}. Use only needed IDs in your final answer: [label](artifact:art_ID) for files or ![description](artifact:art_ID) for images. Do not repeat a separate attachment gallery.",
-                    ids.join(", ")
-                ));
-            }
-        }
+        content.push_str(&hint);
     }
     content
 }
@@ -259,44 +215,6 @@ mod tests {
             Some(serde_json::json!({"reason":"denied"}))
         );
         assert!(output.follow_up_messages.is_empty());
-    }
-    #[test]
-    fn completes_path_based_presentation_with_assigned_ids() {
-        let mut output = McpToolCallResult {
-            content: "display".to_string(),
-            is_error: false,
-            raw: serde_json::json!({}),
-            artifacts: vec![ChatToolArtifact {
-                id: Some("art_local".to_string()),
-                name: "local.txt".to_string(),
-                mime_type: "text/plain".to_string(),
-                data_url: String::new(),
-                size_bytes: Some(5),
-                path: Some("C:\\tmp\\local.txt".to_string()),
-            }],
-            structured_content: Some(serde_json::json!({
-                "type": "artifact_presentation",
-                "artifactIds": ["art_existing"]
-            })),
-            follow_up_user_messages: Vec::new(),
-        };
-
-        complete_artifact_presentation(&mut output);
-
-        let expected = serde_json::json!({
-            "type": "artifact_presentation",
-            "artifactIds": ["art_existing", "art_local"]
-        });
-        assert_eq!(output.structured_content, Some(expected.clone()));
-        assert_eq!(output.raw, expected);
-        assert_eq!(
-            tool_content_with_structured_output(&output, "native"),
-            "display"
-        );
-        output.structured_content.as_mut().unwrap()["mode"] = serde_json::json!("prepare");
-        let prepared_content = tool_content_with_structured_output(&output, "native");
-        assert!(prepared_content.contains("Registered artifact IDs: art_existing, art_local"));
-        assert!(prepared_content.contains("[label](artifact:art_ID)"));
     }
 
     #[test]

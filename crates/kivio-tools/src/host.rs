@@ -641,14 +641,15 @@ pub fn default_native_tool_meta(name: &str) -> Option<NativeToolMeta> {
             read_only: false,
             read_only_actions: &["list", "get", "runs"],
         },
-        "present_artifacts" | "html_render" | "html_preview" | "kivio_inspect" | "memory_read"
-        | "memory_search" => NativeToolMeta {
-            parallel_safe: false,
-            timeout: ToolTimeout::Default,
-            arguments: ArgumentPolicy::Schema,
-            read_only: true,
-            read_only_actions: &[],
-        },
+        "html_render" | "html_preview" | "kivio_inspect" | "memory_read" | "memory_search" => {
+            NativeToolMeta {
+                parallel_safe: false,
+                timeout: ToolTimeout::Default,
+                arguments: ArgumentPolicy::Schema,
+                read_only: true,
+                read_only_actions: &[],
+            }
+        }
         "memory_modify" => NativeToolMeta {
             parallel_safe: false,
             timeout: ToolTimeout::Default,

@@ -1707,7 +1707,6 @@ mod tests {
             crate::mcp::types::native_run_command_tool(),
             crate::mcp::types::native_write_file_tool(),
             crate::mcp::types::native_bash_output_tool(),
-            crate::mcp::types::native_present_artifacts_tool(),
         ];
         let names = available_builtin_tool_names(&tools);
         let prompt = build_chat_prompt(
@@ -1742,11 +1741,7 @@ mod tests {
         assert!(!prompt.contains("Use the enabled tools to carry out action requests."));
         assert!(prompt.contains("/tmp/work"));
         assert!(prompt.contains("![Chart](./chart.png)"));
-        for procedure in [
-            "Do not background finite jobs",
-            "artifact:art_ID",
-            "since_offset",
-        ] {
+        for procedure in ["Do not background finite jobs", "since_offset"] {
             assert!(!prompt.contains(procedure));
             assert!(tools
                 .iter()

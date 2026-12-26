@@ -626,11 +626,11 @@
     <article data-page="sandbox" class="hidden">
       <div class="crumb">智能体</div>
       <h1>代码执行</h1>
-      <p class="lead">内置 Agent 可通过 <code>eval</code> 运行 JavaScript 或 Python，通过 <code>bash</code> 执行 Shell 命令。</p>
+      <p class="lead">内置 Agent 可通过 <code>bash</code> 在工作区目录执行 Shell 命令与脚本。</p>
       <h2 id="sandbox-packages">运行环境</h2>
-      <p><code>eval</code> 在对话工作目录启动本机解释器。JavaScript 需要 <code>node</code>，Python 在 Windows 上使用 <code>py</code>，其他平台使用 <code>python3</code>。脚本可用的库取决于该解释器环境。运行用户提供的脚本前，请确认其来源和文件访问范围。</p>
+      <p><code>bash</code> 在对话工作目录启动本机终端环境，可直接调用本机已安装的 Node.js、Python 或其他命令行工具。运行用户提供的脚本前，请确认其来源和文件访问范围。</p>
       <h2 id="sandbox-artifacts">查看结果</h2>
-      <p>工具调用卡显示执行结果。需要交付文件时可用 <code>present_artifacts</code> 展示已有文件，图表或交互页面也可通过 <code>html_render</code> 直接显示在对话中。</p>
+      <p>工具调用卡显示执行结果。交付文件或图片时可在回复中直接输出 Markdown 文件链接，图表或交互页面也可通过 <code>html_render</code> 直接显示在对话中。</p>
     </article>
 
     <article data-page="dock" class="hidden">

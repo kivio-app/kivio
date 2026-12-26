@@ -446,9 +446,6 @@ fn tool_draft_preview(name: &str, phase: &str, argument_chars: usize) -> String 
     if phase == "arguments_ready" {
         return "Arguments ready, waiting to run…".to_string();
     }
-    if name == "present_artifacts" {
-        return "Presenting files…".to_string();
-    }
     let prefix = match name {
         "write" => "Generating file content",
         "edit" => "Generating edit arguments",
@@ -492,7 +489,7 @@ mod tests {
     use super::*;
     #[test]
     fn tool_draft_projection_preserves_progress_errors_and_completed_arguments() {
-        for name in ["write", "present_artifacts"] {
+        for name in ["write", "edit"] {
             let mut call = AgentToolCall {
                 id: "call".into(),
                 name: name.into(),
@@ -523,8 +520,8 @@ mod tests {
             if name == "write" {
                 assert!(preview.contains("Generating file content"));
             } else {
-                assert!(preview.contains("Presenting files"));
-                assert!(!preview.contains("characters received"));
+                assert!(preview.contains("Generating edit arguments"));
+                assert!(preview.contains("characters received"));
             }
             call.status = AgentToolStatus::Error;
             let failed = project_tool(&call, Some("run"));

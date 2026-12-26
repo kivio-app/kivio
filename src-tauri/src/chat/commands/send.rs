@@ -588,8 +588,13 @@ fn im_turn_outcome_inner(
                 }
             }
         }
-        // Only a successful native presentation can select an existing artifact.
-        for id in presented {
+        // Resolve explicitly presented IDs and Markdown `artifact:art_ID` links
+        // from earlier turns through the conversation-isolated resolver.
+        for id in presented.into_iter().chain(
+            links
+                .iter()
+                .filter_map(crate::im::format::ReplyFileLink::artifact_id),
+        ) {
             if selected.insert(id.to_owned()) {
                 match resolve_presented(id) {
                     Some(artifact) => artifacts.push(artifact),

@@ -21,29 +21,14 @@ pub fn prepare_output<'a>(
     let source_tool = tool.name.clone();
     let trusted_native = tool.source == "native";
     let generated = tool.source == "mixer" && tool.name == "mixer_generate_image";
-    let presentation = trusted_native && tool.name == "present_artifacts";
-    let prepared = presentation && arguments["mode"].as_str() != Some("preview");
     let read_ids = if trusted_native && tool.name == "read" {
         input_artifact_ids(arguments)
     } else {
         Ok(Vec::new())
     };
     let edit_arguments = generated.then(|| arguments.clone());
-    let present_ids: Vec<String> = if presentation {
-        output
-            .structured_content
-            .as_ref()
-            .and_then(|value| value.get("artifactIds"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect()
-    } else {
-        Vec::new()
-    };
     Box::pin(async move {
-        if output.is_error || (output.artifacts.is_empty() && present_ids.is_empty()) {
+        if output.is_error || output.artifacts.is_empty() {
             return Ok(output);
         }
         let read_ids = read_ids?;
@@ -53,9 +38,9 @@ pub fn prepare_output<'a>(
                 message_id,
                 source_tool,
                 generated,
-                prepared,
+                prepared: false,
                 read_ids,
-                present_ids,
+                present_ids: Vec::new(),
                 edit_arguments,
             };
             prepare_artifacts_sync(&app, &request, &mut output.artifacts)?;
