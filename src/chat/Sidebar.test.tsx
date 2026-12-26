@@ -22,7 +22,7 @@ import {
   setListScrolling,
 } from '../environment-runtime/public/index'
 import * as sidebarDevices from './devices/useSidebarDevices'
-import type { ChatProject, Conversation, ConversationListItem } from './types'
+import type { ChatProject, ChatSet, Conversation, ConversationListItem } from './types'
 
 vi.mock('../api/settingsCache', () => ({
   getSettingsCached: vi.fn().mockResolvedValue({ chat: {} }),
@@ -1664,4 +1664,222 @@ describe('Sidebar view choice', () => {
     expect(onSelectConversation).toHaveBeenCalledWith(projectChat.id, projectChat, { project: project1, set: null })
   })
 
+})
+
+describe('Sidebar drag conversation between sets', () => {
+  const setA: ChatSet = { id: 'set-a', name: '设计集', created_at: 1, updated_at: 1 }
+  const setB: ChatSet = { id: 'set-b', name: '开发集', created_at: 2, updated_at: 2 }
+
+  function setConversation(id: string, title: string, setId: string, updatedAt = 1): ConversationListItem {
+    return {
+      id,
+      title,
+      preview: '',
+      provider_id: 'provider',
+      model: 'model',
+      message_count: 1,
+      created_at: updatedAt,
+      updated_at: updatedAt,
+      set_id: setId,
+      setId,
+    }
+  }
+
+  function stubLayout(el: HTMLElement, top: number, height: number) {
+    Object.defineProperty(el, 'offsetTop', { configurable: true, value: top })
+    Object.defineProperty(el, 'offsetHeight', { configurable: true, value: height })
+  }
+
+  const pointer = (type: string, clientY: number, clientX = 40) =>
+    new MouseEvent(type, { clientY, clientX, bubbles: true, cancelable: true, button: 0 })
+
+  function makeProps(overrides: Partial<SidebarProps> = {}): SidebarProps {
+    return {
+      lang: 'zh',
+      currentConversationId: undefined,
+      selectedProject: null,
+      onSelectProject: vi.fn(),
+      selectedSet: null,
+      onSelectSet: vi.fn(),
+      onSelectConversation: vi.fn(),
+      onNewConversation: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onOpenExtensionsItem: vi.fn(),
+      onSelectLang: vi.fn(),
+      onOpenUsage: vi.fn(),
+      collapsed: false,
+      onToggleCollapsed: vi.fn(),
+      refreshKey: 0,
+      searchOpen: false,
+      onSearchOpenChange: vi.fn(),
+      ...overrides,
+    }
+  }
+
+  it('moves a conversation to another set on drop and clears its old pin in the source set', async () => {
+    const user = userEvent.setup()
+    let rows: ConversationListItem[] = [
+      setConversation('conv-a1', '设计稿评审', setA.id, 10),
+    ]
+    let pins: Record<string, Array<{ id: string; row: number }>> = {
+      [setA.id]: [{ id: 'conv-a1', row: 0 }],
+    }
+    vi.spyOn(chatApi, 'getProjects').mockResolvedValue([])
+    vi.spyOn(chatApi, 'getSets').mockResolvedValue([setA, setB])
+    vi.spyOn(chatApi, 'getAssistants').mockResolvedValue([])
+    vi.spyOn(chatApi, 'getConversations').mockImplementation(async () => rows)
+    vi.spyOn(chatApi, 'getConversationPins').mockImplementation(async () => pins)
+    const updateSpy = vi.spyOn(chatApi, 'updateConversation').mockImplementation(async (id, patch) => {
+      rows = rows.map((item) => (
+        item.id === id ? { ...item, set_id: patch.setId ?? null, setId: patch.setId ?? null } : item
+      ))
+      return { id, set_id: patch.setId ?? null, setId: patch.setId ?? null } as Conversation
+    })
+    const pinSpy = vi.spyOn(chatApi, 'setConversationPins').mockImplementation(async (groupId, nextPins) => {
+      pins = { ...pins, [groupId]: nextPins }
+    })
+
+    const { container } = render(<Sidebar {...makeProps()} />)
+    await user.click(await screen.findByRole('button', { name: '集', current: false }))
+    const convButton = await screen.findByRole('button', { name: '设计稿评审' })
+
+    const groupA = container.querySelector(`[data-drop-group="${setA.id}"]`) as HTMLElement
+    const groupB = container.querySelector(`[data-drop-group="${setB.id}"]`) as HTMLElement
+    const rowA1 = convButton.closest('[data-reorder-conv]') as HTMLElement
+    stubLayout(groupA, 0, 60)
+    stubLayout(rowA1, 30, 30)
+    stubLayout(groupB, 64, 30)
+
+    fireEvent(convButton, pointer('pointerdown', 45))
+    fireEvent(document, pointer('pointermove', 78))
+    expect(groupB).toHaveClass('is-drop-target')
+    expect(container.querySelector('.kv-reorder-line')).toBeNull()
+
+    fireEvent(document, pointer('pointerup', 78))
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('conv-a1', { setId: setB.id })
+      expect(pinSpy).toHaveBeenCalledWith(setA.id, [])
+    })
+    expect(within(groupB).getByRole('button', { name: '设计稿评审' })).toBeInTheDocument()
+    expect(within(groupA).queryByRole('button', { name: '设计稿评审' })).not.toBeInTheDocument()
+  })
+
+  it('drops into a specific slot in an expanded target set and pins the moved conversation there', async () => {
+    const user = userEvent.setup()
+    let rows: ConversationListItem[] = [
+      setConversation('conv-a1', '设计规范', setA.id, 30),
+      setConversation('conv-b1', '接口联调', setB.id, 20),
+      setConversation('conv-b2', '构建优化', setB.id, 10),
+    ]
+    let pins: Record<string, Array<{ id: string; row: number }>> = {}
+    vi.spyOn(chatApi, 'getProjects').mockResolvedValue([])
+    vi.spyOn(chatApi, 'getSets').mockResolvedValue([setA, setB])
+    vi.spyOn(chatApi, 'getAssistants').mockResolvedValue([])
+    vi.spyOn(chatApi, 'getConversations').mockImplementation(async () => rows)
+    vi.spyOn(chatApi, 'getConversationPins').mockImplementation(async () => pins)
+    const updateSpy = vi.spyOn(chatApi, 'updateConversation').mockImplementation(async (id, patch) => {
+      rows = rows.map((item) => (
+        item.id === id ? { ...item, set_id: patch.setId ?? null, setId: patch.setId ?? null } : item
+      ))
+      return { id, set_id: patch.setId ?? null, setId: patch.setId ?? null } as Conversation
+    })
+    const pinSpy = vi.spyOn(chatApi, 'setConversationPins').mockImplementation(async (groupId, nextPins) => {
+      pins = { ...pins, [groupId]: nextPins }
+    })
+
+    const { container } = render(<Sidebar {...makeProps()} />)
+    await user.click(await screen.findByRole('button', { name: '集', current: false }))
+    const convButton = await screen.findByRole('button', { name: '设计规范' })
+
+    const groupA = container.querySelector(`[data-drop-group="${setA.id}"]`) as HTMLElement
+    const groupB = container.querySelector(`[data-drop-group="${setB.id}"]`) as HTMLElement
+    const rowA1 = convButton.closest('[data-reorder-conv]') as HTMLElement
+    const rowB1 = screen.getByRole('button', { name: '接口联调' }).closest('[data-reorder-conv]') as HTMLElement
+    const rowB2 = screen.getByRole('button', { name: '构建优化' }).closest('[data-reorder-conv]') as HTMLElement
+    stubLayout(groupA, 0, 60)
+    stubLayout(rowA1, 30, 30)
+    stubLayout(groupB, 64, 90)
+    stubLayout(rowB1, 94, 30)
+    stubLayout(rowB2, 124, 30)
+
+    // 拖到 conv-b1 下半段（y=115 > 94+15）→ 落到 setB 下标 1，显示插入线在 94+30=124px
+    fireEvent(convButton, pointer('pointerdown', 45))
+    fireEvent(document, pointer('pointermove', 115))
+    expect(groupB).toHaveClass('is-drop-target')
+    expect(container.querySelector('.kv-reorder-line')).toHaveStyle({ top: '124px' })
+
+    fireEvent(document, pointer('pointerup', 115))
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('conv-a1', { setId: setB.id })
+      expect(pinSpy).toHaveBeenCalledWith(setB.id, [{ id: 'conv-a1', row: 1 }])
+    })
+    const orderedTitles = Array.from(groupB.querySelectorAll('[data-reorder-conv] .kv-conv-title-text'))
+      .map((el) => el.textContent)
+    expect(orderedTitles).toEqual(['接口联调', '设计规范', '构建优化'])
+  })
+
+  it('notifies and rolls back when moving a conversation across sets fails', async () => {
+    const user = userEvent.setup()
+    const rows: ConversationListItem[] = [
+      setConversation('conv-a1', '待迁移对话', setA.id, 10),
+    ]
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(chatApi, 'getProjects').mockResolvedValue([])
+    vi.spyOn(chatApi, 'getSets').mockResolvedValue([setA, setB])
+    vi.spyOn(chatApi, 'getAssistants').mockResolvedValue([])
+    vi.spyOn(chatApi, 'getConversations').mockImplementation(async () => rows)
+    vi.spyOn(chatApi, 'getConversationPins').mockResolvedValue({})
+    vi.spyOn(chatApi, 'updateConversation').mockRejectedValueOnce(new Error('集更新失败'))
+    const pinSpy = vi.spyOn(chatApi, 'setConversationPins').mockResolvedValue()
+
+    const { container } = render(<Sidebar {...makeProps()} />)
+    await user.click(await screen.findByRole('button', { name: '集', current: false }))
+    const convButton = await screen.findByRole('button', { name: '待迁移对话' })
+
+    const groupA = container.querySelector(`[data-drop-group="${setA.id}"]`) as HTMLElement
+    const groupB = container.querySelector(`[data-drop-group="${setB.id}"]`) as HTMLElement
+    const rowA1 = convButton.closest('[data-reorder-conv]') as HTMLElement
+    stubLayout(groupA, 0, 60)
+    stubLayout(rowA1, 30, 30)
+    stubLayout(groupB, 64, 30)
+
+    fireEvent(convButton, pointer('pointerdown', 45))
+    fireEvent(document, pointer('pointermove', 78))
+    fireEvent(document, pointer('pointerup', 78))
+
+    await waitFor(() => {
+      expect(getNotices()).toContainEqual(expect.objectContaining({ tone: 'error', message: '集更新失败' }))
+      expect(within(groupA).getByRole('button', { name: '待迁移对话' })).toBeInTheDocument()
+    })
+    expect(within(groupB).queryByRole('button', { name: '待迁移对话' })).not.toBeInTheDocument()
+    expect(pinSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps project conversations isolated to their own project during drag', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(chatApi, 'getProjects').mockResolvedValue([project1, project2])
+    vi.spyOn(chatApi, 'getSets').mockResolvedValue([])
+    vi.spyOn(chatApi, 'getAssistants').mockResolvedValue([])
+    vi.spyOn(chatApi, 'getConversations').mockResolvedValue([
+      conversation('conv-p1', '项目1任务', project1),
+      conversation('conv-p2', '项目2任务', project2),
+    ])
+    vi.spyOn(chatApi, 'getConversationPins').mockResolvedValue({})
+    const updateSpy = vi.spyOn(chatApi, 'updateConversation').mockResolvedValue({} as Conversation)
+
+    const { container } = render(<Sidebar {...makeProps()} />)
+    await user.click(await screen.findByRole('button', { name: '项目', current: false }))
+    const convButton = await screen.findByRole('button', { name: '项目1任务' })
+    const rowP1 = convButton.closest('[data-reorder-conv]') as HTMLElement
+    stubLayout(rowP1, 30, 30)
+
+    expect(container.querySelector('[data-drop-group]')).toBeNull()
+    fireEvent(convButton, pointer('pointerdown', 45))
+    fireEvent(document, pointer('pointermove', 120))
+    fireEvent(document, pointer('pointerup', 120))
+
+    expect(updateSpy).not.toHaveBeenCalled()
+  })
 })

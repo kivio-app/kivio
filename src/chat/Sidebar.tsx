@@ -41,7 +41,7 @@ import { environmentReadScope, environmentView, subscribeEnvironmentView } from 
 import { chatApi as standaloneApi, chatApiFor, type SidebarConversations } from './api'
 import { applyIdOrder, moveIdToIndex } from '../utils/pointerReorder'
 import { useInsertionReorder } from '../utils/insertionReorder'
-import { withPinAt, type ConversationPin } from './conversationPins'
+import { withPinAt, withoutPin, type ConversationPin } from './conversationPins'
 import {
   flattenForkGroups,
   orderForkedGroupConversations,
@@ -195,6 +195,9 @@ function overlayOptimisticConversation(
   const realBotId = conversationBotId(real)
   const optBotId = conversationBotId(optimistic)
   const botChanged = Boolean(realBotId && realBotId !== optBotId)
+  const realSetId = real.set_id ?? real.setId ?? null
+  const optSetId = optimistic.set_id ?? optimistic.setId ?? null
+  const setChanged = realSetId !== optSetId
   const optimisticStillAuto =
     isPlaceholderTitle(optimistic.title)
     || isProvisionalTitle(optimistic.title, optimistic.preview)
@@ -203,12 +206,13 @@ function overlayOptimisticConversation(
     && !isPlaceholderTitle(real.title)
     && !isProvisionalTitle(real.title, real.preview)
   const titleChanged = optimisticStillAuto && realHasGeneratedTitle && real.title !== optimistic.title
-  if (!pinChanged && !titleChanged && !botChanged) return optimistic
+  if (!pinChanged && !titleChanged && !botChanged && !setChanged) return optimistic
   return {
     ...optimistic,
     pinned: nextPinned,
     ...(titleChanged ? { title: real.title } : {}),
     ...(botChanged ? { bot_id: realBotId, botId: realBotId } : {}),
+    ...(setChanged ? { set_id: realSetId, setId: realSetId } : {}),
   }
 }
 
@@ -1225,18 +1229,86 @@ export const Sidebar = memo(function Sidebar({
     }
   }
 
-  const handleMoveConversationToSet = async (id: string, setId: string | undefined) => {
+  const handleMoveConversationToSet = async (
+    id: string,
+    setId: string | undefined,
+    options?: { fromSetId?: string; pinAtRow?: number },
+  ) => {
+    const nextSetId = setId ?? null
+    const existing = conversations.find((item) => item.id === id)
+    const fromSetId = options?.fromSetId ?? (existing?.set_id ?? existing?.setId ?? undefined)
+    if (nextSetId && fromSetId === nextSetId && options?.pinAtRow === undefined) return
+
+    const pinUpdates: Array<{ groupId: string; pins: ConversationPin[] }> = []
+    if (fromSetId && fromSetId !== nextSetId) {
+      const currentFromPins = conversationPins[fromSetId] ?? []
+      const nextFromPins = withoutPin(currentFromPins, id)
+      if (nextFromPins !== currentFromPins) {
+        pinUpdates.push({ groupId: fromSetId, pins: nextFromPins })
+      }
+    }
+    if (nextSetId) {
+      const currentTargetPins = conversationPins[nextSetId] ?? []
+      if (options?.pinAtRow !== undefined) {
+        pinUpdates.push({
+          groupId: nextSetId,
+          pins: withPinAt(currentTargetPins, id, options.pinAtRow),
+        })
+      } else {
+        const cleanedTargetPins = withoutPin(currentTargetPins, id)
+        if (cleanedTargetPins !== currentTargetPins) {
+          pinUpdates.push({ groupId: nextSetId, pins: cleanedTargetPins })
+        }
+      }
+    }
+
+    // 乐观更新：跨集拖拽或菜单移动后立即落位，失败时由 refetch 回滚到后端权威状态。
+    setConversations((items) =>
+      items.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              set_id: nextSetId,
+              setId: nextSetId,
+              ...(nextSetId ? { project_id: null, projectId: null, folder: undefined } : {}),
+            }
+          : item,
+      ),
+    )
+    if (pinUpdates.length > 0) {
+      setConversationPins((previous) => {
+        const next = { ...previous }
+        for (const update of pinUpdates) next[update.groupId] = update.pins
+        return next
+      })
+    }
+
     try {
-      const conversation = await chatApi.updateConversation(id, { setId: setId ?? null })
+      const conversation = await chatApi.updateConversation(id, { setId: nextSetId })
       const conversationSetId = conversation.set_id ?? conversation.setId ?? null
+      if (pinUpdates.length > 0) {
+        const pinResults = await Promise.allSettled(
+          pinUpdates.map((update) => chatApi.setConversationPins(update.groupId, update.pins)),
+        )
+        for (const result of pinResults) {
+          if (result.status === 'rejected') {
+            console.error('Failed to update conversation pins after moving set:', result.reason)
+          }
+        }
+      }
       // 当前打开的对话被移出当前选中集，则从主视图移除（与项目逻辑一致）。
-      if (currentConversationId === id && selectedSet && conversationSetId !== selectedSet.id) {
+      if (
+        activeCurrentConversationId === id
+        && activeSelectedSet
+        && conversationSetId !== activeSelectedSet.id
+      ) {
         onConversationDeleted?.(id)
       }
       await loadSidebarData({ silent: true })
     } catch (err) {
       console.error('Failed to move conversation to set:', err)
       void notifyError(err instanceof Error ? err.message : String(err))
+      await loadSidebarData({ silent: true })
     }
   }
 
@@ -1578,11 +1650,13 @@ export const Sidebar = memo(function Sidebar({
   })
 
   // 集/项目里的对话：拖到哪一行就钉在那一行，其余仍按更新时间填空位。
-  // 一个 hook 实例服务所有分组 —— 取样范围由把手最近的 [data-reorder-scope] 决定，
-  // 所以多个分组同时展开时不会互串。「最近」平铺列表不传 reorder，因此不可拖。
+  // 同组内靠 [data-reorder-scope] 隔离取样；「集」额外标 [data-drop-group]，
+  // 拖到另一个集上时直接把对话移动到该集（落到已展开列表时顺便钉在对应行）。
+  // 「最近」平铺列表不传 reorder，因此不可拖。
   const conversationDrag = useInsertionReorder({
     listRef: groupScrollRef,
     rowSelector: '[data-reorder-conv]',
+    dropGroupSelector: '[data-drop-group]',
     // 会话标题主要用来点击切换，给触控板按下时的轻微滑动留出余量。
     verticalDragThreshold: 12,
     onDrop: (id, toIndex, groupId) => {
@@ -1592,6 +1666,12 @@ export const Sidebar = memo(function Sidebar({
       void chatApi.setConversationPins(groupId, nextPins).catch((err) => {
         console.error('Failed to save conversation pins:', err)
         void loadSidebarData({ silent: true })
+      })
+    },
+    onDropToGroup: (id, targetSetId, fromSetId, toIndex) => {
+      void handleMoveConversationToSet(id, targetSetId, {
+        fromSetId: fromSetId || undefined,
+        pinAtRow: toIndex,
       })
     },
   })
@@ -2246,11 +2326,14 @@ export const Sidebar = memo(function Sidebar({
                         expanded ? setGroups : setGroups.slice(0, PROJECT_PREVIEW_LIMIT),
                       )
                       const isDragging = setDrag.draggingId === set.id
+                      const isDropTarget = conversationDrag.dropGroupId === set.id
                       return (
                         <div
                           key={groupId}
                           data-reorder-id={set.id}
-                          className={`kv-sidebar-group${isDragging ? ' is-dragging' : ''}`}
+                          data-drop-group={set.id}
+                          data-drop-active={isDropTarget ? 'true' : undefined}
+                          className={`kv-sidebar-group${isDragging ? ' is-dragging' : ''}${isDropTarget ? ' is-drop-target' : ''}`}
                         >
                           <div
                             onPointerDown={(e) => setDrag.startDrag(e, set.id)}

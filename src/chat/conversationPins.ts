@@ -52,6 +52,12 @@ export function withPinAt(pins: ConversationPin[], id: string, row: number): Con
   return [...pins.filter((pin) => pin.id !== id), { id, row }]
 }
 
+/** 移除 `id` 的钉子；原本不存在时原样返回。 */
+export function withoutPin(pins: ConversationPin[], id: string): ConversationPin[] {
+  const next = pins.filter((pin) => pin.id !== id)
+  return next.length === pins.length ? pins : next
+}
+
 /** 置顶会话排前，同组内保持原有相对顺序（时间序 / 拖拽钉子）。 */
 export function partitionPinnedFirst<T extends { pinned?: boolean | null }>(
   conversations: T[],

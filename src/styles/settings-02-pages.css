@@ -869,6 +869,15 @@ summary.kv-group-title {
 .kv-conv-row.is-dragging {
   opacity: 0.38;
 }
+.kv-sidebar-group.is-drop-target {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.kv-sidebar-group.is-drop-target > .kv-sidebar-group-row {
+  --kv-row-bg: transparent;
+  background: transparent;
+}
 .kv-reorder-ghost {
   position: fixed;
   z-index: 9999;

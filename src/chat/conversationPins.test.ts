@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { orderGroupConversations, applyConversationPins, withPinAt } from './conversationPins'
+import { orderGroupConversations, applyConversationPins, withPinAt, withoutPin } from './conversationPins'
 
 const items = (...ids: string[]) => ids.map((id) => ({ id }))
 const ids = (list: { id: string }[]) => list.map((item) => item.id)
@@ -67,5 +67,13 @@ describe('withPinAt', () => {
   it('替换同一 id 原有的钉子而不是叠加', () => {
     const pins = withPinAt(withPinAt([], 'a', 1), 'a', 3)
     expect(pins).toEqual([{ id: 'a', row: 3 }])
+  })
+})
+
+describe('withoutPin', () => {
+  it('移除指定 id 的钉子，不存在时保持原引用', () => {
+    const pins = [{ id: 'a', row: 1 }, { id: 'b', row: 2 }]
+    expect(withoutPin(pins, 'a')).toEqual([{ id: 'b', row: 2 }])
+    expect(withoutPin(pins, 'missing')).toBe(pins)
   })
 })

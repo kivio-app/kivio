@@ -119,6 +119,19 @@ describe('useInsertionReorder', () => {
     expect(onClick).not.toHaveBeenCalled()
     document.removeEventListener('click', onClick)
   })
+
+  it('跨元素松手未紧随 click 时，不会吞掉用户下一次正常点击', async () => {
+    setup()
+    const onClick = vi.fn()
+    document.addEventListener('click', onClick)
+    fireEvent(screen.getByTestId('row-a'), pointer('pointerdown', 0))
+    fireEvent(document, pointer('pointermove', 50))
+    fireEvent(document, pointer('pointerup', 50))
+    await new Promise((resolve) => window.setTimeout(resolve, 0))
+    fireEvent.click(screen.getByTestId('row-b'))
+    expect(onClick).toHaveBeenCalledOnce()
+    document.removeEventListener('click', onClick)
+  })
 })
 
 /**
@@ -164,5 +177,155 @@ describe('useInsertionReorder 作用域隔离', () => {
     fireEvent(document, pointer('pointerup', 200))
     // g2 里只有 c、d 两行，c 拖到底 → 最终下标 1（不是全局的 3）
     expect(onDrop).toHaveBeenCalledWith('c', 1, 'g2')
+  })
+})
+
+describe('useInsertionReorder 跨分组拖放', () => {
+  function CrossGroupHarness({
+    onDrop,
+    onDropToGroup,
+    groups,
+  }: {
+    onDrop: (id: string, to: number, scope: string) => void
+    onDropToGroup: (id: string, targetGroupId: string, fromScopeId: string, toIndex?: number) => void
+    groups: Array<{ id: string; ids: string[] }>
+  }) {
+    const listRef = useRef<HTMLDivElement>(null)
+    const { draggingId, lineTop, dropGroupId, startDrag } = useInsertionReorder({
+      listRef,
+      rowSelector: '.row',
+      dropGroupSelector: '[data-drop-group]',
+      onDrop,
+      onDropToGroup,
+    })
+    return (
+      <div ref={listRef} data-testid="list">
+        <span data-testid="cross-state">{`${draggingId ?? 'none'}:${dropGroupId ?? '-'}:${lineTop ?? '-'}`}</span>
+        {groups.map((group) => (
+          <div key={group.id} data-drop-group={group.id} data-testid={`group-${group.id}`}>
+            <div data-testid={`header-${group.id}`} />
+            {group.ids.length > 0 && (
+              <div data-reorder-scope={group.id}>
+                {group.ids.map((id) => (
+                  <div
+                    key={id}
+                    className="row"
+                    data-reorder-id={id}
+                    data-testid={`row-${id}`}
+                    onPointerDown={(e) => startDrag(e, id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  it('拖到折叠或空目标分组时高亮分组、不画插入线，松手触发跨分组移动', () => {
+    const onDrop = vi.fn()
+    const onDropToGroup = vi.fn()
+    render(
+      <CrossGroupHarness
+        onDrop={onDrop}
+        onDropToGroup={onDropToGroup}
+        groups={[
+          { id: 'set-a', ids: ['c1'] },
+          { id: 'set-b', ids: [] },
+        ]}
+      />,
+    )
+    stub(screen.getByTestId('group-set-a'), 0, 60)
+    stub(screen.getByTestId('row-c1'), 30, 30)
+    stub(screen.getByTestId('group-set-b'), 64, 30)
+
+    fireEvent(screen.getByTestId('row-c1'), pointer('pointerdown', 40))
+    fireEvent(document, pointer('pointermove', 78))
+    expect(screen.getByTestId('cross-state').textContent).toBe('c1:set-b:-')
+    fireEvent(document, pointer('pointerup', 78))
+
+    expect(onDrop).not.toHaveBeenCalled()
+    expect(onDropToGroup).toHaveBeenCalledWith('c1', 'set-b', 'set-a', undefined)
+  })
+
+  it('拖到展开目标分组的标题行无插入线，拖到对话间显示插入线并带回目标下标', () => {
+    const onDrop = vi.fn()
+    const onDropToGroup = vi.fn()
+    render(
+      <CrossGroupHarness
+        onDrop={onDrop}
+        onDropToGroup={onDropToGroup}
+        groups={[
+          { id: 'set-a', ids: ['c1', 'c2'] },
+          { id: 'set-b', ids: ['c3', 'c4'] },
+        ]}
+      />,
+    )
+    stub(screen.getByTestId('group-set-a'), 0, 90)
+    stub(screen.getByTestId('row-c1'), 30, 30)
+    stub(screen.getByTestId('row-c2'), 60, 30)
+    stub(screen.getByTestId('group-set-b'), 94, 90)
+    stub(screen.getByTestId('row-c3'), 124, 30)
+    stub(screen.getByTestId('row-c4'), 154, 30)
+
+    // 先悬停在目标集标题行（94..123）→ 高亮目标集，不画插入线
+    fireEvent(screen.getByTestId('row-c1'), pointer('pointerdown', 40))
+    fireEvent(document, pointer('pointermove', 105))
+    expect(screen.getByTestId('cross-state').textContent).toBe('c1:set-b:-')
+
+    // 继续拖到 c3 下半段（y=145 > 124+15，且 < 154+15）→ 插入槽 1，线在 124+30=154
+    fireEvent(document, pointer('pointermove', 145))
+    expect(screen.getByTestId('cross-state').textContent).toBe('c1:set-b:154')
+    fireEvent(document, pointer('pointerup', 145))
+
+    expect(onDrop).not.toHaveBeenCalled()
+    expect(onDropToGroup).toHaveBeenCalledWith('c1', 'set-b', 'set-a', 1)
+  })
+
+  it('启用跨分组后仍保留源分组内重排，并支持拖到空白/按 Escape 取消', () => {
+    const onDrop = vi.fn()
+    const onDropToGroup = vi.fn()
+    render(
+      <CrossGroupHarness
+        onDrop={onDrop}
+        onDropToGroup={onDropToGroup}
+        groups={[
+          { id: 'set-a', ids: ['c1', 'c2'] },
+          { id: 'set-b', ids: [] },
+        ]}
+      />,
+    )
+    stub(screen.getByTestId('group-set-a'), 0, 90)
+    stub(screen.getByTestId('row-c1'), 30, 30)
+    stub(screen.getByTestId('row-c2'), 60, 30)
+    stub(screen.getByTestId('group-set-b'), 94, 30)
+
+    // 源分组内拖动：c1 拖到 c2 下半段（y=80）→ 同组重排到下标 1
+    fireEvent(screen.getByTestId('row-c1'), pointer('pointerdown', 40))
+    fireEvent(document, pointer('pointermove', 80))
+    expect(screen.getByTestId('cross-state').textContent).toBe('c1:-:90')
+    fireEvent(document, pointer('pointerup', 80))
+    expect(onDrop).toHaveBeenCalledWith('c1', 1, 'set-a')
+    expect(onDropToGroup).not.toHaveBeenCalled()
+
+    onDrop.mockClear()
+    // 跨过目标集拖到下方空白（y=220）→ 无落点，松手不触发任何回调
+    fireEvent(screen.getByTestId('row-c1'), pointer('pointerdown', 40))
+    fireEvent(document, pointer('pointermove', 220))
+    expect(screen.getByTestId('cross-state').textContent).toBe('c1:-:-')
+    fireEvent(document, pointer('pointerup', 220))
+    expect(onDrop).not.toHaveBeenCalled()
+    expect(onDropToGroup).not.toHaveBeenCalled()
+
+    // 悬停在目标集上按 Escape → 取消拖拽
+    fireEvent(screen.getByTestId('row-c1'), pointer('pointerdown', 40))
+    fireEvent(document, pointer('pointermove', 105))
+    expect(screen.getByTestId('cross-state').textContent).toBe('c1:set-b:-')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByTestId('cross-state').textContent).toBe('none:-:-')
+    fireEvent(document, pointer('pointerup', 105))
+    expect(onDrop).not.toHaveBeenCalled()
+    expect(onDropToGroup).not.toHaveBeenCalled()
   })
 })
