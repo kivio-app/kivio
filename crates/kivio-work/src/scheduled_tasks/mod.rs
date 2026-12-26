@@ -228,10 +228,11 @@ impl ScheduledTasks {
             next_run_at,
             missed_run_grace_minutes,
             precheck,
+            provider_id_override,
+            model_override,
+            connection_id_override,
         } = validate_input(&input, now)?;
 
-        let provider_id_override = clean_selection(input.provider_id_override.as_deref());
-        let model_override = clean_selection(input.model_override.as_deref());
         let thinking_level_override = input
             .thinking_level_override
             .as_deref()
@@ -270,6 +271,7 @@ impl ScheduledTasks {
                     existing.precheck = precheck;
                     existing.provider_id_override = provider_id_override;
                     existing.model_override = model_override;
+                    existing.connection_id_override = connection_id_override;
                     existing.thinking_level_override = thinking_level_override;
                     if let Some(silent) = input.silent_on_no_change {
                         existing.silent_on_no_change = silent;
@@ -297,6 +299,7 @@ impl ScheduledTasks {
                         precheck,
                         provider_id_override,
                         model_override,
+                        connection_id_override,
                         thinking_level_override,
                         silent_on_no_change: input.silent_on_no_change.unwrap_or_default(),
                         usage_summary: TaskUsageSummary::default(),
@@ -1006,6 +1009,9 @@ pub struct ValidInput {
     pub next_run_at: Option<i64>,
     pub missed_run_grace_minutes: Option<u32>,
     pub precheck: Option<TaskPrecheck>,
+    pub provider_id_override: Option<String>,
+    pub model_override: Option<String>,
+    pub connection_id_override: Option<String>,
 }
 
 /// Everything about a task except its conversation; checked before a new
@@ -1045,6 +1051,14 @@ pub fn validate_input(input: &ScheduledTaskInput, now: i64) -> Result<ValidInput
             })
         }
     });
+    let provider_id_override = clean_selection(input.provider_id_override.as_deref());
+    let model_override = clean_selection(input.model_override.as_deref());
+    let connection_id_override = clean_selection(input.connection_id_override.as_deref());
+    if connection_id_override.is_some()
+        && (provider_id_override.is_none() || model_override.is_none())
+    {
+        return Err("连接来源需要同时指定服务商和模型".into());
+    }
     Ok(ValidInput {
         name,
         prompt,
@@ -1053,6 +1067,9 @@ pub fn validate_input(input: &ScheduledTaskInput, now: i64) -> Result<ValidInput
         next_run_at,
         missed_run_grace_minutes: input.missed_run_grace_minutes,
         precheck,
+        provider_id_override,
+        model_override,
+        connection_id_override,
     })
 }
 
@@ -1173,6 +1190,7 @@ pub fn start_running_job_for_test(svc: &ScheduledTasks) -> (ScheduledTask, TaskR
                 precheck: None,
                 provider_id_override: None,
                 model_override: None,
+                connection_id_override: None,
                 thinking_level_override: None,
                 silent_on_no_change: None,
             },
@@ -1210,8 +1228,29 @@ pub(crate) mod tests {
             precheck: None,
             provider_id_override: None,
             model_override: None,
+            connection_id_override: None,
             thinking_level_override: None,
             silent_on_no_change: None,
+        }
+    }
+
+    #[test]
+    fn new_conversation_target_preserves_optional_connection_id() {
+        for connection in [Some("connection-b"), None] {
+            let mut target = serde_json::json!({
+                "kind": "newConversation",
+                "providerId": "provider",
+                "model": "model",
+            });
+            if let Some(connection) = connection {
+                target["connectionId"] = serde_json::json!(connection);
+            }
+            let TaskTarget::NewConversation { connection_id, .. } =
+                serde_json::from_value(target).unwrap()
+            else {
+                panic!("expected new conversation target");
+            };
+            assert_eq!(connection_id.as_deref(), connection);
         }
     }
 
@@ -1228,6 +1267,7 @@ pub(crate) mod tests {
             "target": {"kind": "conversation", "conversationId": "conv_1"},
             "providerIdOverride": " low-cost ",
             "modelOverride": " gpt-5-mini ",
+            "connectionIdOverride": " connection-b ",
             "thinkingLevelOverride": "low",
             "silentOnNoChange": true
         });
@@ -1243,13 +1283,25 @@ pub(crate) mod tests {
         let wire = serde_json::to_value(reopened.get(&saved.id).unwrap()).unwrap();
         assert_eq!(wire["providerIdOverride"], "low-cost");
         assert_eq!(wire["modelOverride"], "gpt-5-mini");
+        assert_eq!(wire["connectionIdOverride"], "connection-b");
         assert_eq!(wire["thinkingLevelOverride"], "low");
         assert_eq!(wire["silentOnNoChange"], true);
+
+        let mut provider_model_only = wire.clone();
+        provider_model_only
+            .as_object_mut()
+            .unwrap()
+            .remove("connectionIdOverride");
+        let old_task: ScheduledTask = serde_json::from_value(provider_model_only).unwrap();
+        assert_eq!(old_task.provider_id_override.as_deref(), Some("low-cost"));
+        assert_eq!(old_task.model_override.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(old_task.connection_id_override, None);
 
         let mut legacy = wire;
         for key in [
             "providerIdOverride",
             "modelOverride",
+            "connectionIdOverride",
             "thinkingLevelOverride",
             "silentOnNoChange",
         ] {
@@ -1258,26 +1310,60 @@ pub(crate) mod tests {
         let legacy: ScheduledTask = serde_json::from_value(legacy).unwrap();
         assert_eq!(legacy.provider_id_override, None);
         assert_eq!(legacy.model_override, None);
+        assert_eq!(legacy.connection_id_override, None);
         assert_eq!(legacy.thinking_level_override, None);
         assert!(!legacy.silent_on_no_change);
 
         let mut edit = draft;
         edit["id"] = json!(saved.id);
+        edit["connectionIdOverride"] = json!("connection-a");
+        let rerouted = reopened
+            .save(
+                serde_json::from_value(edit.clone()).unwrap(),
+                TaskSource::User,
+                1_001,
+            )
+            .unwrap();
+        assert_eq!(
+            rerouted.connection_id_override.as_deref(),
+            Some("connection-a")
+        );
+        assert_eq!(rerouted.model_override.as_deref(), Some("gpt-5-mini"));
+
         edit["providerIdOverride"] = Value::Null;
         edit["modelOverride"] = Value::Null;
+        let incomplete = serde_json::from_value(edit.clone()).unwrap();
+        assert!(reopened.save(incomplete, TaskSource::User, 1_002).is_err());
+        assert_eq!(
+            reopened
+                .get(&saved.id)
+                .unwrap()
+                .connection_id_override
+                .as_deref(),
+            Some("connection-a")
+        );
+        edit["connectionIdOverride"] = Value::Null;
         edit["thinkingLevelOverride"] = json!("unsupported");
         edit["silentOnNoChange"] = json!(false);
         let edited = reopened
             .save(
                 serde_json::from_value(edit).unwrap(),
                 TaskSource::User,
-                1_001,
+                1_003,
             )
             .unwrap();
         assert_eq!(edited.provider_id_override, None);
         assert_eq!(edited.model_override, None);
+        assert_eq!(edited.connection_id_override, None);
         assert_eq!(edited.thinking_level_override, None);
         assert!(!edited.silent_on_no_change);
+
+        let mut legacy_edit = input(ScheduleRule::webhook());
+        legacy_edit.id = Some(edited.id);
+        legacy_edit.model_override = Some("gpt-5-mini".into());
+        let legacy_edit = reopened.save(legacy_edit, TaskSource::User, 1_004).unwrap();
+        assert_eq!(legacy_edit.model_override.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(legacy_edit.connection_id_override, None);
     }
 
     #[test]
@@ -1596,6 +1682,7 @@ pub(crate) mod tests {
             agent_runtime: None,
             provider_id: None,
             model: None,
+            connection_id: None,
             project_id: None,
             thinking_level: None,
         };
@@ -1625,6 +1712,7 @@ pub(crate) mod tests {
                 precheck: None,
                 provider_id_override: None,
                 model_override: None,
+                connection_id_override: None,
                 thinking_level_override: None,
                 silent_on_no_change: None,
             },

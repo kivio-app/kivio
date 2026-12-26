@@ -137,3 +137,61 @@ it('uses provider oauthProvider for builtinWebSearchSupported and guards stale s
   })
   expect(result.current.selectedSet).toBeNull()
 })
+
+it('uses the checked legacy chat source in a popout and recomputes search for a same-name switch', () => {
+  const chat: Conversation = {
+    id: 'legacy', revision: 1, title: '', provider_id: 'p', model: 'shared',
+    messages: [{ id: 'm', role: 'user', content: 'hello', timestamp: 1 }], created_at: 1, updated_at: 1,
+  }
+  const source = { enabled: true, availableModels: ['shared'], enabledModelsConfigured: true,
+    modelInfo: { shared: { supportsChat: true, protocolHint: 'openai_responses' } } }
+  vi.spyOn(settingsCache, 'peekSettings').mockReturnValue({ providers: [{
+    id: 'p', apiFormat: 'openai_chat', enabledModels: ['shared'], baseUrl: 'https://gateway.invalid/v1', connections: [
+      { ...source, id: 'a', apiFormat: 'openai_chat', enabledModels: [] },
+      { ...source, id: 'b', apiFormat: 'auto', enabledModels: ['shared'] },
+    ],
+  }] } as never)
+  const { result, rerender } = renderHook((conversation: Conversation) => usePopoutComposer({
+    conversation, setConversation: vi.fn(), conversationId: chat.id, lang: 'en', displayMessages: [],
+    streaming: false, usesChatRuntime: true, usesExternalRuntime: false, runtime: normalizeAgentRuntime(chat),
+    detectedExternalAgents: [], onSend: vi.fn(), onCancel: vi.fn(), cancelVisible: false,
+    cancelling: false, disabled: false,
+  }), { initialProps: chat })
+  expect(result.current.activeConnectionId).toBe('b')
+  expect(result.current.builtinWebSearchSupported).toBe(true)
+  rerender({ ...chat, reply_models: [{ provider_id: 'p', model: 'shared', connection_id: 'a' }] })
+  expect(result.current.activeConnectionId).toBe('a')
+  expect(result.current.builtinWebSearchSupported).toBe(false)
+  rerender({ ...chat, connectionId: 'deleted' })
+  expect(result.current.activeConnectionId).toBe('deleted')
+  expect(result.current.builtinWebSearchSupported).toBe(false)
+})
+
+it('persists and clears the connection when changing the popout model', async () => {
+  vi.spyOn(settingsCache, 'updateSettingsCached').mockResolvedValue({} as Awaited<ReturnType<typeof settingsCache.updateSettingsCached>>)
+  const message: Conversation['messages'][number] = { id: 'm1', role: 'user', content: 'Keep history', timestamp: 1 }
+  const saved: Conversation = {
+    id: 'popout-model', revision: 1, title: '', provider_id: 'p', model: 'shared',
+    connection_id: 'key-1', messages: [message], created_at: 1, updated_at: 1,
+  }
+  const update = vi.spyOn(chatApi, 'updateConversation')
+    .mockResolvedValueOnce({ ...saved, revision: 2, connection_id: 'key-2', messages: [] })
+    .mockResolvedValueOnce({ ...saved, revision: 3, provider_id: 'legacy', model: 'plain', connection_id: null, messages: [] })
+  const { result } = renderHook(() => {
+    const [conversation, setConversation] = useState<Conversation | null>(saved)
+    const composer = usePopoutComposer({
+      conversation, setConversation, conversationId: saved.id, lang: 'en', displayMessages: saved.messages,
+      streaming: false, usesChatRuntime: false, usesExternalRuntime: false, runtime: normalizeAgentRuntime(saved),
+      detectedExternalAgents: [], onSend: vi.fn(), onCancel: vi.fn(), cancelVisible: false,
+      cancelling: false, disabled: false,
+    })
+    return { conversation, changeModel: composer.changeModel }
+  })
+
+  await act(async () => { await result.current.changeModel('p', 'shared', 'key-2') })
+  expect(update).toHaveBeenNthCalledWith(1, saved.id, { providerId: 'p', model: 'shared', connectionId: 'key-2' })
+  expect(result.current.conversation).toMatchObject({ connection_id: 'key-2', messages: [message] })
+  await act(async () => { await result.current.changeModel('legacy', 'plain') })
+  expect(update).toHaveBeenNthCalledWith(2, saved.id, { providerId: 'legacy', model: 'plain', connectionId: '' })
+  expect(result.current.conversation).toMatchObject({ connection_id: null, messages: [message] })
+})

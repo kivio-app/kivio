@@ -59,6 +59,7 @@ export interface AgentData {
   externalModel?: string | null
   providerId?: string | null
   model?: string | null
+  connectionId?: string | null
   /** 非空 = 额外挂载写入/执行类工具；空 = 只挂只读工具 + skill 加载器，不挂记忆。 */
   toolIds?: string[]
   skillIds?: string[]

@@ -576,6 +576,7 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
         forceNew: false,
         providerId: conv.provider_id,
         model: conv.model,
+        connectionId: conv.connection_id ?? conv.connectionId,
         projectName: null,
         projectId: conv.project_id ?? conv.projectId ?? null,
         setId: conv.set_id ?? conv.setId ?? null,
@@ -738,6 +739,7 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
   }, [executionOwner, handleSend, handleSendWhileRunning])
 
   const {
+    activeConnectionId,
     contextCompressing = false,
     animateClearBoundaryId = null,
     projectName = null,
@@ -827,6 +829,7 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
     lang,
     sessionProviderId: conversation?.provider_id,
     sessionModel: conversation?.model,
+    sessionConnectionId: activeConnectionId,
     groupSelections: conversation?.group_selections ?? conversation?.groupSelections,
     onSetGroupSelection: messageActions.setGroupSelection,
     onUpdateMessage: messageActions.updateMessage,
@@ -845,6 +848,7 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
 
   return {
     conversation,
+    activeConnectionId,
     loadError,
     runtime,
     externalAgent,

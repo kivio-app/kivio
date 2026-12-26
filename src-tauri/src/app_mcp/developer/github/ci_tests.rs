@@ -127,6 +127,7 @@ async fn ci_bot_reconciles_duplicate_failure_and_returns_to_original_thread() {
             cwd: Some(repo.to_string_lossy().into_owned()),
             worktree: None,
             bot_id: None,
+            connection_id: None,
         }),
     )
     .await

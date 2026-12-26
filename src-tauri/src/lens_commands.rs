@@ -870,11 +870,75 @@ pub(crate) async fn lens_capture_region(
     }
 }
 
+/// 只有完整继承时才沿用翻译来源。旧设置若只填了供应商或模型，继续逐字段回退。
+fn lens_model_binding(settings: &settings::Settings) -> (&str, &str, Option<&str>) {
+    let lens = &settings.lens;
+    if lens.connection_id.is_some() {
+        return (
+            &lens.provider_id,
+            &lens.model,
+            lens.connection_id.as_deref(),
+        );
+    }
+    if lens.provider_id.is_empty() && lens.model.is_empty() {
+        return (
+            &settings.translator_provider_id,
+            &settings.translator_model,
+            settings.translator_connection_id.as_deref(),
+        );
+    }
+    (
+        Some(lens.provider_id.as_str())
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&settings.translator_provider_id),
+        Some(lens.model.as_str())
+            .filter(|model| !model.is_empty())
+            .unwrap_or(&settings.translator_model),
+        None,
+    )
+}
+
+fn resolve_lens_provider(
+    settings: &settings::Settings,
+    provider_id: &str,
+    model: &str,
+    connection_id: Option<&str>,
+    missing_provider_error: &str,
+) -> Result<settings::ModelProvider, String> {
+    let provider = settings
+        .get_provider(provider_id)
+        .ok_or_else(|| missing_provider_error.to_string())?;
+    if model.trim().is_empty() {
+        return Err("Please select a model first".to_string());
+    }
+    let routed = provider.resolve_connection_for_model_id(model, connection_id);
+    if connection_id.is_some() && !routed.enabled {
+        return Err("Selected model connection is unavailable".to_string());
+    }
+    Ok(routed)
+}
+
+fn resolve_screenshot_translation_provider(
+    settings: &settings::Settings,
+    missing_provider_error: &str,
+) -> Result<settings::ModelProvider, String> {
+    let config = &settings.screenshot_translation;
+    let provider = resolve_lens_provider(
+        settings,
+        &config.provider_id,
+        &config.model,
+        config.connection_id.as_deref(),
+        missing_provider_error,
+    )?;
+    provider.require_authentication(|| "Please log in to the provider first".into())?;
+    Ok(provider)
+}
+
 /// 多轮提问：调用 vision API 流式发出 lens-stream 事件。
 /// 字段全部独立。空字符串使用默认值：
 ///   - default_language：空 → 跟 settings.target_lang（"auto" 视为 "zh"）
 ///   - system_prompt / question_prompt：空 → default_system_prompt / default_question_prompt 模板
-///   - provider_id / model：空 → fallback 到 translator_provider_id / translator_model
+///   - 未选择独立模型时继承输入翻译的模型和连接。
 ///   - 固定流式输出；推理强度来自 lens.thinking_level
 #[tauri::command]
 pub(crate) async fn lens_ask(
@@ -894,32 +958,6 @@ pub(crate) async fn lens_ask(
     } else {
         "zh".to_string()
     };
-    // Lens 固定流式输出；推理强度按实际调用的模型（空则回落到翻译模型）解析。
-    let thinking = {
-        let level = settings.lens.thinking_level.as_deref().unwrap_or("");
-        let provider_id = Some(settings.lens.provider_id.as_str())
-            .filter(|id| !id.is_empty())
-            .unwrap_or(&settings.translator_provider_id);
-        let model = Some(settings.lens.model.as_str())
-            .filter(|model| !model.is_empty())
-            .unwrap_or(&settings.translator_model);
-        match settings.get_provider(provider_id) {
-            Some(provider) => ThinkingChoice::resolve(level, provider, model),
-            None => ThinkingChoice::MODEL_DEFAULT,
-        }
-    };
-
-    let provider_override = if !settings.lens.provider_id.is_empty() {
-        Some(settings.lens.provider_id.clone())
-    } else {
-        None
-    };
-    let model_override = if !settings.lens.model.is_empty() {
-        Some(settings.lens.model.clone())
-    } else {
-        None
-    };
-
     let has_image = !image_id.is_empty();
 
     // question_prompt：lens 自定义 → 默认模板（无图时返回空，不附加前缀）
@@ -942,6 +980,23 @@ pub(crate) async fn lens_ask(
           "error": "Missing messages"
         }));
     }
+
+    let (provider_id, model, connection_id) = lens_model_binding(&settings);
+    let provider = match resolve_lens_provider(
+        &settings,
+        provider_id,
+        model,
+        connection_id,
+        "Vision provider not found",
+    ) {
+        Ok(provider) => provider,
+        Err(error) => return Ok(serde_json::json!({ "success": false, "error": error })),
+    };
+    let thinking = ThinkingChoice::resolve(
+        settings.lens.thinking_level.as_deref().unwrap_or(""),
+        &provider,
+        model,
+    );
 
     let web_search_requested = web_search.unwrap_or(false);
     let mut web_search_results: Vec<WebSearchResult> = Vec::new();
@@ -979,8 +1034,8 @@ pub(crate) async fn lens_ask(
                 user_question,
                 &language,
                 retry_attempts,
-                provider_override.as_deref(),
-                model_override.as_deref(),
+                &provider,
+                model,
             )
             .await
             .unwrap_or_else(|err| {
@@ -1155,8 +1210,8 @@ pub(crate) async fn lens_ask(
         true,
         "answer",
         "lens-stream",
-        provider_override.as_deref(),
-        model_override.as_deref(),
+        &provider,
+        model,
         system_prompt_override.as_deref(),
         thinking,
         "lens",
@@ -1400,8 +1455,8 @@ async fn plan_lens_web_search_tool_call(
     user_question: &str,
     language: &str,
     retry_attempts: usize,
-    provider_override: Option<&str>,
-    model_override: Option<&str>,
+    provider: &settings::ModelProvider,
+    model: &str,
 ) -> Result<WebSearchToolPlan, String> {
     let user_question = user_question.trim();
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z");
@@ -1446,8 +1501,8 @@ async fn plan_lens_web_search_tool_call(
         false,
         "answer",
         "lens-stream",
-        provider_override,
-        model_override,
+        provider,
+        model,
         Some(system_prompt),
         ThinkingChoice::OFF,
         "lens",
@@ -1568,23 +1623,11 @@ pub(crate) async fn lens_translate(
     };
 
     let settings = state.settings_read().clone();
-    let ocr_provider = match settings.get_provider(&settings.screenshot_translation.provider_id) {
-        Some(p) => p.clone(),
-        None => {
-            return Ok(serde_json::json!({ "success": false, "error": "OCR provider not found" }))
-        }
-    };
-    if let Err(error) =
-        ocr_provider.require_authentication(|| "Please log in to the provider first".into())
-    {
-        return Ok(serde_json::json!({ "success": false, "error": error }));
-    }
-    if settings.screenshot_translation.model.trim().is_empty() {
-        return Ok(serde_json::json!({
-          "success": false,
-          "error": "Please select a model first"
-        }));
-    }
+    let ocr_provider =
+        match resolve_screenshot_translation_provider(&settings, "OCR provider not found") {
+            Ok(provider) => provider,
+            Err(error) => return Ok(serde_json::json!({ "success": false, "error": error })),
+        };
 
     let retry_attempts = effective_retry_attempts(&settings);
     let direct_translate = settings.screenshot_translation.direct_translate;
@@ -1823,25 +1866,16 @@ pub(crate) async fn lens_translate_text(
     }
 
     let settings = state.settings_read().clone();
-    let provider = match settings.get_provider(&settings.screenshot_translation.provider_id) {
-        Some(p) => p.clone(),
-        None => {
-            let msg = "Translation provider not found".to_string();
-            emit_done(false, Some(&msg));
-            return Ok(serde_json::json!({ "success": false, "error": msg }));
+    let provider = match resolve_screenshot_translation_provider(
+        &settings,
+        "Translation provider not found",
+    ) {
+        Ok(provider) => provider,
+        Err(error) => {
+            emit_done(false, Some(&error));
+            return Ok(serde_json::json!({ "success": false, "error": error }));
         }
     };
-    if let Err(msg) =
-        provider.require_authentication(|| "Please log in to the provider first".into())
-    {
-        emit_done(false, Some(&msg));
-        return Ok(serde_json::json!({ "success": false, "error": msg }));
-    }
-    if settings.screenshot_translation.model.trim().is_empty() {
-        let msg = "Please select a model first".to_string();
-        emit_done(false, Some(&msg));
-        return Ok(serde_json::json!({ "success": false, "error": msg }));
-    }
 
     let retry_attempts = effective_retry_attempts(&settings);
     let direct_translate = settings.screenshot_translation.direct_translate;
@@ -2169,18 +2203,13 @@ pub(crate) async fn lens_replace_translate(
             "missingBytes": pack_status.missing_bytes,
         }));
     }
-    let provider = match settings.get_provider(&settings.screenshot_translation.provider_id) {
-        Some(p) => p.clone(),
-        None => return fail("Translation provider not found"),
+    let provider = match resolve_screenshot_translation_provider(
+        &settings,
+        "Translation provider not found",
+    ) {
+        Ok(provider) => provider,
+        Err(error) => return fail(&error),
     };
-    if let Err(msg) =
-        provider.require_authentication(|| "Please log in to the provider first".into())
-    {
-        return fail(&msg);
-    }
-    if settings.screenshot_translation.model.trim().is_empty() {
-        return fail("Please select a model first");
-    }
 
     let ocr_lines = match state.rapidocr.ocr_image_lines(&temp_path, ocr_tier).await {
         Ok(lines) => lines,
@@ -2359,19 +2388,12 @@ pub(crate) fn lens_close(app: AppHandle) -> Result<(), String> {
         // 下次触发由 ensure_lens_window / ensure_translate_window 重建。
         // 先 hide 再 destroy：直接 destroy 会触发 Windows 的窗口关闭动画（全屏浮层往中间缩，
         // 即视觉回归）。先即时 hide 让它瞬间消失，再销毁已不可见的窗口就没有可见动画。
-        #[cfg(target_os = "windows")]
+        let _ = window.hide();
+        // 仅 macOS 需要把 NSPanel 恢复为原窗口类后销毁，其他平台直接销毁已隐藏窗口。
+        #[cfg(not(target_os = "macos"))]
+        let _ = window.destroy();
+        #[cfg(target_os = "macos")]
         {
-            let _ = window.hide();
-            let _ = window.destroy();
-        }
-        // macOS：浮窗被 object_setClass 换成了自定义 NSPanel 子类，destroy() 时 tao/wry 按原类
-        // 清理会抛 ObjC 异常穿过 FFI → "Rust cannot catch foreign exceptions" abort。所以只能
-        // 复用（隐藏 + 复位全屏几何，避免下次 show 还停在上次浮动 bar 位置）。
-        #[cfg(not(target_os = "windows"))]
-        {
-            // macOS：换回原窗口类后 destroy，终结 WebContent 进程回收内存（about:blank 实测
-            // 不回收，只有销毁进程才行）。下次触发由 ensure_lens/translate_window 冷重建。
-            let _ = window.hide();
             windows::destroy_overlay_window(&window);
         }
     }
@@ -3127,6 +3149,73 @@ pub(crate) fn lens_delete_history_image(app: AppHandle, image_id: String) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lens_inherits_the_translator_connection_only_for_an_inherited_model() {
+        let mut settings = settings::Settings {
+            translator_provider_id: "translator".into(),
+            translator_model: "shared".into(),
+            translator_connection_id: Some("key-b".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            lens_model_binding(&settings),
+            ("translator", "shared", Some("key-b"))
+        );
+
+        settings.lens.model = "legacy-override".into();
+        assert_eq!(
+            lens_model_binding(&settings),
+            ("translator", "legacy-override", None)
+        );
+
+        settings.lens.provider_id = "vision".into();
+        settings.lens.model = "shared".into();
+        settings.lens.connection_id = Some("key-a".into());
+        assert_eq!(
+            lens_model_binding(&settings),
+            ("vision", "shared", Some("key-a"))
+        );
+    }
+
+    #[test]
+    fn screenshot_translation_routes_by_connection_and_rejects_an_unavailable_source() {
+        let provider: settings::ModelProvider = serde_json::from_value(serde_json::json!({
+            "id": "provider",
+            "name": "Test provider",
+            "baseUrl": "https://first.example/v1",
+            "connections": [
+                { "id": "key-a", "availableModels": ["shared"], "apiFormat": "openai_chat" },
+                { "id": "key-b", "availableModels": ["shared"], "apiFormat": "gemini", "baseUrl": "https://second.example/v1beta" }
+            ]
+        }))
+        .unwrap();
+        let mut settings = settings::Settings {
+            providers: vec![provider],
+            ..Default::default()
+        };
+        settings.screenshot_translation.provider_id = "provider".into();
+        settings.screenshot_translation.model = "shared".into();
+
+        let legacy =
+            resolve_screenshot_translation_provider(&settings, "Missing provider").unwrap();
+        assert_eq!(legacy.connections[0].id, "key-a");
+        settings.screenshot_translation.connection_id = Some("key-b".into());
+        let routed =
+            resolve_screenshot_translation_provider(&settings, "Missing provider").unwrap();
+        assert_eq!(routed.connections[0].id, "key-b");
+        assert_eq!(routed.base_url, "https://second.example/v1beta");
+        assert_eq!(
+            routed.api_format_kind(),
+            settings::ProviderApiFormat::Gemini
+        );
+
+        settings.providers[0].connections[1].enabled = false;
+        assert_eq!(
+            resolve_screenshot_translation_provider(&settings, "Missing provider").unwrap_err(),
+            "Selected model connection is unavailable"
+        );
+    }
 
     #[test]
     fn freeze_crop_rounds_edges_not_width_independently() {

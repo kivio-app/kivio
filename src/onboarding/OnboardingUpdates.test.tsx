@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, type Settings } from '../api/tauri'
 import { i18n } from '../components/i18n'
@@ -7,14 +7,17 @@ import { makeProvider, makeSettings } from '../settings/tabs/testFixtures'
 import { ProviderSetupPanel } from './ProviderSetupPanel'
 import { HotkeyStep } from './steps/HotkeyStep'
 import { DoneStep } from './steps/DoneStep'
-import { validateProviderStep } from './validation'
+import { isProviderModelBindingUsable, validateProviderStep } from './validation'
 
 vi.mock('../api/tauri', async () => {
   const actual = await vi.importActual<typeof import('../api/tauri')>('../api/tauri')
   return { ...actual, api: {
     ...actual.api,
     providerOAuthChatGPTAccounts: vi.fn(),
-    fetchModelCatalog: vi.fn(async () => ({ models: ['plan-model'], displayNames: { 'plan-model': 'Plan Model' }, capabilities: {} })),
+    fetchModelCatalog: vi.fn(async () => ({
+      models: ['plan-model'], displayNames: { 'plan-model': 'Plan Model' }, capabilities: {},
+      modelInfo: { 'plan-model': { purpose: 'chat', supportsChat: true, advertisedProtocols: ['openai_responses'] } },
+    })),
     providerOAuthStart: vi.fn(async () => ({ loginId: 'login', userCode: '', verificationUrl: '', interval: 3, expiresAt: 1900000000 })),
     providerOAuthPoll: vi.fn(async () => ({ status: 'authorized', interval: 3, auth: { provider: 'chatgpt', credentialId: 'credential' } })),
     providerOAuthCancel: vi.fn(async () => {}),
@@ -46,7 +49,11 @@ describe('onboarding matches current capabilities', () => {
       render(<Setup />)
       const test = screen.getByRole('button', { name: '测试连接' })
       expect(test).toBeDisabled()
-      fireEvent.change(screen.getByPlaceholderText('sk-...'), { target: { value: 'sk-replacement' } })
+      const key = screen.getByLabelText(i18n.zh.onboardingProviderApiKey)
+      expect(key).toHaveAttribute('placeholder', 'sk-...')
+      expect(key).toHaveAttribute('type', 'password')
+      expect(screen.getByRole('button', { name: i18n.zh.onboardingProviderProtocol })).toBeEnabled()
+      fireEvent.change(key, { target: { value: 'sk-replacement' } })
       expect(test).toBeEnabled()
       expect(latest.providers[0].apiKeys).toEqual(['sk-replacement', 'sk-backup'])
       expect(latest.providers[0].disabledKeyIndices).toEqual(disabledKeyIndices.filter(index => index !== 0))
@@ -59,11 +66,13 @@ describe('onboarding matches current capabilities', () => {
 
   it('authorizes an OAuth preset and tests with the unsaved credential reference', async () => {
     vi.useFakeTimers()
+    let latest = makeSettings()
     vi.mocked(api.providerOAuthChatGPTAccounts).mockResolvedValueOnce([]).mockResolvedValue([
       { credentialId: 'credential', clientId: 'client', subject: 'subject', email: 'person@example.test', connected: true, planEnabled: true },
     ])
     function Setup() {
-      const [settings, setSettings] = useState(makeSettings())
+      const [settings, setSettings] = useState(latest)
+      latest = settings
       return <ProviderSetupPanel t={i18n.zh} lang="zh" settings={settings} onChange={setSettings} />
     }
     render(<Setup />)
@@ -74,6 +83,7 @@ describe('onboarding matches current capabilities', () => {
     expect(screen.getByText(/请在浏览器中完成 ChatGPT 授权/)).toBeInTheDocument()
     await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
     expect(screen.getByText(/当前账号 · person@example.test/)).toBeInTheDocument()
+    expect(validateProviderStep(latest).ok).toBe(false)
     expect(api.fetchModelCatalog).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
       baseUrl: 'https://api.openai.com/v1', request: expect.objectContaining({ oauth: { provider: 'chatgpt', credentialId: 'credential' } }),
     }))
@@ -87,7 +97,154 @@ describe('onboarding matches current capabilities', () => {
     expect(api.testProviderConnection).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
       request: expect.objectContaining({ oauth: { provider: 'chatgpt', credentialId: 'credential' } }),
       apiFormat: 'openai_responses',
+      apiKeys: [], model: 'plan-model', advertisedProtocols: ['openai_responses'],
     }))
+    expect(latest.defaultModels.chat).toEqual({ providerId: latest.providers[0].id, model: 'plan-model' })
+    expect(validateProviderStep(latest).ok).toBe(true)
+  })
+
+  it('keeps same-name selections separate when both catalogs finish after a user edit', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const refresh: typeof api.fetchModelCatalog = async (_, input) => {
+      await pending
+      return { models: ['shared', `new-${input?.connectionId}`], capabilities: {}, modelInfo: {
+        shared: { supportsChat: true, verifiedProtocol: input?.connectionId === 'a' ? 'gemini' : 'openai_responses' },
+      } }
+    }
+    vi.mocked(api.fetchModelCatalog).mockImplementationOnce(refresh).mockImplementationOnce(refresh)
+    const provider = makeProvider({
+      apiKeys: ['fixture-a', 'fixture-b'],
+      connections: ['a', 'b'].map(id => ({
+        id, label: '', apiKey: `fixture-${id}`, enabled: true, apiFormat: 'auto', availableModels: ['shared'],
+        enabledModels: id === 'a' ? ['shared'] : [], enabledModelsConfigured: true, modelInfo: { shared: { supportsChat: true } },
+      })),
+    })
+    let latest = makeSettings({ providers: [provider] })
+    function Setup() {
+      const [settings, setSettings] = useState(latest)
+      latest = settings
+      return <ProviderSetupPanel t={i18n.zh} lang="zh" settings={settings} onChange={setSettings} />
+    }
+    render(<Setup />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /选择模型/ })) })
+    expect(api.fetchModelCatalog).toHaveBeenCalledTimes(2)
+    const first = within(screen.getByRole('region', { name: 'Key 1' }))
+    const second = within(screen.getByRole('region', { name: 'Key 2' }))
+    fireEvent.click(first.getByRole('button', { name: '移除 shared' }))
+    fireEvent.click(second.getByRole('button', { name: /^Key 2 自动/ }))
+    fireEvent.click(second.getByRole('button', { name: '添加 shared' }))
+    await act(async () => { finish() })
+    expect(first.getByRole('button', { name: '添加 shared' })).toBeEnabled()
+    expect(second.getByRole('button', { name: '移除 shared' })).toBeEnabled()
+    expect(first.getByText('Gemini')).toBeVisible()
+    expect(second.getByText('OpenAI Responses')).toBeVisible()
+    expect(latest.providers[0].connections?.map(row => row.enabledModels)).toEqual([[], ['shared']])
+    expect(latest.defaultModels.chat).toEqual({ providerId: provider.id, model: 'shared', connectionId: 'b' })
+    expect(api.fetchModelCatalog).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps catalog, manual selection, tests and the Chat default scoped to each Key', async () => {
+    const chatInfo = { purpose: 'chat', supportsChat: true }
+    const fetchCatalog: typeof api.fetchModelCatalog = async (_id, input): ReturnType<typeof api.fetchModelCatalog> => input?.apiKeys.includes('key-b')
+      ? { models: ['shared-chat', 'embedding-b'], displayNames: {}, capabilities: {}, modelInfo: {
+        'shared-chat': { ...chatInfo, advertisedProtocols: ['anthropic_messages'], capabilities: { vision: true } },
+        'embedding-b': { supportsChat: false, purpose: 'embedding' },
+      } }
+      : { models: ['shared-chat'], displayNames: {}, capabilities: {}, modelInfo: { 'shared-chat': chatInfo } }
+    vi.mocked(api.fetchModelCatalog)
+      .mockImplementationOnce(fetchCatalog).mockImplementationOnce(fetchCatalog)
+      .mockImplementationOnce(fetchCatalog).mockImplementationOnce(fetchCatalog)
+    let latest = makeSettings({
+      providers: [makeProvider({ apiKeys: ['key-a'], enabledModels: [], availableModels: [], enabledModelsConfigured: true })],
+      screenshotTranslation: { ...makeSettings().screenshotTranslation, providerId: '', model: '' },
+    })
+    function Setup() {
+      const [settings, setSettings] = useState(latest)
+      latest = settings
+      return <ProviderSetupPanel t={i18n.zh} lang="zh" settings={settings} onChange={setSettings} />
+    }
+    render(<Setup />)
+    fireEvent.click(screen.getByRole('button', { name: '管理多个 Key' }))
+    fireEvent.click(screen.getByRole('button', { name: '添加 Key' }))
+    fireEvent.change(screen.getByLabelText('Key 2', { selector: 'input' }), { target: { value: 'key-b' } })
+    fireEvent.click(screen.getByRole('button', { name: '更多 Key 2' }))
+    const advanced = within(screen.getByRole('dialog', { name: 'Key 2 · 高级设置' }))
+    fireEvent.change(advanced.getByRole('textbox', { name: '独立地址' }), { target: { value: 'https://backup.example.test' } })
+    fireEvent.click(advanced.getByRole('button', { name: '关闭' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Key 2 协议' }))
+    fireEvent.click(screen.getByRole('option', { name: '手动 · Anthropic Messages' }))
+    const [a, b] = latest.providers[0].connections!
+
+    fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+    const picker = within(screen.getByRole('dialog', { name: '选择模型' }))
+    await waitFor(() => expect(latest.providers[0].connections?.map(connection => connection.availableModels))
+      .toEqual([['shared-chat'], ['shared-chat', 'embedding-b']]))
+    expect(api.fetchModelCatalog).toHaveBeenCalledWith('p1', expect.objectContaining({ connectionId: a.id, apiKeys: ['key-a'] }))
+    expect(api.fetchModelCatalog).toHaveBeenCalledWith('p1', expect.objectContaining({
+      connectionId: b.id, apiKeys: ['key-b'], baseUrl: 'https://backup.example.test', apiFormat: 'anthropic_messages',
+    }))
+
+    const group = (name: RegExp) => within(picker.getByRole('button', { name }).closest('section')!)
+    const aGroup = group(/^Key 1 手动 · OpenAI Chat/)
+    const bGroup = group(/^Key 2 手动 · Anthropic Messages/)
+    fireEvent.click(aGroup.getByRole('button', { name: '添加 shared-chat' }))
+    expect(latest.defaultModels.chat).toEqual({ providerId: 'p1', model: 'shared-chat', connectionId: a.id })
+    expect(latest.screenshotTranslation.model).toBe('')
+    expect(latest.lens.model).toBeUndefined()
+    fireEvent.click(bGroup.getByRole('button', { name: /^Key 2 手动 · Anthropic Messages/ }))
+    fireEvent.click(bGroup.getByRole('button', { name: '添加当前列表中的全部模型 · Key 2' }))
+    expect(latest.providers[0].connections?.map(connection => connection.enabledModels))
+      .toEqual([['shared-chat'], ['embedding-b', 'shared-chat']])
+    expect(latest.screenshotTranslation).toMatchObject({ providerId: 'p1', model: 'shared-chat', connectionId: b.id })
+    expect(latest.lens).toMatchObject({ providerId: 'p1', model: 'shared-chat', connectionId: b.id })
+
+    fireEvent.click(picker.getByRole('button', { name: '手动添加' }))
+    fireEvent.click(picker.getByRole('button', { name: '模型来源' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Key 2' }))
+    fireEvent.change(picker.getByRole('textbox', { name: '手动添加' }), { target: { value: 'manual-b' } })
+    fireEvent.click(picker.getByRole('button', { name: i18n.zh.addModel }))
+    expect(latest.providers[0].connections?.map(connection => connection.enabledModels.includes('manual-b'))).toEqual([false, true])
+    fireEvent.click(picker.getByRole('button', { name: '关闭' }))
+    const chat = screen.getByRole('button', { name: i18n.zh.onboardingProviderChatModel })
+    fireEvent.click(chat)
+    expect(screen.queryByRole('option', { name: /embedding-b|manual-b/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: /Key 2.*shared-chat/ }))
+    expect(latest.defaultModels.chat).toEqual({ providerId: 'p1', model: 'shared-chat', connectionId: b.id })
+
+    fireEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    const tests = within(screen.getByRole('dialog', { name: '测试模型' }))
+    expect(tests.queryByRole('checkbox', { name: /embedding-b|manual-b/ })).not.toBeInTheDocument()
+    fireEvent.click(tests.getByRole('checkbox', { name: 'shared-chat · Key 1' }))
+    await act(async () => { fireEvent.click(tests.getByRole('button', { name: '开始测试' })) })
+    expect(api.testProviderConnection).toHaveBeenCalledTimes(1)
+    expect(api.testProviderConnection).toHaveBeenCalledWith('p1', expect.objectContaining({
+      connectionId: b.id, apiKeys: ['key-b'], baseUrl: 'https://backup.example.test', apiFormat: 'anthropic_messages', model: 'shared-chat',
+    }))
+    fireEvent.click(tests.getAllByRole('button', { name: '关闭' })[0])
+
+    vi.mocked(api.testProviderConnection).mockClear()
+    fireEvent.click(screen.getByRole('switch', { name: '启用 Key 1' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '测试连接' })) })
+    expect(api.testProviderConnection).toHaveBeenCalledWith('p1', expect.objectContaining({
+      connectionId: b.id, model: 'shared-chat', advertisedProtocols: ['anthropic_messages'],
+    }))
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /选择模型/ })) })
+    const reopened = within(screen.getByRole('dialog', { name: '选择模型' }))
+    fireEvent.click(reopened.getByRole('button', { name: '确认支持对话 manual-b' }))
+    expect(latest.providers[0].connections?.[1].modelOverrides?.['manual-b']?.supportsChat).toBe(true)
+    expect(isProviderModelBindingUsable(latest, 'p1', 'manual-b', b.id)).toBe(true)
+    expect(isProviderModelBindingUsable(latest, 'p1', 'manual-b', a.id)).toBe(false)
+    fireEvent.click(reopened.getByRole('button', { name: '移除 shared-chat' }))
+    expect(validateProviderStep(latest).ok).toBe(false)
+    fireEvent.click(reopened.getByRole('button', { name: '移除 embedding-b' }))
+    fireEvent.click(reopened.getByRole('button', { name: '移除 manual-b' }))
+    await act(async () => { fireEvent.click(reopened.getByRole('button', { name: '获取模型列表 · Key 2' })) })
+    expect(latest.providers[0].connections?.[1].enabledModels).toEqual([])
+    expect(latest.providers[0].connections?.[1].enabledModelsConfigured).toBe(true)
+    expect(reopened.getByRole('button', { name: '添加 shared-chat' })).toBeInTheDocument()
+    expect(latest.defaultModels.chat).toEqual({ providerId: '', model: '' })
   })
 
   it('records the chat shortcut and keeps explicitly cleared shortcuts empty', () => {
@@ -162,6 +319,7 @@ describe('onboarding matches current capabilities', () => {
       models: ['model-a', 'model-b'],
       displayNames: {},
       capabilities: {},
+      modelInfo: { 'model-a': { purpose: 'chat', supportsChat: true }, 'model-b': { purpose: 'chat', supportsChat: true } },
     })
     let latest: Settings = makeSettings({
       providers: [makeProvider({ availableModels: ['model-a', 'model-b'], enabledModels: ['model-a'] })],

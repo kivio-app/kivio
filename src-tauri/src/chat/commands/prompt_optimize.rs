@@ -172,14 +172,26 @@ async fn optimize_prompt_with_model(
         ));
     }
 
-    let (provider_id, model) = settings.effective_prompt_optimize_model_for_session(session);
-    let Some(provider) = settings.get_provider(&provider_id).cloned() else {
+    let selection = settings.effective_prompt_optimize_selection_for_session(session);
+    let Some(provider) = super::resolve_side_model_provider(
+        settings,
+        &settings.default_models.prompt_optimize,
+        &selection,
+    ) else {
         return Err(localize(
             &language,
             "未找到可用模型，请先在混音器或模型设置里配置",
             "No usable model. Configure one in Mixer or Models first.",
         ));
     };
+    if !provider.enabled {
+        return Err(localize(
+            &language,
+            "所选模型来源已停用或不可用，请重新选择",
+            "The selected model source is disabled or unavailable. Choose another source.",
+        ));
+    }
+    let model = selection.model;
     provider.require_authentication(|| {
         localize(
             &language,
@@ -263,7 +275,7 @@ pub(crate) async fn chat_optimize_prompt(
 ) -> Result<String, String> {
     let settings = state.settings_read().clone();
     let mut recent_context = String::new();
-    let mut session_owned: Option<(String, String)> = None;
+    let mut session_owned: Option<(String, String, Option<String>)> = None;
     if let Some(id) = conversation_id
         .as_deref()
         .map(str::trim)
@@ -274,12 +286,21 @@ pub(crate) async fn chat_optimize_prompt(
             .await
         {
             recent_context = recent_conversation_context(&snapshot.messages);
-            session_owned = Some((snapshot.provider_id.clone(), snapshot.model.clone()));
+            let session = super::conversation_model(&snapshot);
+            session_owned = Some((
+                session.provider_id.to_owned(),
+                session.model.to_owned(),
+                session.connection_id.map(str::to_owned),
+            ));
         }
     }
     let session = session_owned
         .as_ref()
-        .map(|(provider_id, model)| SessionModel { provider_id, model });
+        .map(|(provider_id, model, connection_id)| SessionModel {
+            provider_id,
+            model,
+            connection_id: connection_id.as_deref(),
+        });
     let conversation_id = conversation_id.unwrap_or_default();
     let language = crate::settings::resolve_chat_language(&settings);
     match timeout(
@@ -343,6 +364,7 @@ mod tests {
             group_id: None,
             provider_id: None,
             model: None,
+            connection_id: None,
             timestamp: 1,
             degraded: None,
         }
@@ -420,6 +442,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         }
     }
 
@@ -481,6 +506,69 @@ mod tests {
             let _ = stream.write_all(response.as_bytes());
         });
         (format!("http://{addr}/v1"), captured)
+    }
+
+    #[tokio::test]
+    async fn prompt_optimize_routes_legacy_conversation_to_checked_source() {
+        use crate::host::Manager;
+
+        let unchecked = TcpListener::bind("127.0.0.1:0").unwrap();
+        unchecked.set_nonblocking(true).unwrap();
+        let unchecked_url = format!("http://{}/v1", unchecked.local_addr().unwrap());
+        let (checked_url, captured) = start_sse_mock(vec![
+            r#"{"choices":[{"delta":{"content":"Checked source rewrite"},"finish_reason":"stop"}]}"#
+                .into(),
+            "[DONE]".into(),
+        ]);
+        let settings = Settings {
+            providers: vec![serde_json::from_value(serde_json::json!({
+                "id": "fixture", "name": "Fixture", "baseUrl": unchecked_url,
+                "request": {"proxyMode": "direct"},
+                "connections": [
+                    {"id": "a", "apiKey": "fixture-a", "availableModels": ["gpt-4o"],
+                     "enabledModelsConfigured": true},
+                    {"id": "b", "apiKey": "fixture-b", "baseUrl": checked_url,
+                     "availableModels": ["gpt-4o"], "enabledModels": ["gpt-4o"]}
+                ]
+            }))
+            .unwrap()],
+            retry_enabled: false,
+            ..Default::default()
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let app = AppHandle::new(temp.path().join("app"));
+        app.manage(AppState::new_headless(settings, temp.path().join("usage")));
+        app.manage(crate::chat::repository::ConversationRepository::default());
+        let conversation: crate::chat::Conversation = serde_json::from_value(serde_json::json!({
+            "id": "conv_opt_legacy", "title": "Fixture", "provider_id": "fixture",
+            "model": "gpt-4o", "created_at": 1, "updated_at": 1,
+            "messages": [test_message("user", "context-marker")]
+        }))
+        .unwrap();
+        let conversation = crate::chat::repository::repository(&app)
+            .create(&app, conversation)
+            .await
+            .unwrap();
+        let outcome = timeout(
+            Duration::from_secs(5),
+            chat_optimize_prompt(
+                app.clone(),
+                app.state::<AppState>(),
+                "draft-marker".into(),
+                Some(conversation.id),
+            ),
+        )
+        .await;
+
+        assert_eq!(
+            unchecked.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(outcome.unwrap().unwrap(), "Checked source rewrite");
+        let captured = captured.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert!(captured[0].contains("draft-marker"));
+        assert!(captured[0].contains("context-marker"));
     }
 
     #[tokio::test]

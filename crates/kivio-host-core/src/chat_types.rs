@@ -678,6 +678,14 @@ pub struct TurnModel {
 pub struct TurnModelSelection {
     pub provider: String,
     pub provider_name: String,
+    /// Stable provider connection identity used for this turn; absent on legacy records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub connection_id: Option<String>,
+    /// 只有未绑定的旧手动模型借用默认来源时才写入。中断后只允许沿用该来源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub legacy_unlisted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model_name: Option<String>,
@@ -880,6 +888,10 @@ pub struct ConversationWorktree {
 pub struct ModelRef {
     pub provider_id: String,
     pub model: String,
+    /// Optional stable provider connection identity. Missing legacy values use the first
+    /// connection advertising the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
 }
 
 /// 对话分支来源（方案 B）：本对话由某条对话在某消息处分叉而来。

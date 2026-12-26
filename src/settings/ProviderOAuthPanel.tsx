@@ -124,17 +124,32 @@ export function ProviderOAuthPanel({ provider, settings, lang, onUpdateProvider,
     <FieldBlock label={zh ? '认证方式' : 'Authentication'}>
       <Select value={auth?.provider ?? 'api_key'} disabled={busy || Boolean(auth?.credentialId && !auth.requiresReauthorization)}
         onChange={(value) => {
+          if (value === (auth?.provider ?? 'api_key')) return
           setError(''); setNotice('')
           if (value === 'api_key') {
-            onUpdateProvider(provider.id, { request: { ...provider.request, oauth: null } })
+            const rows = provider.connections ?? []
+            onUpdateProvider(provider.id, {
+              request: { ...provider.request, oauth: null, apiKeyBaseUrl: null },
+              // 旧 OAuth 快照可能没有原共用地址，留空等待填写。独立地址仍由各 Key 行维护。
+              baseUrl: provider.request.apiKeyBaseUrl ?? '',
+              apiFormat: rows[0]?.apiFormat ?? provider.apiFormat,
+              availableModels: [...new Set(rows.flatMap(row => row.availableModels))],
+              enabledModels: [...new Set(rows.flatMap(row => row.enabledModels))],
+              enabledModelsConfigured: true, modelInfo: undefined,
+            })
           } else {
             const preset = PROVIDER_PRESETS.find(item => item.oauth === value)
             if (!preset?.oauth) return
             onUpdateProvider(provider.id, {
-              request: { ...provider.request, oauth: { provider: preset.oauth } },
+              request: {
+                ...provider.request,
+                oauth: { provider: preset.oauth },
+                // 首次进入 OAuth 时保存原共用地址，随后切换账号类型时沿用同一份记录。
+                apiKeyBaseUrl: auth ? provider.request.apiKeyBaseUrl : provider.baseUrl,
+              },
               baseUrl: preset.baseUrl,
               apiFormat: preset.apiFormat ?? 'openai_chat',
-              availableModels: [], enabledModels: [],
+              availableModels: [], enabledModels: [], enabledModelsConfigured: true, modelInfo: undefined,
             })
           }
         }} options={[

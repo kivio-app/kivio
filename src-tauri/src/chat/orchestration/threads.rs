@@ -637,6 +637,7 @@ pub(super) async fn organize(
         None,
         None,
         None,
+        None,
     )
     .await?;
     let current = load_conversation(app, &thread.id)?;
@@ -1043,6 +1044,7 @@ pub(super) async fn configure(
                 None,
                 Some(selection.provider_id),
                 selection.model,
+                None,
                 None,
                 None,
                 None,
@@ -1818,6 +1820,7 @@ pub(super) async fn create_thread(
         None,
         false,
         Some(ConversationLaunch {
+            connection_id: None,
             id: admitted_id
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("conv_{}", uuid::Uuid::new_v4())),

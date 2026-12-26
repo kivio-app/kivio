@@ -33,9 +33,20 @@ it('refreshes the chat draft from the saved setup before the first conversation'
   const initial = makeSettings({ settingsLanguage: 'zh', chat: {} as Settings['chat'], chatModel: 'stale-chat-model' })
   let cached = initial
   const binding = { providerId: 'p1', model: 'configured-chat-model' }
+  const selection = { ...binding, connectionId: 'preferred' }
+  const modelInfo = { [binding.model]: { supportsChat: true, purpose: 'chat' } }
   const configured = {
     ...initial,
-    providers: [makeProvider({ enabledModels: [binding.model], availableModels: [binding.model] })],
+    providers: [makeProvider({
+      apiKeys: ['mock-first', 'mock-preferred'], enabledModels: [binding.model], availableModels: [binding.model], enabledModelsConfigured: true,
+      connections: [{
+        id: 'first', label: 'First Key', apiKey: 'mock-first', enabled: true, apiFormat: 'openai_chat',
+        enabledModels: [binding.model], availableModels: [binding.model], enabledModelsConfigured: true, modelInfo,
+      }, {
+        id: 'preferred', label: 'Preferred Key', apiKey: 'mock-preferred', enabled: true, apiFormat: 'openai_responses',
+        enabledModels: [binding.model], availableModels: [binding.model], enabledModelsConfigured: true, modelInfo,
+      }],
+    })],
     defaultModels: { ...initial.defaultModels, chat: binding },
     chatProviderId: binding.providerId, chatModel: binding.model,
   }
@@ -51,10 +62,15 @@ it('refreshes the chat draft from the saved setup before the first conversation'
   // 引导页铺满整窗：不渲染聊天标题栏带，窗口三键挂在引导自己的顶栏上。
   expect(document.querySelector('.chat-titlebar-strip')).toBeNull()
   expect(screen.getByRole('button', { name: '最小化' }).closest('.ob-top')).not.toBeNull()
-  for (let step = 0; step < 4; step++) fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  fireEvent.click(screen.getByRole('button', { name: /^聊天$/ }))
+  fireEvent.click(screen.getByRole('option', { name: /Preferred Key.*configured-chat-model/ }))
+  for (let step = 0; step < 3; step++) fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  expect(screen.getByText('OpenAI · Preferred Key · configured-chat-model')).toBeInTheDocument()
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '进入 Kivio' })) })
   // 顶栏合一选择器的可访问名称是「代理 · 服务商：模型 · 思考等级」摘要。
-  await waitFor(() => expect(screen.getByRole('button', { name: new RegExp(binding.model) })).toBeInTheDocument())
+  await waitFor(() => expect(screen.getByRole('button', { name: /configured-chat-model.*Preferred Key/ })).toBeInTheDocument())
   expect(screen.queryByRole('button', { name: new RegExp(initial.chatModel) })).not.toBeInTheDocument()
   expect(cached.onboardingStatus).toBe('completed')
+  expect(cached.defaultModels.chat).toEqual(selection)
 })

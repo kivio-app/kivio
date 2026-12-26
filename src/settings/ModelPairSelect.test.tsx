@@ -38,6 +38,27 @@ describe('ModelPairSelect', () => {
     render(<ModelPairSelect providerId="" model="" providers={[]} inheritLabel="跟随当前模型" onChange={vi.fn()} />)
     expect(screen.getByRole('button', { name: '跟随当前模型' })).toBeEnabled()
   })
+
+  it('shows the saved source and requires an explicit choice after it is disabled', async () => {
+    const model = 'shared-model'
+    const source = {
+      id: 'key-a', label: '账号 A', apiKey: '', enabled: true, apiFormat: 'openai_chat' as const,
+      availableModels: [model], enabledModels: [model], modelInfo: { [model]: { supportsChat: true } },
+    }
+    const other = { ...source, id: 'key-b', label: '账号 B' }
+    const onChange = vi.fn()
+    const props = { providerId: 'p1', model, connectionId: other.id, onChange, purpose: 'chat' as const }
+    const { rerender } = render(<ModelPairSelect {...props} providers={[makeProvider({ connections: [source, other] })]} />)
+    const select = screen.getByRole('button')
+    expect(select).toHaveTextContent('账号 B')
+    rerender(<ModelPairSelect {...props} providers={[makeProvider({ connections: [source, { ...other, enabled: false }] })]} />)
+    expect(select).toHaveTextContent(/账号 B.*不可用/)
+    expect(onChange).not.toHaveBeenCalled()
+    await userEvent.click(select)
+    expect(screen.queryByRole('option', { name: /账号 B/ })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('option', { name: /账号 A/ }))
+    expect(onChange).toHaveBeenCalledWith('p1', model, 'key-a')
+  })
 })
 
 describe('ModelEffortSelect', () => {
@@ -75,13 +96,17 @@ describe('ModelEffortSelect', () => {
     expect(screen.queryByRole('button', { name: '推理强度' })).toBeNull()
   })
 
-  it('ignores late capabilities from a previously selected model', async () => {
+  it.each([
+    { name: 'model', model: 'old', nextModel: 'new', connectionId: undefined, nextConnectionId: undefined },
+    { name: 'connection', model: 'shared', nextModel: 'shared', connectionId: 'first', nextConnectionId: 'second' },
+  ])('ignores late capabilities from a previously selected $name', async ({ model, nextModel, connectionId, nextConnectionId }) => {
     let finishOld: (value: ThinkingCapabilities) => void = () => {}
     vi.mocked(api.thinkingCapabilitiesForModel)
       .mockReturnValueOnce(new Promise<ThinkingCapabilities>((resolve) => { finishOld = resolve }))
       .mockResolvedValueOnce({ levels: ['low'], offMode: 'unsupported' })
-    const { rerender } = render(<ModelEffortSelect providerId="p1" model="old" providers={providers} value="" onChange={vi.fn()} />)
-    rerender(<ModelEffortSelect providerId="p1" model="new" providers={providers} value="" onChange={vi.fn()} />)
+    const props = { providerId: 'p1', providers, value: '', onChange: vi.fn() }
+    const { rerender } = render(<ModelEffortSelect {...props} model={model} connectionId={connectionId} />)
+    rerender(<ModelEffortSelect {...props} model={nextModel} connectionId={nextConnectionId} />)
     const trigger = await screen.findByRole('button', { name: '推理强度' })
     await act(async () => finishOld({ levels: ['max'], offMode: 'supported' }))
     await userEvent.click(trigger)

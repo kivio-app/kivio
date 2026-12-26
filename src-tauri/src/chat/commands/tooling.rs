@@ -159,24 +159,38 @@ pub(crate) async fn list_tools_for_chat(
     let catalog =
         mcp::registry::list_enabled_tool_catalog_for_run(app, state, allowed_mcp_server_ids).await;
     let mut tools = catalog.tools;
-    if let Some((provider_id, model)) =
-        crate::chat::model_metadata::image_generation_model_for_session(settings, session)
-    {
-        if !tools.iter().any(|tool| tool.name == "mixer_generate_image") {
-            let provider = settings.get_provider(&provider_id);
-            let mut tool = mcp::types::mixer_generate_image_tool_for(Some(&model), provider);
-            let provider_name = provider
-                .map(|provider| {
-                    if provider.name.trim().is_empty() {
-                        provider.id.clone()
-                    } else {
-                        provider.name.clone()
-                    }
-                })
-                .unwrap_or(provider_id);
-            tool.server_id = Some(format!("{provider_name} / {model}"));
-            tools.push(tool);
+    let previous_image_tool = tools
+        .iter()
+        .position(|tool| tool.source == "mixer" && tool.name == "mixer_generate_image");
+    let image_tool = crate::chat::model_metadata::image_generation_selection_for_session(
+        settings, session,
+    )
+    .map(|selection| {
+        let provider = settings
+            .get_provider(&selection.provider_id)
+            .map(|provider| {
+                provider.resolve_connection_for_model_id(
+                    &selection.model,
+                    selection.connection_id.as_deref(),
+                )
+            });
+        let model = &selection.model;
+        let mut tool = mcp::types::mixer_generate_image_tool_for(Some(model), provider.as_ref());
+        let provider_name = provider
+            .as_ref()
+            .map(|provider| provider.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(&selection.provider_id);
+        tool.server_id = Some(format!("{provider_name} / {model}"));
+        tool
+    });
+    match (previous_image_tool, image_tool) {
+        (Some(index), Some(tool)) => tools[index] = tool,
+        (None, Some(tool)) => tools.push(tool),
+        (Some(index), None) => {
+            tools.remove(index);
         }
+        (None, None) => {}
     }
     ChatToolList {
         tools,

@@ -271,10 +271,7 @@ async fn resolve_conversation_title_outcome(
     user_content: &str,
     assistant_content: &str,
 ) -> Result<String, TitleModelOutcome> {
-    let session = SessionModel {
-        provider_id: conversation.provider_id.as_str(),
-        model: conversation.model.as_str(),
-    };
+    let session = super::conversation_model(conversation);
     match timeout(
         Duration::from_secs(30),
         generate_title_with_model_outcome(
@@ -491,11 +488,21 @@ async fn generate_title_with_model_outcome(
     user_content: &str,
     assistant_content: &str,
 ) -> Result<String, TitleModelOutcome> {
-    let (provider_id, model) = settings.effective_title_summary_model_for_session(session);
-    let Some(provider) = settings.get_provider(&provider_id).cloned() else {
+    let selection = settings.effective_title_summary_selection_for_session(session);
+    let provider_id = &selection.provider_id;
+    let Some(provider) = super::resolve_side_model_provider(
+        settings,
+        &settings.default_models.title_summary,
+        &selection,
+    ) else {
         eprintln!("[title] provider 未找到: {provider_id}");
         return Err(TitleModelOutcome::NoModel);
     };
+    let model = selection.model;
+    if !provider.enabled {
+        eprintln!("[title] 所选模型来源已停用或不可用: {provider_id} / {model}");
+        return Err(TitleModelOutcome::NoModel);
+    }
     if !provider.authentication_ready() || model.trim().is_empty() {
         eprintln!("[title] provider 未登录或 model 为空: {provider_id} / {model}");
         return Err(TitleModelOutcome::NoModel);
@@ -889,6 +896,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         }
     }
 
@@ -975,6 +985,7 @@ mod tests {
         let session = SessionModel {
             provider_id: "title-provider",
             model: "title-model",
+            connection_id: None,
         };
 
         let title = generate_title_with_model(
@@ -1013,6 +1024,81 @@ mod tests {
         assert_eq!(roles, ["system", "user", "assistant", "user"], "{body}");
     }
 
+    #[tokio::test]
+    async fn title_summary_inherits_single_reply_source_and_rejects_stale_primary_source() {
+        let other_source = TcpListener::bind("127.0.0.1:0").unwrap();
+        other_source.set_nonblocking(true).unwrap();
+        let other_source_url = format!("http://{}/v1", other_source.local_addr().unwrap());
+        let (column_url, captured) = start_sse_mock(vec![
+            r#"{"choices":[{"delta":{"content":"Weather Forecast"},"finish_reason":"stop"}]}"#
+                .into(),
+            "[DONE]".into(),
+        ]);
+        let settings = Settings {
+            providers: vec![serde_json::from_value(serde_json::json!({
+                "id": "p", "name": "Fixture", "baseUrl": other_source_url,
+                "request": {"proxyMode": "direct"},
+                "connections": [
+                    {"id": "a", "apiKey": "fixture-a", "enabledModels": ["gpt-4o"]},
+                    {"id": "b", "apiKey": "fixture-b", "baseUrl": column_url,
+                     "enabledModels": ["gpt-4o"]}
+                ]
+            }))
+            .unwrap()],
+            retry_enabled: false,
+            ..Default::default()
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::new_headless(Settings::default(), temp.path().join("usage"));
+        let mut conversation = title_conversation();
+        conversation.model = "gpt-4o".into();
+        conversation.reply_models.push(crate::chat::ModelRef {
+            provider_id: "p".into(),
+            model: "gpt-4o".into(),
+            connection_id: Some("b".into()),
+        });
+        let outcome = timeout(
+            Duration::from_secs(5),
+            resolve_conversation_title_outcome(
+                &settings,
+                &state,
+                &conversation,
+                "user-first-turn",
+                "assistant-first-turn",
+            ),
+        )
+        .await;
+        assert_eq!(
+            other_source.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(outcome.unwrap().unwrap(), "Weather Forecast");
+        {
+            let captured = captured.lock().unwrap();
+            assert_eq!(captured.len(), 1);
+            assert!(captured[0].contains("user-first-turn"));
+            assert!(captured[0].contains("assistant-first-turn"));
+        }
+
+        conversation.connection_id = Some("removed".into());
+        let outcome = timeout(
+            Duration::from_secs(5),
+            resolve_conversation_title_outcome(
+                &settings,
+                &state,
+                &conversation,
+                "user-first-turn",
+                "assistant-first-turn",
+            ),
+        )
+        .await;
+        assert_eq!(
+            other_source.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(outcome.unwrap(), Err(TitleModelOutcome::NoModel));
+    }
+
     fn test_chat_message(role: &str, content: &str) -> ChatMessage {
         ChatMessage {
             turn_model: None,
@@ -1044,6 +1130,7 @@ mod tests {
             group_id: None,
             provider_id: None,
             model: None,
+            connection_id: None,
             timestamp: 1,
             degraded: None,
         }

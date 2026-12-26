@@ -60,6 +60,7 @@ function ChatPopoutBody({
   const titlebar = (
     <PopoutTitlebar
       conversation={session.conversation}
+      activeConnectionId={session.activeConnectionId}
       runtime={session.runtime}
       externalAgent={session.externalAgent}
       usesExternalRuntime={session.usesExternalRuntime}

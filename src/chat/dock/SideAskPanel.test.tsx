@@ -20,9 +20,9 @@ vi.mock('../ModelSelector', () => ({
   ModelSelector: ({ currentModel, onModelChange }: {
     currentProviderId: string
     currentModel: string
-    onModelChange: (providerId: string, model: string) => void
+    onModelChange: (providerId: string, model: string, connectionId?: string) => void
   }) => (
-    <button type="button" onClick={() => onModelChange('p-alt', 'alt-model')}>
+    <button type="button" onClick={() => onModelChange('p-alt', 'alt-model', 'alt-key-2')}>
       {currentModel || 'default-model'}
     </button>
   ),
@@ -56,13 +56,14 @@ afterEach(() => {
 })
 
 describe('SideAskPanel', () => {
-  const panel = (model: string, level: 'low' | 'medium' | 'high' | null, conversationId = 'side-model-test') => (
+  const panel = (model: string, level: 'low' | 'medium' | 'high' | null, conversationId = 'side-model-test', connectionId?: string) => (
     <SideAskPanel
       active
       lang="en"
       conversationId={conversationId}
       defaultProviderId="main-provider"
       defaultModel={model}
+      defaultConnectionId={connectionId}
       defaultThinkingLevel={level}
       request={null}
     />
@@ -124,7 +125,28 @@ describe('SideAskPanel', () => {
     expect(await effort()).toHaveTextContent('Low')
     expect(screen.getByRole('button', { name: 'alt-model' })).toBeVisible()
     await ask('Remembered model')
-    expect(stream.mock.lastCall?.[0]).toMatchObject({ providerId: 'p-alt', model: 'alt-model', thinkingLevel: 'low' })
+    expect(stream.mock.lastCall?.[0]).toMatchObject({ providerId: 'p-alt', model: 'alt-model', connectionId: 'alt-key-2', thinkingLevel: 'low' })
+  })
+
+  it('retries with the original inherited source even after selecting another connection', async () => {
+    const stream = vi.spyOn(chatApi, 'sideAskStream').mockImplementation(reply)
+    stream.mockRejectedValueOnce(new Error('Connection unavailable'))
+    render(panel('shared-model', 'medium', 'side-source-test', 'main-key-2'))
+    expect(await effort()).toHaveTextContent('Medium')
+    const input = screen.getByLabelText('Side ask input')
+    fireEvent.change(input, { target: { value: 'Try the inherited source' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText('Connection unavailable')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'shared-model' }))
+    expect(screen.getByRole('button', { name: 'alt-model' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await screen.findByText('Reply to Try the inherited source')
+    expect(stream.mock.calls.map(([request]) => ({ model: request.model, connectionId: request.connectionId }))).toEqual([
+      { model: 'shared-model', connectionId: 'main-key-2' },
+      { model: 'shared-model', connectionId: 'main-key-2' },
+    ])
+    await ask('Use the manual selection')
+    expect(stream.mock.lastCall?.[0]).toMatchObject({ providerId: 'p-alt', model: 'alt-model', connectionId: 'alt-key-2' })
   })
 
   it('streams reasoning + text deltas for a quoted selection and supports quoting the reply back to main chat', async () => {

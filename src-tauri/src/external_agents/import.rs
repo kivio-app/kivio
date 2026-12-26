@@ -50,6 +50,7 @@ fn imported_message_to_chat_message(msg: ImportedChatMessage) -> ChatMessage {
         group_id: None,
         // 导入的消息不归属任何 Kivio provider——续聊由 CLI 承担（ADR-0001）。
         provider_id: None,
+        connection_id: None,
         model: None,
         timestamp: msg.timestamp,
     }
@@ -371,6 +372,7 @@ async fn publish_import(
         revision: 0,
         title,
         provider_id: String::new(),
+        connection_id: None,
         model: String::new(),
         messages: chat_messages,
         active_skill_id: None,

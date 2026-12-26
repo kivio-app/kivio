@@ -846,8 +846,9 @@ pub(crate) async fn chat_create_conversation(
     project_id: Option<String>,
     set_id: Option<String>,
     assistant_id: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let conversation = create_chat_conversation_internal(
+    let conversation = create_with_reserved_id(
         &app,
         state.inner(),
         provider_id,
@@ -857,6 +858,9 @@ pub(crate) async fn chat_create_conversation(
         set_id,
         assistant_id,
         true,
+        None,
+        None,
+        connection_id,
     )
     .await?;
 
@@ -904,6 +908,7 @@ pub(crate) struct ConversationLaunch {
     pub cwd: Option<String>,
     pub worktree: Option<crate::chat::types::ConversationWorktree>,
     pub bot_id: Option<String>,
+    pub connection_id: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -931,6 +936,7 @@ pub(crate) async fn create_chat_conversation_configured(
         reuse_blank,
         launch,
         None,
+        None,
     )
     .await
 }
@@ -950,8 +956,23 @@ pub(crate) async fn create_with_reserved_id(
     reuse_blank: bool,
     launch: Option<ConversationLaunch>,
     reserved_id: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<Conversation, String> {
     let settings = state.settings_read().clone();
+    // 本地与远程入口在相同快照下校验，在首次写入中保存来源，避免事后重新绑定一个空会话。
+    let connection_id = connection_id.and_then(non_empty_string);
+    if let Some(id) = connection_id.as_deref() {
+        let source = provider_id
+            .as_deref()
+            .and_then(|p| settings.get_provider(p))
+            .filter(|p| p.enabled)
+            .and_then(|p| p.connection_for_model_id(model.as_deref().unwrap_or_default(), id));
+        if source.is_none() {
+            return Err(
+                "Chat provider connection not found, disabled, or model unavailable".into(),
+            );
+        }
+    }
     let set_id = set_id.and_then(non_empty_string);
     // 归属互斥：集与项目至多一个。在创建边界强制（防直连 API 同时传两者）——集优先，清掉项目/文件夹。
     let project_id = if set_id.is_some() { None } else { project_id };
@@ -979,7 +1000,10 @@ pub(crate) async fn create_with_reserved_id(
     }
 
     // 使用提供的 provider/model，或者回退到默认模型配置。
-    let (default_provider_id, default_model) = settings.effective_chat_model();
+    let default_selection = settings.effective_chat_model_selection();
+    let (default_provider_id, default_model) = default_selection.pair();
+    let inherit_default_connection =
+        provider_id.is_none() && model.is_none() && assistant_snapshot.is_none();
     let provider_id = provider_id
         .and_then(non_empty_string)
         .or_else(|| {
@@ -996,6 +1020,13 @@ pub(crate) async fn create_with_reserved_id(
                 .and_then(|assistant| non_empty_string(assistant.model.clone()))
         })
         .unwrap_or(default_model);
+    let connection_id = connection_id
+        .or_else(|| launch.as_ref().and_then(|l| l.connection_id.clone()))
+        .or_else(|| {
+            inherit_default_connection
+                .then(|| default_selection.connection_id.clone())
+                .flatten()
+        });
     let requested_project_id = project_id.and_then(|value| {
         let trimmed = value.trim();
         if trimmed.is_empty() {
@@ -1042,7 +1073,7 @@ pub(crate) async fn create_with_reserved_id(
         } else {
             None
         };
-        if let Some(conversation) = reusable {
+        if let Some(conversation) = reusable.filter(|c| c.connection_id == connection_id) {
             conversation
         } else {
             let now = chrono::Local::now().timestamp();
@@ -1058,6 +1089,7 @@ pub(crate) async fn create_with_reserved_id(
                 title: super::title::PLACEHOLDER_CONVERSATION_TITLE.to_string(),
                 provider_id,
                 model,
+                connection_id,
                 messages: vec![],
                 // 专家选择的技能仅表示优先使用。
                 active_skill_id: None,
@@ -1164,6 +1196,7 @@ pub(crate) async fn chat_import_external_conversation(
     provider_id: Option<String>,
     model: Option<String>,
     project_id: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let history: Vec<ExternalConversationMessage> = messages
         .into_iter()
@@ -1174,7 +1207,7 @@ pub(crate) async fn chat_import_external_conversation(
     }
 
     // 始终新建会话（不复用空白会话）：历史预置需要干净的容器。
-    let mut conversation = create_chat_conversation_internal(
+    let mut conversation = create_with_reserved_id(
         &app,
         state.inner(),
         provider_id,
@@ -1183,10 +1216,12 @@ pub(crate) async fn chat_import_external_conversation(
         project_id,
         None,
         None,
-        true,
+        false,
+        None,
+        None,
+        connection_id,
     )
     .await?;
-    // create 可能复用了一个空白会话；这里清空以确保从干净状态写入历史。
     conversation.messages.clear();
 
     // 截图等附件存入会话目录，只挂在首个 user 轮。
@@ -1241,6 +1276,7 @@ pub(crate) async fn chat_import_external_conversation(
             cache_pair_read: None,
             run_duration_ms: None,
             group_id: None,
+            connection_id: None,
             provider_id: None,
             model: None,
             timestamp: now,
@@ -1469,9 +1505,12 @@ pub(crate) async fn chat_create_builder_conversation(
     provider_id: Option<String>,
     model: Option<String>,
     project_id: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let settings = state.settings_read().clone();
-    let (default_provider_id, default_model) = settings.effective_chat_model();
+    let default_selection = settings.effective_chat_model_selection();
+    let (default_provider_id, default_model) = default_selection.pair();
+    let inherit_default_connection = provider_id.is_none() && model.is_none();
     let provider_id = provider_id
         .and_then(non_empty_string)
         .unwrap_or(default_provider_id);
@@ -1515,6 +1554,11 @@ pub(crate) async fn chat_create_builder_conversation(
         title: "搭建新专家".to_string(),
         provider_id,
         model,
+        connection_id: connection_id.or_else(|| {
+            inherit_default_connection
+                .then(|| default_selection.connection_id.clone())
+                .flatten()
+        }),
         messages: vec![],
         active_skill_id: None,
         assistant_id: None,

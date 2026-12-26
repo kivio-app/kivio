@@ -28,6 +28,33 @@ pub fn service<R: Runtime>(app: &AppHandle<R>) -> crate::host::State<'_, Schedul
     app.state::<ScheduledTasks>()
 }
 
+fn validate_model_source(
+    app: &AppHandle,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    connection_id: Option<&str>,
+) -> Result<(), String> {
+    let Some(connection_id) = connection_id else {
+        return Ok(());
+    };
+    let (Some(provider_id), Some(model)) = (provider_id, model) else {
+        return Err("连接来源需要同时指定服务商和模型".into());
+    };
+    let state = app.state::<crate::state::AppState>();
+    let settings = state.settings_read();
+    let provider = settings
+        .get_provider(provider_id)
+        .filter(|provider| provider.enabled)
+        .ok_or("选择的服务商不存在或已停用")?;
+    if provider
+        .connection_for_model_id(model, connection_id)
+        .is_none()
+    {
+        return Err("选择的连接不存在、已停用或未提供该模型".into());
+    }
+    Ok(())
+}
+
 /// Deletes all scheduled tasks bound to any conversation in `conv_ids` (used when deleting a Bot).
 pub fn delete_tasks_for_conversations(
     app: &AppHandle,
@@ -61,11 +88,18 @@ pub async fn save_task(
 ) -> Result<ScheduledTask, String> {
     let now = now_secs();
     let valid = validate_input(&input, now)?;
+    validate_model_source(
+        app,
+        valid.provider_id_override.as_deref(),
+        valid.model_override.as_deref(),
+        valid.connection_id_override.as_deref(),
+    )?;
     let conversation_id = match &input.target {
         TaskTarget::NewConversation {
             agent_runtime,
             provider_id,
             model,
+            connection_id,
             project_id,
             thinking_level,
         } => {
@@ -76,6 +110,13 @@ pub async fn save_task(
             if provider_id.is_some() != model.is_some() {
                 return Err("模型需要同时指定服务商和模型".into());
             }
+            let connection_id = clean_selection(connection_id.as_deref());
+            validate_model_source(
+                app,
+                provider_id.as_deref(),
+                model.as_deref(),
+                connection_id.as_deref(),
+            )?;
             let thinking_level = clean_selection(thinking_level.as_deref());
             if thinking_level
                 .as_deref()
@@ -122,6 +163,7 @@ pub async fn save_task(
                     cwd: None,
                     worktree: None,
                     bot_id: None,
+                    connection_id,
                 }),
             )
             .await?
@@ -452,6 +494,7 @@ impl execution::TaskHost for AppHandle {
             ReplyOptions {
                 provider_id: task.provider_id_override.as_deref(),
                 model: task.model_override.as_deref(),
+                connection_id: task.connection_id_override.as_deref(),
                 thinking_level: task.thinking_level_override.as_deref(),
                 silent_on_no_change: task.silent_on_no_change,
                 ..Default::default()
@@ -726,6 +769,7 @@ pub(crate) mod tests {
         use crate::external_agents::run::regression_tests::{
             conversation, isolated_peer_test, run_peer, with_acp_peer,
         };
+        use crate::settings::ProviderConnection;
         use serde_json::{json, Value};
         use std::time::Duration;
 
@@ -740,8 +784,27 @@ pub(crate) mod tests {
                     .to_string(),
                 "[DONE]".into(),
             ])]);
-            let mut override_provider = test_provider(&provider_server.base_url);
+            let other_server = MockModelServer::start(vec![MockResponse::Sse(vec![
+                json!({"choices":[{"delta":{"content":"wrong connection"},"finish_reason":"stop"}]})
+                    .to_string(),
+                "[DONE]".into(),
+            ])]);
+            let mut override_provider = test_provider(&other_server.base_url);
             override_provider.id = "routine".into();
+            override_provider.connections = [
+                ("first", &other_server.base_url),
+                ("second", &provider_server.base_url),
+            ]
+            .into_iter()
+            .map(|(id, url)| ProviderConnection {
+                id: id.into(),
+                api_key: format!("test-{id}"),
+                api_format: "openai_chat".into(),
+                base_url: Some(url.clone()),
+                available_models: vec!["gpt-5-mini".into()],
+                ..Default::default()
+            })
+            .collect();
             let mut default_provider = test_provider("http://127.0.0.1:1/v1");
             default_provider.id = "interactive".into();
             app.state::<crate::state::AppState>()
@@ -787,25 +850,31 @@ pub(crate) mod tests {
                     precheck: None,
                     provider_id_override: Some("routine".into()),
                     model_override: Some("gpt-5-mini".into()),
+                    connection_id_override: Some("second".into()),
                     thinking_level_override: Some("low".into()),
                     silent_on_no_change: Some(true),
                 };
-                let task = service(app)
-                    .save(draft, TaskSource::User, now_secs())
-                    .unwrap();
-                let active = start_run(app, task.clone(), RunTrigger::Manual, None).unwrap();
-                let run = loop {
-                    let run = service(app)
-                        .runs(&task.id)
-                        .unwrap()
-                        .into_iter()
-                        .find(|run| run.id == active.id)
-                        .unwrap();
-                    if run.status.is_terminal() {
-                        break run;
-                    }
-                    tokio::time::sleep(Duration::from_millis(15)).await;
+                let task = save_task(app, draft, TaskSource::User).await.unwrap();
+                let run_task = || async {
+                    let active = start_run(app, task.clone(), RunTrigger::Manual, None).unwrap();
+                    tokio::time::timeout(Duration::from_secs(10), async {
+                        loop {
+                            let run = service(app)
+                                .runs(&task.id)
+                                .unwrap()
+                                .into_iter()
+                                .find(|run| run.id == active.id)
+                                .unwrap();
+                            if run.status.is_terminal() {
+                                break run;
+                            }
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                        }
+                    })
+                    .await
+                    .unwrap()
                 };
+                let run = run_task().await;
                 assert_eq!(run.status, RunStatus::Skipped, "{run:?}");
                 assert_eq!(run.skip_kind, Some(TaskSkipKind::NoChange));
                 assert_eq!(run.output_snapshot.as_deref(), Some("NO_CHANGE"));
@@ -837,6 +906,28 @@ pub(crate) mod tests {
                 assert_eq!(report.routine_runs_silent, 1);
                 assert_eq!(report.scheduled.total_tokens, 21);
                 assert_eq!(report.interactive.total_tokens, 0);
+                assert!(other_server.captured_bodies().is_empty());
+
+                for deleted in [false, true] {
+                    app.state::<crate::state::AppState>()
+                        .update_settings_for_test(|settings| {
+                            let connections = &mut settings
+                                .providers
+                                .iter_mut()
+                                .find(|provider| provider.id == "routine")
+                                .unwrap()
+                                .connections;
+                            if deleted {
+                                connections.retain(|connection| connection.id != "second");
+                            } else {
+                                connections[1].enabled = false;
+                            }
+                        });
+                    let failed = run_task().await;
+                    assert_eq!(failed.status, RunStatus::Failed, "{failed:?}");
+                    assert!(other_server.captured_bodies().is_empty());
+                    assert_eq!(provider_server.captured_bodies().len(), 1);
+                }
             });
         });
     }

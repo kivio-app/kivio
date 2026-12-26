@@ -283,6 +283,7 @@ mod tests {
             title: "Export test".to_string(),
             provider_id: "secret-provider".to_string(),
             model: "gpt-test".to_string(),
+            connection_id: None,
             messages: vec![
                 ChatMessage {
                     turn_model: None,
@@ -320,6 +321,7 @@ mod tests {
                     group_id: None,
                     provider_id: None,
                     model: None,
+                    connection_id: None,
                     timestamp: 1_700_000_000,
                     degraded: None,
                 },
@@ -359,6 +361,7 @@ mod tests {
                     group_id: None,
                     provider_id: None,
                     model: None,
+                    connection_id: None,
                     timestamp: 1_700_000_001,
                     degraded: None,
                 },
@@ -453,6 +456,7 @@ mod tests {
             group_id: None,
             provider_id: None,
             model: None,
+            connection_id: None,
             timestamp: 1_700_000_002,
             degraded: None,
         });

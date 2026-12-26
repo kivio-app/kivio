@@ -54,13 +54,15 @@ export function ExternalAgentDiscoveryStatus({
 export function BuiltinModelSelectField({
   providerId,
   model,
+  connectionId,
   defaultLabel,
   onChange,
 }: {
   providerId: string | null | undefined
   model: string | null | undefined
+  connectionId?: string | null
   defaultLabel: string
-  onChange: (providerId: string | null, model: string | null) => void
+  onChange: (providerId: string | null, model: string | null, connectionId: string | null) => void
 }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -68,7 +70,7 @@ export function BuiltinModelSelectField({
         size="sm"
         variant={model ? 'ghost' : 'default'}
         aria-pressed={!model}
-        onClick={() => onChange(null, null)}
+        onClick={() => onChange(null, null, null)}
       >
         {!model && <Check size={12} strokeWidth={2.2} className="text-[var(--accent)]" aria-hidden="true" />}
         {defaultLabel}
@@ -77,7 +79,8 @@ export function BuiltinModelSelectField({
         portal
         currentProviderId={providerId ?? ''}
         currentModel={model ?? ''}
-        onModelChange={(nextProviderId, nextModel) => onChange(nextProviderId, nextModel)}
+        currentConnectionId={connectionId}
+        onModelChange={(nextProviderId, nextModel, nextConnectionId) => onChange(nextProviderId, nextModel, nextConnectionId ?? null)}
       />
     </div>
   )
@@ -88,6 +91,7 @@ export function BuiltinThinkingSelectField({
   label,
   defaultLabel,
   providerId,
+  connectionId,
   model,
   value,
   onChange,
@@ -99,6 +103,7 @@ export function BuiltinThinkingSelectField({
   label: string
   defaultLabel: string
   providerId: string
+  connectionId?: string | null
   model: string
   value: ThinkingLevel | null
   onChange: (level: ThinkingLevel | null) => void
@@ -112,6 +117,7 @@ export function BuiltinThinkingSelectField({
     enabled,
     value,
     providerId,
+    connectionId,
     model,
     onChange: (converged) => onChange(converged),
     lang,

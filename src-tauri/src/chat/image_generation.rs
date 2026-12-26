@@ -8,7 +8,7 @@ use crate::host::AppHandle;
 use base64::{engine::general_purpose, Engine as _};
 use serde_json::Value;
 
-use crate::api::send_with_failover;
+use crate::api::send_model_with_failover_contexts;
 use crate::chat::model_metadata::normalize_model_name;
 use crate::mcp::types::{ChatToolArtifact, McpToolCallResult};
 use crate::settings::{ModelProvider, ProviderApiFormat};
@@ -93,20 +93,23 @@ pub async fn tool_generate_image(
         .map(|conversation| crate::settings::SessionModel {
             provider_id: conversation.provider_id.as_str(),
             model: conversation.model.as_str(),
+            connection_id: conversation.connection_id.as_deref(),
         });
-    let (provider_id, model) =
-        crate::chat::model_metadata::image_generation_model_for_session(&settings, session_ref)
+    let selection =
+        crate::chat::model_metadata::image_generation_selection_for_session(&settings, session_ref)
             .ok_or_else(|| "Mixer image generation model is not configured".to_string())?;
     let provider = settings
-        .get_provider(&provider_id)
+        .get_provider(&selection.provider_id)
         .cloned()
         .ok_or_else(|| "Mixer image generation provider is missing".to_string())?;
+    let provider = provider
+        .resolve_connection_for_model_id(&selection.model, selection.connection_id.as_deref());
     let retry_attempts = crate::api::effective_retry_attempts(&settings);
     let input_images = collect_mixer_input_images(app, conversation.as_ref(), &drafts, arguments)?;
     generate_image_with_provider(
         state,
         &provider,
-        &model,
+        &selection.model,
         arguments,
         &input_images,
         retry_attempts,
@@ -115,6 +118,7 @@ pub async fn tool_generate_image(
     .await
 }
 
+/// 使用调用方已经解析好的供应商连接，避免再次解析时丢失首选身份。
 pub(crate) async fn generate_image_with_provider(
     state: &AppState,
     provider: &ModelProvider,
@@ -124,6 +128,7 @@ pub(crate) async fn generate_image_with_provider(
     retry_attempts: usize,
     operation: &str,
 ) -> Result<McpToolCallResult, String> {
+    validate_provider(provider)?;
     let resolved_route = resolve_image_route(provider, model);
     let normalized_model = normalize_model_name(model);
     let dashscope_model =
@@ -131,10 +136,21 @@ pub(crate) async fn generate_image_with_provider(
     let mut request = parse_request(dashscope_model, arguments)?;
     reject_excess_reference_images(provider, model, input_images.len())?;
     request.input_images = input_images.to_vec();
-    validate_provider(provider)?;
 
     // Only compatible endpoints may be overridden by a previously learned route.
-    let cache_key = (provider.id.clone(), normalized_model);
+    let cache_key = (
+        serde_json::json!([
+            provider.id,
+            provider
+                .connections
+                .first()
+                .map(|connection| &connection.id),
+            provider.base_url,
+            provider.api_format,
+        ])
+        .to_string(),
+        normalized_model,
+    );
     let route = if alternate_route(resolved_route).is_some() {
         state
             .provider_runtime()
@@ -159,7 +175,7 @@ pub(crate) async fn generate_image_with_provider(
     {
         Ok(result) => result,
         // 猜错自愈：选定 route 返回端点错配错误 → 换另一端点（Chat↔ImagesApi）重试一次；
-        // 成功则记 (provider_id, normalized_model)→route 到会话缓存，下次同模型直达。
+        // 成功后缓存该来源的可用端点，避免影响使用同名模型的其他连接。
         Err(err) if is_endpoint_mismatch_error(&err) && alternate_route(route).is_some() => {
             let alt = alternate_route(route).expect("checked by guard");
             let result = call_image_route(
@@ -426,6 +442,7 @@ fn parse_request(
 }
 
 fn validate_provider(provider: &ModelProvider) -> Result<(), String> {
+    provider.request_keys()?;
     if provider.request.oauth.is_some() {
         return Err("Account OAuth currently supports chat and vision input; choose an API Key provider for image generation".into());
     }
@@ -502,12 +519,12 @@ async fn generate_with_images_edits(
         .await?
     } else if is_official_openai_images(provider) {
         let files = decoded_input_files(request)?;
-        send_with_failover(
-            state,
+        send_model_with_failover_contexts(
+            state.provider_runtime(),
             operation,
             retry_attempts,
             &provider.id,
-            &provider.request_keys()?,
+            &provider.key_contexts_for(&provider.request_keys()?, None),
             |key| {
                 crate::provider_request::apply(
                     crate::provider_request::apply_api_key_auth(
@@ -523,7 +540,8 @@ async fn generate_with_images_edits(
                 .send()
             },
         )
-        .await?
+        .await
+        .map_err(|error| error.message)?
     } else {
         let mut body = openai_compat_edits_json_body(model, request);
         let response = post_images_json(
@@ -581,12 +599,12 @@ async fn post_images_json(
     retry_attempts: usize,
     operation: &str,
 ) -> Result<reqwest::Response, String> {
-    send_with_failover(
-        state,
+    send_model_with_failover_contexts(
+        state.provider_runtime(),
         operation,
         retry_attempts,
         &provider.id,
-        &provider.request_keys()?,
+        &provider.key_contexts_for(&provider.request_keys()?, None),
         |key| {
             let builder = crate::provider_request::apply(
                 crate::provider_request::apply_api_key_auth(
@@ -608,6 +626,7 @@ async fn post_images_json(
         },
     )
     .await
+    .map_err(|error| error.message)
 }
 
 async fn read_images_api_response(
@@ -732,12 +751,12 @@ async fn generate_with_openrouter_chat(
         body["image_config"] = image_config;
     }
 
-    let response = send_with_failover(
-        state,
+    let response = send_model_with_failover_contexts(
+        state.provider_runtime(),
         operation,
         retry_attempts,
         &provider.id,
-        &provider.request_keys()?,
+        &provider.key_contexts_for(&provider.request_keys()?, None),
         |key| {
             crate::provider_request::apply(
                 crate::provider_request::apply_api_key_auth(
@@ -753,7 +772,8 @@ async fn generate_with_openrouter_chat(
             .send()
         },
     )
-    .await?;
+    .await
+    .map_err(|error| error.message)?;
     let raw = response
         .text()
         .await
@@ -827,12 +847,12 @@ async fn generate_with_gemini_native(
     let mut images = Vec::new();
     let mut fallback_text: Option<String> = None;
     for idx in 0..request.n {
-        let response = send_with_failover(
-            state,
+        let response = send_model_with_failover_contexts(
+            state.provider_runtime(),
             operation,
             retry_attempts,
             &provider.id,
-            &provider.request_keys()?,
+            &provider.key_contexts_for(&provider.request_keys()?, None),
             |key| {
                 crate::provider_request::apply(
                     crate::provider_request::apply_api_key_auth(
@@ -848,7 +868,8 @@ async fn generate_with_gemini_native(
                 .send()
             },
         )
-        .await;
+        .await
+        .map_err(|error| error.message);
         let response = match response {
             Ok(response) => response,
             Err(err) => {
@@ -1964,6 +1985,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         };
 
         assert_eq!(
@@ -2047,6 +2071,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         };
         assert_eq!(
             resolve_image_route(&openrouter, "google/gemini-3.1-flash-image-preview"),
@@ -2203,6 +2230,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         };
 
         assert!(uses_xai_images_api(&provider, "grok-imagine-image-quality"));
@@ -2229,6 +2259,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         };
         let openrouter = ModelProvider {
             base_url: "https://openrouter.ai/api/v1".to_string(),
@@ -2279,6 +2312,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         }
     }
 
@@ -2517,6 +2553,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         }
     }
 
@@ -2865,6 +2904,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         };
         assert_eq!(max_reference_images(&xai, "grok-imagine-image"), 3);
         assert_eq!(

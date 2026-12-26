@@ -520,6 +520,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         };
         let request = GenerateRequest {
             model: "gpt-5".into(),

@@ -254,6 +254,9 @@ export interface ChatMessage {
   providerId?: string | null
   /** 该 assistant 实际所用 model（多模型时每条各记自己的；单模型缺省回退会话级）。 */
   model?: string | null
+  /** Stable provider connection identity for this assistant answer. */
+  connection_id?: string | null
+  connectionId?: string | null
   timestamp: number
 }
 
@@ -635,6 +638,9 @@ export interface Conversation {
   title: string
   provider_id: string
   model: string
+  /** Stable provider connection identity; legacy conversations omit it. */
+  connection_id?: string | null
+  connectionId?: string | null
   messages: ChatMessage[]
   /** Renderer-only partial window metadata. Omitted on complete snapshots. */
   history_start?: number
@@ -759,6 +765,9 @@ export const MAX_ADDITIONAL_DIRECTORIES = 8
 export interface ModelRef {
   provider_id: string
   model: string
+  /** Stable provider connection identity; omitted legacy values use the first source. */
+  connection_id?: string | null
+  connectionId?: string | null
 }
 
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -774,6 +783,9 @@ export interface ConversationListItem {
   preview: string
   provider_id: string
   model: string
+  /** Stable provider connection identity; omitted by legacy conversations. */
+  connection_id?: string | null
+  connectionId?: string | null
   message_count: number
   created_at: number
   updated_at: number

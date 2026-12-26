@@ -122,6 +122,9 @@ pub enum TaskTarget {
         provider_id: Option<String>,
         #[serde(default)]
         model: Option<String>,
+        /// 同名模型所属连接的稳定标识。
+        #[serde(default)]
+        connection_id: Option<String>,
         #[serde(default)]
         project_id: Option<String>,
         /// 思考等级 (`off|low|medium|high`); None follows global.
@@ -213,6 +216,9 @@ pub struct ScheduledTask {
     pub provider_id_override: Option<String>,
     #[serde(default)]
     pub model_override: Option<String>,
+    /// 单次运行覆盖模型的来源。旧任务缺少此字段时沿用既有模型路由。
+    #[serde(default)]
+    pub connection_id_override: Option<String>,
     #[serde(default, deserialize_with = "deserialize_thinking_override")]
     pub thinking_level_override: Option<String>,
     #[serde(default)]
@@ -254,6 +260,8 @@ pub struct ScheduledTaskInput {
     pub provider_id_override: Option<String>,
     #[serde(default)]
     pub model_override: Option<String>,
+    #[serde(default)]
+    pub connection_id_override: Option<String>,
     #[serde(default, deserialize_with = "deserialize_thinking_override")]
     pub thinking_level_override: Option<String>,
     #[serde(default)]

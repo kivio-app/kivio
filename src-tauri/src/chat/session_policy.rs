@@ -23,6 +23,8 @@ pub struct ApplicationRunConfig<'a> {
     pub generation: u64,
     pub provider: ModelProvider,
     pub model: String,
+    /// Stable source connection for auxiliary model selection (compression, etc.).
+    pub connection_id: Option<String>,
     pub history: kivio_agent_sdk::agent::SessionHistory,
     pub runtime_context: Option<String>,
     pub(crate) bot_turn_context: Option<String>,

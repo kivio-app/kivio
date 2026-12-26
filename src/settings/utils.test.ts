@@ -30,6 +30,11 @@ describe('modelPairValue', () => {
   it('serializes provider and model as JSON array', () => {
     expect(modelPairValue('openai', 'gpt-4o')).toBe('["openai","gpt-4o"]')
   })
+
+  it('serializes a connection source only when present', () => {
+    expect(modelPairValue('openai', 'gpt-4o', 'team-b')).toBe('["openai","team-b","gpt-4o"]')
+    expect(parseModelPairValue('["openai","team-b","gpt-4o"]')).toEqual(['openai', 'gpt-4o', 'team-b'])
+  })
 })
 
 describe('parseModelPairValue', () => {
@@ -65,6 +70,20 @@ describe('buildModelPairOptions', () => {
   it('keeps only models passing the filter predicate', () => {
     const opts = buildModelPairOptions([provider], (_p, model) => model.includes('image'))
     expect(opts.map(o => o.value)).toEqual(['["p1","image-model"]'])
+  })
+
+  it('keeps the legacy label and shows the connection-specific display name when bound', () => {
+    const model = 'chat-model'
+    const modelInfo = { [model]: { displayName: 'Friendly name' } }
+    const legacy = { ...provider, enabledModels: [model], modelInfo }
+    const connected = { ...legacy, connections: [{
+      id: 'key-a', label: '账号 A', apiKey: '', enabled: true, apiFormat: 'openai_chat' as const,
+      availableModels: [model], enabledModels: [model], modelInfo,
+    }] }
+    expect(buildModelPairOptions([legacy])).toMatchObject([{ label: 'Proxy - chat-model' }])
+    expect(buildModelPairOptions([connected])).toMatchObject([{
+      label: 'Proxy (账号 A) - Friendly name', title: 'Proxy (账号 A) - chat-model',
+    }])
   })
 })
 

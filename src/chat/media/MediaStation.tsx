@@ -11,7 +11,7 @@ import { Button, IconButton } from '../../components/Button'
 import { confirmDialog } from '../../components/dialogQueue'
 import { SearchInput, Select, TextArea } from '../../settings/public/controls'
 import { useLang } from '../../components/i18n'
-import { resolveModelInfo } from '../../data/modelMatching'
+import { providerModelCandidates } from '../../data/modelCatalog'
 import { IdeaArt } from './MediaIdeaArt'
 import { CanvasViewfinder, MediaCanvas, RatioGlyph, jobCanvas, type Text } from './MediaCanvas'
 import { JobDetails, MediaDetail, MediaResultActions, type ResultActions } from './MediaJobViews'
@@ -20,16 +20,21 @@ import { FACETS, IDEAS, IDEAS_PER_PAGE, type Idea } from './mediaIdeas'
 import '../market/market.css'
 import './MediaStation.css'
 
-/** Enabled models of a provider that can generate the given media kind, by the model library capability
- *  (users can toggle it per model). Mirrors the backend gate: media requests need an API key (no account
- *  OAuth) and an OpenAI-compatible or Gemini format; video additionally needs a vendor protocol it knows. */
-function mediaModels(provider: ModelProvider, kind: MediaKind): string[] {
-  if (provider.request?.oauth || provider.apiFormat === 'anthropic_messages') return []
-  if (kind === 'video' && provider.apiFormat === 'gemini') return []
-  return provider.enabledModels.filter((model) => {
-    const capabilities = resolveModelInfo(model, provider.modelOverrides, provider).capabilities
-    return kind === 'image' ? capabilities?.imageGeneration : capabilities?.videoGeneration
-  })
+// 使用具体连接的能力与接口配置筛选媒体候选，保留模型的原始请求 ID。
+function mediaModels(provider: ModelProvider, kind: MediaKind) {
+  if (provider.request?.oauth) return []
+  return providerModelCandidates(provider).filter(({ connectionId, info }) => {
+    const connection = provider.connections?.find((item) => item.id === connectionId)
+    const format = connection?.apiFormat ?? provider.apiFormat
+    if (format === 'anthropic_messages' || (kind === 'video' && format === 'gemini')) return false
+    const hasCapability = kind === 'image' ? info.capabilities?.imageGeneration : info.capabilities?.videoGeneration
+    return hasCapability ?? (kind === 'image' ? info.purpose === 'imageGeneration' : info.purpose === 'videoGeneration')
+  }).map(({ model, connectionId, connectionLabel }) => ({
+    model,
+    connectionId,
+    value: JSON.stringify([connectionId ?? null, model]),
+    label: connectionLabel ? model + ' · ' + connectionLabel : model,
+  }))
 }
 
 type MediaWindow = {
@@ -135,6 +140,7 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
   const capableProviders = providers.filter((p) => mediaModels(p, form.kind).length > 0)
   const provider = capableProviders.find((p) => p.id === form.providerId)
   const modelChoices = provider ? mediaModels(provider, form.kind) : []
+  const selectedModel = modelChoices.find(({ model, connectionId }) => model === form.model && connectionId === form.connectionId)
   const running = jobs.filter((j) => j.status === 'running').length
   const matching = jobs.filter((j) => j.request.prompt.toLowerCase().includes(query.toLowerCase()))
   const visible = matching.filter((j) => filter === 'all' || j.request.kind === filter).sort((a, b) => b.createdAt - a.createdAt)
@@ -155,7 +161,7 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
       const current = mediaWindow.getSnapshot().draft
       if (!current.providerId) {
         const initial = settings.defaultModels.imageGeneration
-        if (initial.providerId) setMedia((state) => ({ ...state, draft: { ...state.draft, providerId: initial.providerId, model: initial.model } }))
+        if (initial.providerId) setMedia((state) => ({ ...state, draft: { ...state.draft, providerId: initial.providerId, model: initial.model, connectionId: initial.connectionId ?? undefined } }))
       }
     }).catch((e) => { if (active) setMedia((state) => ({ ...state, error: String(e) })) })
     return () => { active = false }
@@ -178,19 +184,25 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
     return () => { active = false; clearTimeout(timer) }
   }, [desktop, media.historyEpoch, setMedia])
 
-  // 当前供应商 / 模型不支持所选类型（切换类型、复用旧任务、设置变更）时，落到第一个可用项。
+  // 旧任务和空白表单可匹配候选。已选连接失效时保留原引用，等待显式重选。
   const fallbackProvider = provider ?? capableProviders[0]
-  const fallbackModel = fallbackProvider && (mediaModels(fallbackProvider, form.kind).includes(form.model) ? form.model : mediaModels(fallbackProvider, form.kind)[0])
+  const fallbackChoices = provider ? modelChoices : fallbackProvider ? mediaModels(fallbackProvider, form.kind) : []
+  const fallback = selectedModel ?? fallbackChoices.find(({ model }) => model === form.model) ?? fallbackChoices[0]
+  const fallbackProviderId = fallbackProvider?.id
+  const fallbackModel = fallback?.model
+  const fallbackConnectionId = fallback?.connectionId
+  const hasSelectedModel = selectedModel !== undefined
   useEffect(() => {
-    if (!fallbackProvider) return
-    if (fallbackProvider.id !== form.providerId || fallbackModel !== form.model) {
-      setMedia((state) => ({ ...state, draft: { ...state.draft, providerId: fallbackProvider.id, model: fallbackModel ?? '' } }))
-    }
-  }, [fallbackProvider, fallbackModel, form.providerId, form.model, setMedia])
+    if (!fallbackProviderId || !fallbackModel || form.connectionId || hasSelectedModel) return
+    setMedia((state) => ({
+      ...state,
+      draft: { ...state.draft, providerId: fallbackProviderId, model: fallbackModel, connectionId: fallbackConnectionId },
+    }))
+  }, [fallbackProviderId, fallbackModel, fallbackConnectionId, form.connectionId, hasSelectedModel, setMedia])
 
   function changeKind(kind: MediaKind) {
     setPreviewIdea(null)
-    update({ kind, model: '', referencePaths: [], aspectRatio: kind === 'image' ? '1:1' : '16:9' })
+    update({ kind, model: '', connectionId: undefined, referencePaths: [], aspectRatio: kind === 'image' ? '1:1' : '16:9' })
   }
   function updateLatestResult(kind: MediaKind, id: string) {
     setMedia((state) => ({ ...state, latestIds: { ...state.latestIds, [kind]: id } }))
@@ -332,7 +344,7 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
       try {
         const path = await mediaStationApi.reference(job.id, index)
         if (serial !== referenceSerial || revision !== draftRevision || mediaWindow.getSnapshot().selectedId !== selectedAtStart || mediaWindow.getSnapshot().deletedIds.includes(job.id)) return
-        setMedia((state) => ({ ...state, draft: { ...state.draft, kind: 'video', model: '', prompt: '', referencePaths: [path], aspectRatio } }))
+        setMedia((state) => ({ ...state, draft: { ...state.draft, kind: 'video', model: '', connectionId: undefined, prompt: '', referencePaths: [path], aspectRatio } }))
       } catch (e) {
         if (serial !== referenceSerial || revision !== draftRevision || mediaWindow.getSnapshot().selectedId !== selectedAtStart) return
         throw e
@@ -375,14 +387,14 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
       setMedia((state) => ({
         ...state,
         selectedId: '',
-        draft: { ...state.draft, ...job.request },
+        draft: { ...state.draft, ...job.request, connectionId: job.request.connectionId },
         editHint: job.request.kind === 'video' ? text('修改参数后手动生成新视频；不会编辑或覆盖原视频。', 'Change settings, then generate a new video manually. This does not edit or overwrite the original video.') : '',
       }))
     },
   })
 
   const blocker = !desktop ? text('请在桌面端生成', 'Generate in the desktop app')
-    : !provider || !form.model.trim() ? text('先选择支持该类型的供应商和模型', 'Choose a capable provider and model first')
+    : !selectedModel ? text('先选择支持该类型的供应商和模型', 'Choose a capable provider and model first')
     : !form.prompt.trim() ? text('先描述想要的画面', 'Describe what you want first')
     : form.prompt.length > PROMPT_LIMIT ? text(`描述不能超过 ${PROMPT_LIMIT} 字`, `Keep the prompt within ${PROMPT_LIMIT} characters`)
     : running >= 3 ? text('最多同时生成 3 个，请等待其中一个完成', 'Up to 3 generations run at once')
@@ -583,11 +595,14 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
           <IconButton size="sm" variant="ghost" label={form.kind === 'image' ? text('添加参考图（最多 4 张）', 'Add references (up to 4)') : text('添加首帧图片', 'Add first frame')} onClick={() => void pickReferences()} disabled={!desktop}><ImagePlus size={16} /></IconButton>
           <span className="kv-media-toolbar-sep" aria-hidden="true" />
           <div className="kv-media-provider">
-            <Select size="sm" triggerLabel={capableProviders.find((p) => p.id === form.providerId)?.name ?? text('供应商', 'Provider')} ariaLabel={text('供应商', 'Provider')} value={form.providerId} options={capableProviders.map((p) => ({ value: p.id, label: p.name }))} onChange={(providerId) => update({ providerId, model: '' })} />
+            <Select size="sm" triggerLabel={capableProviders.find((p) => p.id === form.providerId)?.name ?? text('供应商', 'Provider')} ariaLabel={text('供应商', 'Provider')} value={form.providerId} options={capableProviders.map((p) => ({ value: p.id, label: p.name }))} onChange={(providerId) => update({ providerId, model: '', connectionId: undefined })} />
           </div>
           <div className="kv-media-model">
-            <Select size="sm" triggerLabel={form.model || text('模型', 'Model')} ariaLabel={text('模型', 'Model')} value={form.model} onChange={(model) => update({ model })}
-              options={modelChoices.map((model) => ({ value: model, label: model }))} />
+            <Select size="sm" triggerLabel={selectedModel?.label ?? (form.model || text('模型', 'Model'))}
+              ariaLabel={text('模型', 'Model')} value={selectedModel?.value ?? ''} options={modelChoices} onChange={(value) => {
+                const model = modelChoices.find((item) => item.value === value)
+                if (model) update({ model: model.model, connectionId: model.connectionId })
+              }} />
           </div>
           <span className="kv-media-toolbar-sep" aria-hidden="true" />
           <div className="kv-media-ratio">

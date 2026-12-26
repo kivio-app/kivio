@@ -57,7 +57,8 @@ export function loadLastSideAskModel(): SideAskModelPreference | null {
     const value = JSON.parse(raw) as Partial<SideAskModelPreference> | null
     if (typeof value?.providerId !== 'string' || !value.providerId.trim()
       || typeof value.model !== 'string' || !value.model.trim()) return null
-    return { providerId: value.providerId, model: value.model, thinkingLevel: asThinkingLevel(value.thinkingLevel) }
+    const connectionId = typeof value.connectionId === 'string' ? value.connectionId.trim() : ''
+    return { providerId: value.providerId, model: value.model, thinkingLevel: asThinkingLevel(value.thinkingLevel), ...(connectionId ? { connectionId } : {}) }
   } catch {
     return null
   }
@@ -90,17 +91,18 @@ export function saveLastThinkingLevel(level: ThinkingLevel | null): void {
 }
 
 /** 把聊天里刚选的模型同步进 settings，供 Mixer / 后端回落，不当作引导里的「默认模型」。 */
-export async function persistLastChatModelToSettings(providerId: string, model: string): Promise<void> {
+export async function persistLastChatModelToSettings(providerId: string, model: string, connectionId?: string | null): Promise<void> {
   if (!providerId.trim()) return
   try {
     await updateSettingsCached((settings) => {
       const current = settings.defaultModels?.chat
-      if (current?.providerId === providerId && current?.model === model) return settings
+      if (current?.providerId === providerId && current?.model === model
+        && (current?.connectionId || null) === (connectionId || null)) return settings
       return {
         ...settings,
         defaultModels: {
           ...settings.defaultModels,
-          chat: { providerId, model },
+          chat: { providerId, model, connectionId: connectionId || null },
         },
         chatProviderId: providerId,
         chatModel: model,

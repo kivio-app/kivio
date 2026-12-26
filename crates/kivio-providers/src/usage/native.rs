@@ -419,6 +419,7 @@ fn record(
         source: "cli".into(),
         operation: id.into(),
         provider_id: format!("cli:{id}"),
+        connection_id: None,
         provider_name: label.into(),
         model: model.into(),
         api_format: format.into(),

@@ -16,8 +16,9 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_shell::ShellExt;
 
 use crate::api::{
-    call_openai_text, effective_retry_attempts, resolve_provider_credentials, send_with_failover,
-    send_with_retry, with_standard_request_timeout, ProviderConnectionInput,
+    call_openai_text, effective_retry_attempts, resolve_provider_credentials,
+    send_with_failover_scoped, send_with_retry, with_standard_request_timeout,
+    ProviderConnectionInput,
 };
 use crate::prompts::{
     build_translation_prompt, DEFAULT_REPLACE_TRANSLATION_TEMPLATE,
@@ -388,7 +389,7 @@ async fn apply_settings(
 }
 
 /// 设置备份文件格式版本。结构变化不兼容时递增。
-const SETTINGS_BACKUP_VERSION: u32 = 1;
+const SETTINGS_BACKUP_VERSION: u32 = crate::backup::CONFIGURATION_BACKUP_VERSION;
 
 /// Backup files carry data, never implicit authorization to start foreign processes.
 pub(crate) fn prepare_imported_settings(
@@ -607,7 +608,14 @@ pub(crate) async fn translate_text(
     let settings = state.settings_read().clone();
     let provider = settings
         .get_provider(&settings.translator_provider_id)
-        .ok_or_else(|| "Translator provider not found".to_string())?;
+        .ok_or_else(|| "Translator provider not found".to_string())?
+        .resolve_connection_for_model_id(
+            &settings.translator_model,
+            settings.translator_connection_id.as_deref(),
+        );
+    if !provider.enabled {
+        return Err("所选翻译模型来源不可用，请重新选择".into());
+    }
 
     provider.require_authentication(|| "Please log in to the provider first".to_string())?;
     if settings.translator_model.trim().is_empty() {
@@ -623,7 +631,7 @@ pub(crate) async fn translate_text(
     // 主翻译路径默认关思考：reasoning 模型对单句翻译几乎无质量收益但显著拖慢；非 reasoning 模型该字段被忽略
     call_openai_text(
         &state,
-        provider,
+        &provider,
         &settings.translator_model,
         prompt,
         retry_attempts,
@@ -1093,18 +1101,15 @@ pub(crate) async fn replace_translation_pack_install(
     Ok(manager.install_replace_translation(tier).await)
 }
 
-/// 拼一个只用来读「请求配置」的临时 provider：优先前端传来的编辑中配置，缺省回落已保存的；
-/// 供应商尚未保存时使用默认请求配置。
-///
-/// `provider_request::apply` / `AppState::client_for` 只读 `request` 字段，其余字段是什么
-/// 不影响结果，所以这里用 `Default` 填充而不是去构造一份真实配置。
+/// 生成草稿请求使用的供应商配置。地址或 Key 已变更时，省略的配置使用默认值。
 fn effective_request_provider(
-    settings: &crate::settings::Settings,
+    settings: &Settings,
     provider_id: &str,
-    request_override: Option<crate::settings::ProviderRequestConfig>,
+    input: Option<&ProviderConnectionInput>,
 ) -> crate::settings::ModelProvider {
     let mut provider = settings
         .get_provider(provider_id)
+        .filter(|saved| input.is_none_or(|input| input.matches_saved_source(saved)))
         .cloned()
         .unwrap_or_else(|| crate::settings::ModelProvider {
             id: provider_id.to_string(),
@@ -1121,9 +1126,18 @@ fn effective_request_provider(
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
+            connections: Vec::new(),
         });
-    if let Some(request) = request_override {
+    if let Some(request) = input.and_then(|input| input.request.clone()) {
         provider.request = request;
+    }
+    if let Some(input) = input.filter(|_| provider.request.oauth.is_some()) {
+        provider.base_url = input.base_url.clone();
+        if let Some(format) = &input.api_format {
+            provider.api_format = format.clone();
+        }
     }
     // 设置文件可被手改，前端也可能传来没过校验的草稿，这里按发送前的规则再滤一遍。
     provider
@@ -1133,20 +1147,100 @@ fn effective_request_provider(
     provider
 }
 
-fn resolve_api_format(
-    settings: &Settings,
+/// 完整的编辑草稿自带地址、协议及密钥（含显式匿名）；绝不按其临时 ID 取已保存的密钥。
+fn is_complete_draft(input: &ProviderConnectionInput) -> bool {
+    input.api_keys.is_some()
+        && !input.base_url.trim().is_empty()
+        && input
+            .api_format
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn draft_credentials(
+    mut input: Option<ProviderConnectionInput>,
+) -> Option<ProviderConnectionInput> {
+    if let Some(draft) = input.as_mut().filter(|p| is_complete_draft(p)) {
+        draft.connection_id = None;
+    }
+    input
+}
+
+fn validate_connection_input(
+    settings: &crate::settings::Settings,
     provider_id: &str,
-    provider: Option<&ProviderConnectionInput>,
+    input: Option<&ProviderConnectionInput>,
+) -> Result<(), String> {
+    if input
+        .and_then(|input| input.id.as_deref())
+        .is_some_and(|id| !id.is_empty() && id != provider_id)
+    {
+        return Err("Provider ID mismatch".into());
+    }
+    if input.is_some_and(is_complete_draft) {
+        return Ok(());
+    }
+    let Some(connection_id) = input.and_then(|value| value.connection_id.as_deref()) else {
+        return Ok(());
+    };
+    let provider = settings
+        .get_provider(provider_id)
+        .ok_or_else(|| "Provider not found".to_string())?;
+    if provider.connection_by_id(connection_id).is_none() {
+        return Err(format!(
+            "Provider connection '{connection_id}' not found or disabled"
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_api_format(
+    provider: &crate::settings::ModelProvider,
+    input: Option<&ProviderConnectionInput>,
+    base_url: &str,
 ) -> ProviderApiFormat {
+    let saved_connection = input
+        .and_then(|input| input.connection_id.as_deref())
+        .and_then(|id| provider.connection_by_id(id));
+    let saved_connection = if input.is_none() && provider.request.oauth.is_none() {
+        provider.connections.iter().find(|c| c.enabled)
+    } else {
+        saved_connection
+    };
+    let raw = input
+        .and_then(|input| input.api_format.as_deref())
+        .or_else(|| saved_connection.map(|connection| connection.api_format.as_str()))
+        .unwrap_or(&provider.api_format);
+    let model = input
+        .and_then(|input| input.model.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty());
+    let Some(model) = model.filter(|_| raw.trim().eq_ignore_ascii_case("auto")) else {
+        return ProviderApiFormat::resolve(raw, base_url, model);
+    };
+
+    let mut source = saved_connection.cloned().unwrap_or_default();
+    if provider.connections.is_empty() {
+        source.model_info = provider.model_info.clone();
+    }
+    source.api_format = "auto".into();
+    source.base_url = Some(base_url.to_owned());
+    if let Some(input) = input {
+        // 目录刷新和连接测试都可能先于保存，不能拿其他连接的历史协议覆盖草稿。
+        let info = source.model_info.entry(model.to_owned()).or_default();
+        let verified = input
+            .verified_protocol
+            .clone()
+            .or_else(|| info.verified_protocol.take());
+        if let Some(protocols) = input.advertised_protocols.clone() {
+            *info =
+                crate::settings::ModelInfo::for_catalog_endpoint(model, Some(protocols), base_url);
+        }
+        info.verified_protocol = verified;
+    }
     provider
-        .and_then(|p| p.api_format.as_deref())
-        .map(ProviderApiFormat::from_raw)
-        .or_else(|| {
-            settings
-                .get_provider(provider_id)
-                .map(|p| p.api_format_kind())
-        })
-        .unwrap_or(ProviderApiFormat::OpenAiChat)
+        .for_connection_with_model(&source, Some(model))
+        .api_format_kind()
 }
 
 /// 从 `/models` JSON 抽出模型 id。
@@ -1172,9 +1266,6 @@ fn parse_model_list_ids(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for item in items {
-        if !model_item_is_listable(item) {
-            continue;
-        }
         if let Some(endpoint) = required_endpoint {
             let supports_endpoint =
                 item["supported_endpoints"]
@@ -1235,21 +1326,60 @@ fn normalize_listed_model_id(raw: &str) -> Option<String> {
     }
 }
 
-/// Gemini 原生条目带 `supportedGenerationMethods` 时，只收能 generate 的模型
-///（embedding-only 进聊天选择器没有意义）。中转站 / OpenAI 形没有该字段，原样保留。
-fn model_item_is_listable(item: &serde_json::Value) -> bool {
-    let Some(methods) = item
-        .get("supportedGenerationMethods")
-        .and_then(|v| v.as_array())
-    else {
-        return true;
-    };
-    methods.iter().any(|method| {
-        matches!(
-            method.as_str(),
-            Some("generateContent") | Some("streamGenerateContent") | Some("bidiGenerateContent")
-        )
-    })
+/// 不用聊天能力预过滤管理目录。按原始 ID 保存该端点明确声明的协议，空列表代表只提供专用操作。
+fn advertised_protocols(item: &serde_json::Value) -> Option<Vec<String>> {
+    if let Some(methods) = item["supportedGenerationMethods"].as_array() {
+        return Some(
+            if methods.iter().any(|method| {
+                matches!(
+                    method.as_str(),
+                    Some("generateContent" | "streamGenerateContent")
+                )
+            }) {
+                vec!["gemini".into()]
+            } else {
+                Vec::new()
+            },
+        );
+    }
+    let endpoints = item["supported_endpoints"].as_array()?;
+    let mut formats = Vec::new();
+    for endpoint in endpoints.iter().filter_map(|e| e.as_str()) {
+        let format = match endpoint.trim_end_matches('/') {
+            "/chat/completions" | "/v1/chat/completions" => "openai_chat",
+            "/responses" | "/v1/responses" => "openai_responses",
+            "/messages" | "/v1/messages" => "anthropic_messages",
+            "generateContent" | "streamGenerateContent" => "gemini",
+            _ => continue,
+        };
+        if !formats.iter().any(|f| f == format) {
+            formats.push(format.to_owned());
+        }
+    }
+    Some(formats)
+}
+
+fn catalog_model_info(
+    base_url: &str,
+    ids: &[String],
+    items: &[serde_json::Value],
+) -> std::collections::HashMap<String, crate::settings::ModelInfo> {
+    let mut protocols: std::collections::HashMap<_, _> = items
+        .iter()
+        .filter_map(|item| Some((model_item_id(item)?, advertised_protocols(item)?)))
+        .collect();
+    ids.iter()
+        .map(|id| {
+            (
+                id.clone(),
+                crate::settings::ModelInfo::for_catalog_endpoint(
+                    id,
+                    protocols.remove(id),
+                    base_url,
+                ),
+            )
+        })
+        .collect()
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1269,107 +1399,125 @@ async fn fetch_models_with_state(
     include_capabilities: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let settings = state.settings_read().clone();
-    let mut oauth_provider = effective_request_provider(
-        &settings,
-        &provider_id,
-        provider.as_ref().and_then(|p| p.request.clone()),
-    );
-    if let Some(input) = provider.as_ref() {
-        if input
-            .id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty() && id != provider_id)
-        {
-            return Err("Provider ID mismatch".into());
-        }
-        oauth_provider.base_url = input.base_url.clone();
-        if let Some(format) = &input.api_format {
-            oauth_provider.api_format = format.clone();
-        }
-    }
-    if oauth_provider.request.oauth.is_some() {
-        let catalog = crate::provider_oauth::models(state, &oauth_provider).await?;
+    validate_connection_input(&settings, &provider_id, provider.as_ref())?;
+    let effective = effective_request_provider(&settings, &provider_id, provider.as_ref());
+    if effective.request.oauth.is_some() {
+        let catalog = crate::provider_oauth::models(state, &effective).await?;
         return Ok(if include_capabilities == Some(true) {
-            serde_json::json!({"models":catalog.models,"displayNames":catalog.display_names,"capabilities":{}})
+            serde_json::json!({"models":catalog.models,"displayNames":catalog.display_names,"capabilities":{},"modelInfo":catalog_model_info(&effective.base_url,&catalog.models,&[])})
         } else {
             serde_json::json!(catalog.models)
         });
     }
 
-    let api_format = resolve_api_format(&settings, &provider_id, provider.as_ref());
-    let request_override = provider.as_ref().and_then(|p| p.request.clone());
-    let (base_url, api_keys) = resolve_provider_credentials(&settings, &provider_id, provider)?;
+    let connection_id = provider
+        .as_ref()
+        .and_then(|input| input.connection_id.as_deref());
+    let (base_url, api_keys) =
+        resolve_provider_credentials(&settings, &provider_id, draft_credentials(provider.clone()))?;
+    let api_format = resolve_api_format(&effective, provider.as_ref(), &base_url);
     let anonymous = api_format == ProviderApiFormat::OpenAiChat
         && crate::opencode_free::is_endpoint(&base_url)
         && api_keys.iter().all(|key| key.trim().is_empty());
     let retry_attempts = effective_retry_attempts(&settings);
-    let effective = effective_request_provider(&settings, &provider_id, request_override);
 
-    let base = base_url.trim_end_matches('/');
-    // Gemini 原生 ListModels 默认每页约 50；官方上限 1000。中转站一般忽略未知 query。
-    let url = match api_format {
-        ProviderApiFormat::Gemini => format!("{base}/models?pageSize=1000"),
-        _ => format!("{base}/models"),
-    };
-
-    let response = send_with_failover(
-        state,
-        "Models API",
-        retry_attempts,
-        &provider_id,
-        &api_keys,
-        |key| {
-            // 拉模型列表也走该供应商的请求配置：中转站常按自定义头/UA 决定放行与可见模型。
-            let request = crate::provider_request::apply(
-                crate::provider_request::apply_api_key_auth(
-                    state.client_for(&effective).get(url.clone()),
-                    api_format,
-                    key,
-                ),
-                &effective,
-                None,
-            );
-            with_standard_request_timeout(request).send()
-        },
-    )
-    .await?;
-
-    let value: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse models response JSON: {e}"))?;
-
-    let required_endpoint = if base == "https://api.commandcode.ai/provider/v1" {
-        match api_format {
-            ProviderApiFormat::OpenAiChat => Some("/chat/completions"),
-            ProviderApiFormat::AnthropicMessages => Some("/messages"),
-            ProviderApiFormat::OpenAiResponses => Some("/responses"),
-            _ => None,
+    let endpoint = crate::provider_request::model_catalog_url(api_format, &base_url);
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    let mut tokens = HashSet::new();
+    let mut items = Vec::new();
+    let mut page: Option<String> = None;
+    loop {
+        let mut url = reqwest::Url::parse(&endpoint).map_err(|_| "无效的模型目录地址")?;
+        if api_format == ProviderApiFormat::Gemini {
+            url.query_pairs_mut().append_pair("pageSize", "1000");
         }
-    } else {
-        None
-    };
-    let mut ids = parse_model_list_ids(&value, required_endpoint)?;
+        if let Some(token) = page.as_deref() {
+            // 只使用服务器返回的游标，不跟随任意下一页地址转发认证信息。
+            let name = if api_format == ProviderApiFormat::Gemini {
+                "pageToken"
+            } else {
+                "after_id"
+            };
+            url.query_pairs_mut().append_pair(name, token);
+        }
+        let response = send_with_failover_scoped(
+            state.provider_runtime(),
+            "Models API",
+            retry_attempts,
+            &provider_id,
+            connection_id,
+            &api_keys,
+            |key| {
+                // 拉模型列表也走该供应商的请求配置：中转站常按自定义头/UA 决定放行与可见模型。
+                let request = crate::provider_request::apply(
+                    crate::provider_request::apply_api_key_auth(
+                        state.client_for(&effective).get(url.clone()),
+                        api_format,
+                        key,
+                    ),
+                    &effective,
+                    None,
+                );
+                with_standard_request_timeout(request).send()
+            },
+        )
+        .await?;
+
+        let value: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse models response JSON: {e}"))?;
+
+        for id in parse_model_list_ids(&value, None)? {
+            if seen.insert(id.clone()) {
+                ids.push(id);
+            }
+        }
+        if let Some(entries) = value["data"]
+            .as_array()
+            .or_else(|| value["models"].as_array())
+            .or_else(|| value.as_array())
+        {
+            items.extend(entries.iter().cloned());
+        }
+        let next = match api_format {
+            ProviderApiFormat::Gemini => value["nextPageToken"].as_str(),
+            ProviderApiFormat::AnthropicMessages if value["has_more"].as_bool() == Some(true) => {
+                Some(value["last_id"].as_str().ok_or("模型目录缺少分页标识")?)
+            }
+            _ => None,
+        };
+        let Some(cursor) = next.filter(|s| !s.is_empty()) else {
+            break;
+        };
+        if tokens.len() >= 100 || !tokens.insert(cursor.to_string()) {
+            return Err("模型目录分页异常；保留上次完整目录".into());
+        }
+        page = Some(cursor.to_string());
+    }
     if anonymous {
         ids.retain(|id| crate::opencode_free::is_free_model(id));
     }
     if include_capabilities == Some(true) {
         let mut capabilities = serde_json::Map::new();
-        if let Some(items) = value.get("data").and_then(serde_json::Value::as_array) {
-            for item in items {
+        {
+            for item in &items {
                 if let (Some(id), Some(video)) = (
                     item.get("id").and_then(serde_json::Value::as_str),
                     item.get("supports_video_in")
                         .and_then(serde_json::Value::as_bool),
                 ) {
-                    if ids.iter().any(|known| known == id) {
+                    if seen.contains(id) {
                         capabilities
                             .insert(id.to_string(), serde_json::json!({"videoInput":video}));
                     }
                 }
             }
         }
-        Ok(serde_json::json!({"models":ids,"capabilities":capabilities}))
+        Ok(
+            serde_json::json!({"models":ids,"capabilities":capabilities,"modelInfo":catalog_model_info(&base_url,&ids,&items)}),
+        )
     } else {
         Ok(serde_json::json!(ids))
     }
@@ -1396,41 +1544,24 @@ async fn test_provider_connection_with_state(
     provider: Option<ProviderConnectionInput>,
 ) -> Result<serde_json::Value, String> {
     let settings = state.settings_read().clone();
-    let mut oauth_provider = effective_request_provider(
-        &settings,
-        &provider_id,
-        provider.as_ref().and_then(|p| p.request.clone()),
-    );
-    if let Some(input) = provider.as_ref() {
-        if input
-            .id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty() && id != provider_id)
-        {
-            return Err("Provider ID mismatch".into());
-        }
-        oauth_provider.base_url = input.base_url.clone();
-        if let Some(format) = &input.api_format {
-            oauth_provider.api_format = format.clone();
-        }
-    }
-    if oauth_provider.request.oauth.is_some() {
+    validate_connection_input(&settings, &provider_id, provider.as_ref())?;
+    let effective = effective_request_provider(&settings, &provider_id, provider.as_ref());
+    if effective.request.oauth.is_some() {
         let model = provider
             .as_ref()
             .and_then(|p| p.model.as_deref())
             .filter(|m| !m.trim().is_empty());
-        let result = crate::provider_oauth::test_connection(state, &oauth_provider, model).await;
+        let result = crate::provider_oauth::test_connection(state, &effective, model).await;
         return Ok(match result {
             Ok(()) => serde_json::json!({"success": true}),
             Err(error) => serde_json::json!({"success": false, "error": error}),
         });
     }
 
-    let model = provider.as_ref().and_then(|p| p.model.clone());
-    // 协议优先取前端传入（未保存的编辑中配置），缺省回退 settings 里已保存的。
-    let api_format = resolve_api_format(&settings, &provider_id, provider.as_ref());
-    let request_override = provider.as_ref().and_then(|p| p.request.clone());
-    let (base_url, api_keys) = resolve_provider_credentials(&settings, &provider_id, provider)?;
+    let model = provider.as_ref().and_then(|input| input.model.as_deref());
+    let (base_url, api_keys) =
+        resolve_provider_credentials(&settings, &provider_id, draft_credentials(provider.clone()))?;
+    let api_format = resolve_api_format(&effective, provider.as_ref(), &base_url);
     let anonymous = api_format == ProviderApiFormat::OpenAiChat
         && crate::opencode_free::is_endpoint(&base_url)
         && api_keys.iter().all(|key| key.trim().is_empty());
@@ -1441,14 +1572,12 @@ async fn test_provider_connection_with_state(
     let base = base_url.trim_end_matches('/');
     // 测试连接必须和真实请求带一样的头（网关常按 UA / 自定义头放行），
     // 否则这里通过、聊天时 403，用户完全查不出原因。
-    // 用 `effective` 这个临时 provider：优先取前端传来的编辑中配置，缺省回落已保存的。
-    let effective = effective_request_provider(&settings, &provider_id, request_override);
     let with_request_config = |request: reqwest::RequestBuilder| {
         crate::provider_request::apply(request, &effective, None)
     };
     let client = state.client_for(&effective);
 
-    let result = match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+    let result = match model.map(str::trim).filter(|m| !m.is_empty()) {
         Some(model) => {
             if anonymous && !crate::opencode_free::is_free_model(model) {
                 return Ok(
@@ -1468,7 +1597,7 @@ async fn test_provider_connection_with_state(
         }
         None => {
             // /models 探测（Gemini 原生同样有 GET /models；Anthropic 也提供 /models）。
-            let url = format!("{base}/models");
+            let url = crate::provider_request::model_catalog_url(api_format, base);
             send_with_retry("Provider API", retry_attempts, || {
                 let request = crate::provider_request::apply_api_key_auth(
                     with_request_config(client.get(url.clone())),
@@ -1482,9 +1611,44 @@ async fn test_provider_connection_with_state(
     };
 
     match result {
-        Ok(_) => Ok(serde_json::json!({ "success": true })),
+        Ok(response) => {
+            let mut result = serde_json::json!({ "success": true });
+            if model.is_some_and(|id| !id.trim().is_empty())
+                && confirms_model_protocol(response, api_format).await
+            {
+                result["verifiedProtocol"] = api_format.as_str().into();
+            }
+            Ok(result)
+        }
         Err(err) => Ok(serde_json::json!({ "success": false, "error": err })),
     }
+}
+
+/// 只有模型请求返回了相应格式的有效结果，才记住协议。目录成功、网关空响应或 HTML 不能作为依据。
+async fn confirms_model_protocol(
+    mut response: reqwest::Response,
+    format: ProviderApiFormat,
+) -> bool {
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if body.len() + chunk.len() <= 256 * 1024 => {
+                body.extend_from_slice(&chunk)
+            }
+            Ok(None) => break,
+            _ => return false,
+        }
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return false;
+    };
+    let field = match format {
+        ProviderApiFormat::OpenAiChat => "choices",
+        ProviderApiFormat::OpenAiResponses | ProviderApiFormat::XaiResponses => "output",
+        ProviderApiFormat::AnthropicMessages => "content",
+        ProviderApiFormat::Gemini => "candidates",
+    };
+    value["error"].is_null() && value[field].as_array().is_some_and(|rows| !rows.is_empty())
 }
 
 /// 连接探测用的用户消息。不用 "hi" / "hello"：不少网关把极短问候当无效请求直接吞掉或不回。
@@ -1497,9 +1661,10 @@ fn connection_test_url_and_body(
     base: &str,
     model: &str,
 ) -> (String, serde_json::Value) {
+    let url = crate::provider_request::model_generation_url(api_format, base, model, false);
     match api_format {
         ProviderApiFormat::AnthropicMessages => (
-            format!("{base}/messages"),
+            url,
             serde_json::json!({
                 "model": model,
                 "messages": [{ "role": "user", "content": CONNECTION_TEST_PROMPT }],
@@ -1507,10 +1672,7 @@ fn connection_test_url_and_body(
             }),
         ),
         ProviderApiFormat::Gemini => (
-            format!(
-                "{base}/models/{}:generateContent",
-                model.trim_start_matches("models/")
-            ),
+            url,
             serde_json::json!({
                 "contents": [{ "role": "user", "parts": [{ "text": CONNECTION_TEST_PROMPT }] }],
                 "generationConfig": { "maxOutputTokens": CONNECTION_TEST_MAX_OUTPUT_TOKENS },
@@ -1519,7 +1681,7 @@ fn connection_test_url_and_body(
         // xAI 与 OpenAI 的 Responses 端点同形，测试请求体本来就只有这三个字段，
         // 都不在 xAI 的拒收名单上，无需分叉。
         ProviderApiFormat::OpenAiResponses | ProviderApiFormat::XaiResponses => (
-            format!("{base}/responses"),
+            url,
             serde_json::json!({
                 "model": model,
                 "input": CONNECTION_TEST_PROMPT,
@@ -1527,7 +1689,7 @@ fn connection_test_url_and_body(
             }),
         ),
         ProviderApiFormat::OpenAiChat => (
-            format!("{base}/chat/completions"),
+            url,
             serde_json::json!({
                 "model": model,
                 "messages": [{ "role": "user", "content": CONNECTION_TEST_PROMPT }],
@@ -1706,6 +1868,10 @@ mod tests {
             ..Default::default()
         });
         let mut actual = serde_json::to_value(actual).unwrap();
+        actual["providers"] = serde_json::json!([{"connections":[{
+            "id": "stable-b", "apiKey": "synthetic-connection-secret",
+            "baseUrl": "https://a:synthetic-pw@example.com/v1?token=synthetic-query#synthetic-fragment"
+        }]}]);
         actual["ordinaryProse"] =
             serde_json::json!("Read https://example.com/doc?page=2 for background.");
         super::redact_shared_backup(&mut actual);
@@ -1715,6 +1881,10 @@ mod tests {
         assert_eq!(
             actual["chatTools"]["servers"][0]["url"],
             "https://example.com/mcp"
+        );
+        assert_eq!(
+            actual["providers"][0]["connections"][0],
+            serde_json::json!({"id": "stable-b", "baseUrl": "https://example.com/v1"})
         );
         assert_eq!(
             actual["ordinaryProse"],
@@ -1850,6 +2020,253 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn model_probe_only_confirms_a_matching_response_on_the_selected_protocol() {
+        let state = crate::state::test_app_state();
+        for (body, expected) in [
+            (
+                r#"{"output":[{"type":"message"}]}"#,
+                Some("openai_responses"),
+            ),
+            (r#"{"choices":[{}]}"#, None),
+            ("<html>login</html>", None),
+        ] {
+            let (base, server) = provider_http_response("200 OK", body).await;
+            let draft = serde_json::from_value(json!({
+                "connectionId": "draft", "baseUrl": base, "apiKeys": ["fixture"], "apiFormat": "auto",
+                "model": "custom-chat", "advertisedProtocols": ["openai_chat"], "verifiedProtocol": "openai_responses",
+            })).unwrap();
+            let result =
+                super::test_provider_connection_with_state(&state, "anonymous".into(), Some(draft))
+                    .await
+                    .unwrap();
+            assert_eq!(result["verifiedProtocol"].as_str(), expected);
+            assert!(server.await.unwrap().starts_with("POST /v1/responses "));
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_key_draft_without_a_base_url_is_rejected_before_fetch_and_probe() {
+        let state = crate::state::test_app_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        state.update_settings_for_test(|settings| {
+            settings.providers = vec![serde_json::from_value(json!({
+                "id":"p", "name":"Fixture", "baseUrl":format!("http://{}", listener.local_addr().unwrap()),
+                "request":{"oauth":{"provider":"chatgpt", "credentialId":"fixture"}}
+            })).unwrap()];
+        });
+        let input: crate::api::ProviderConnectionInput = serde_json::from_value(json!({
+            "id":"p", "baseUrl":" ", "apiKeys":["fixture-draft"], "request":{
+                "customHeaders":[{"key":"X-Fixture-Source", "value":"fixture"}]
+            }
+        }))
+        .unwrap();
+        let attempts = async {
+            let fetch =
+                super::fetch_models_with_state(&state, "p".into(), Some(input.clone()), Some(true))
+                    .await;
+            let probe =
+                super::test_provider_connection_with_state(&state, "p".into(), Some(input)).await;
+            for result in [fetch, probe] {
+                assert!(result.unwrap_err().contains("接口地址"));
+            }
+        };
+        tokio::select! {
+            _ = listener.accept() => panic!("空地址草稿连接了原 OAuth 端点"),
+            _ = attempts => {},
+        }
+    }
+
+    #[tokio::test]
+    async fn new_unsaved_connection_can_fetch_and_probe_without_reusing_saved_credentials() {
+        let state = crate::state::test_app_state();
+        let (base, server) = provider_http_response(
+            "200 OK",
+            r#"{"data":[{"id":"private-model","supported_endpoints":["/messages"]},{"id":"gemini-2.5-flash","supported_endpoints":["/chat/completions"]},{"id":"unknown-model"}]}"#,
+        )
+        .await;
+        let mut input = anonymous_input(&base, ProviderApiFormat::OpenAiChat);
+        input.connection_id = Some("draft-only".into());
+        input.api_format = Some("auto".into());
+        input.api_keys = Some(vec!["fake-local-key".into()]);
+        let models = super::fetch_models_with_state(
+            &state,
+            "anonymous".into(),
+            Some(input.clone()),
+            Some(true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(models["modelInfo"]["unknown-model"]["supportsChat"], false);
+        assert!(server
+            .await
+            .unwrap()
+            .contains("authorization: Bearer fake-local-key"));
+
+        for (model, path, auth) in [
+            ("private-model", "/v1/messages", "x-api-key: fake-local-key"),
+            (
+                "gemini-2.5-flash",
+                "/v1/chat/completions",
+                "authorization: Bearer fake-local-key",
+            ),
+        ] {
+            let (base, server) = provider_http_response("200 OK", "{}").await;
+            let draft = serde_json::from_value(json!({
+                "id": input.id,
+                "connectionId": input.connection_id,
+                "baseUrl": base,
+                "apiKeys": input.api_keys,
+                "apiFormat": "auto",
+                "model": model,
+                "advertisedProtocols": models["modelInfo"][model]["advertisedProtocols"],
+            }))
+            .unwrap();
+            let result =
+                super::test_provider_connection_with_state(&state, "anonymous".into(), Some(draft))
+                    .await
+                    .unwrap();
+            assert_eq!(result, json!({"success": true}));
+            let request = server.await.unwrap();
+            assert!(request.starts_with(&format!("POST {path} ")), "{request}");
+            assert!(request.contains(auth), "{request}");
+        }
+        input.api_keys = None;
+        assert!(super::validate_connection_input(
+            &crate::settings::Settings::default(),
+            "anonymous",
+            Some(&input)
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn saved_model_probe_uses_its_catalog_and_credentials_only_for_the_same_source() {
+        let state = crate::state::test_app_state();
+        for (name, same_url, api_key, format, advertised, path, auth, saved_headers) in [
+            (
+                "saved",
+                true,
+                None,
+                None,
+                None,
+                "/v1/messages",
+                Some("x-api-key: fixture-saved"),
+                true,
+            ),
+            (
+                "refreshed",
+                true,
+                Some("fixture-saved"),
+                Some("auto"),
+                Some(vec!["openai_responses"]),
+                "/v1/responses",
+                Some("authorization: Bearer fixture-saved"),
+                true,
+            ),
+            (
+                "empty declaration",
+                true,
+                None,
+                Some("auto"),
+                Some(vec![]),
+                "/v1/chat/completions",
+                Some("authorization: Bearer fixture-saved"),
+                true,
+            ),
+            (
+                "manual override",
+                true,
+                None,
+                Some("openai_chat"),
+                Some(vec!["gemini"]),
+                "/v1/chat/completions",
+                Some("authorization: Bearer fixture-saved"),
+                true,
+            ),
+            (
+                "different key",
+                true,
+                Some("fixture-replaced"),
+                Some("auto"),
+                None,
+                "/v1/chat/completions",
+                Some("authorization: Bearer fixture-replaced"),
+                false,
+            ),
+            (
+                "different address",
+                false,
+                None,
+                Some("auto"),
+                None,
+                "/v1/chat/completions",
+                None,
+                false,
+            ),
+        ] {
+            let (base, server) = provider_http_response("200 OK", "{}").await;
+            let saved_base = if same_url {
+                base.as_str()
+            } else {
+                "http://127.0.0.1:0/v1"
+            };
+            state.update_settings_for_test(|settings| {
+                settings.providers = vec![serde_json::from_value(json!({
+                    "id": "saved-provider",
+                    "name": "Fixture",
+                    "baseUrl": saved_base,
+                    "apiKeys": ["fixture-other"],
+                    "connections": [
+                        {"id": "other", "apiKey": "fixture-other", "apiFormat": "gemini"},
+                        {
+                            "id": "selected",
+                            "apiKey": "fixture-saved",
+                            "apiFormat": "auto",
+                            "modelInfo": {"gemini-2.5-flash": {
+                                "advertisedProtocols": ["anthropic_messages"],
+                                "protocolHint": "anthropic_messages",
+                            }},
+                        },
+                    ],
+                    "request": {"customHeaders": [{"key": "X-Fixture-Source", "value": "saved-config"}]},
+                })).unwrap()];
+            });
+            let input = serde_json::from_value(json!({
+                "connectionId": "selected",
+                "baseUrl": base,
+                "apiKey": api_key,
+                "apiFormat": format,
+                "model": "gemini-2.5-flash",
+                "advertisedProtocols": advertised,
+            }))
+            .unwrap();
+            let result = super::test_provider_connection_with_state(
+                &state,
+                "saved-provider".into(),
+                Some(input),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, json!({"success": true}), "{name}");
+            let request = server.await.unwrap();
+            assert!(
+                request.starts_with(&format!("POST {path} ")),
+                "{name}: {request}"
+            );
+            if let Some(header) = auth {
+                assert!(request.contains(header), "{name}: {request}");
+            } else {
+                assert_anonymous_request(&request);
+            }
+            assert_eq!(
+                request.contains("x-fixture-source: saved-config"),
+                saved_headers,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn anonymous_model_commands_use_the_draft_proxy_mode_without_auth_headers() {
         use super::{fetch_models_with_state, test_provider_connection_with_state};
         let mut state = crate::state::test_app_state();
@@ -1876,7 +2293,7 @@ mod tests {
             )
             .await;
             let mut input = anonymous_input(&base, format);
-            input.api_keys.clear();
+            input.api_keys = Some(Vec::new());
             input.request = Some(direct_request.clone());
             let models = fetch_models_with_state(&state, "anonymous".into(), Some(input), None)
                 .await
@@ -2140,7 +2557,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_model_list_gemini_native_names_and_filters_embeddings() {
+    fn parse_model_list_preserves_embeddings_but_does_not_offer_chat() {
         let value = json!({
             "models": [
                 {
@@ -2161,7 +2578,23 @@ mod tests {
         });
         assert_eq!(
             parse_model_list_ids(&value, None).unwrap(),
-            vec!["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+            vec![
+                "gemini-2.5-flash",
+                "gemini-embedding-001",
+                "gemini-2.5-pro",
+                "gemini-2.0-flash"
+            ]
+        );
+        let ids = parse_model_list_ids(&value, None).unwrap();
+        let info = super::catalog_model_info(
+            "https://example.test",
+            &ids,
+            value["models"].as_array().unwrap(),
+        );
+        assert_eq!(info["gemini-embedding-001"].supports_chat, Some(false));
+        assert_eq!(
+            info["gemini-2.5-flash"].protocol_hint.as_deref(),
+            Some("gemini")
         );
     }
 

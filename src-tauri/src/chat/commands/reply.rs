@@ -17,7 +17,7 @@ use crate::chat::vision::{
     auxiliary_vision_tool_record, finish_auxiliary_vision_tool_record,
     user_content_with_auxiliary_vision_result,
 };
-use crate::chat::{session_model_for_conversation, Conversation, ToolCallStatus};
+use crate::chat::{Conversation, ToolCallStatus};
 use crate::state::AppState;
 
 #[cfg(debug_assertions)]
@@ -34,7 +34,7 @@ use super::messages::{
     tool_segment_for_record,
 };
 use super::reply_runtime::{
-    resolve_reply_provider, ArmReplyOutcome, ChatReplyGuard, ReplyArm, ReplyHistoryCommit,
+    resolve_turn_provider, ArmReplyOutcome, ChatReplyGuard, ReplyArm, ReplyHistoryCommit,
 };
 use super::resolve_thinking;
 use super::tooling::{
@@ -48,6 +48,11 @@ use super::tooling::{
 pub(crate) struct ReplyOptions<'a> {
     pub provider_id: Option<&'a str>,
     pub model: Option<&'a str>,
+    /// Explicit provider connection for scoped sends such as scheduled tasks.
+    /// `None` preserves the conversation/model source resolution behavior.
+    pub connection_id: Option<&'a str>,
+    /// 只允许从已核对身份的旧手动模型检查点恢复，普通显式选择仍须匹配目录。
+    pub(crate) resume_unlisted: bool,
     pub thinking_level: Option<&'a str>,
     pub silent_on_no_change: bool,
     pub(crate) silent_terminal: Option<&'a SilentReplyTerminal<'a>>,
@@ -58,15 +63,26 @@ impl<'a> ReplyOptions<'a> {
         self.silent_on_no_change || self.overrides_model() || self.thinking_level.is_some()
     }
 
-    fn overrides_model(self) -> bool {
-        self.provider_id.is_some() || self.model.is_some()
+    pub(super) fn overrides_model(self) -> bool {
+        self.provider_id.is_some() || self.model.is_some() || self.connection_id.is_some()
     }
 
-    pub(super) fn selection<'b>(&'b self, conversation: &'b Conversation) -> (&'b str, &'b str) {
-        (
-            self.provider_id.unwrap_or(&conversation.provider_id),
-            self.model.unwrap_or(&conversation.model),
-        )
+    pub(super) fn selection<'b>(
+        &'b self,
+        conversation: &'b Conversation,
+    ) -> crate::settings::SessionModel<'b> {
+        if !self.overrides_model() {
+            return super::conversation_model(conversation);
+        }
+        crate::settings::SessionModel {
+            provider_id: self.provider_id.unwrap_or(&conversation.provider_id),
+            model: self.model.unwrap_or(&conversation.model),
+            connection_id: self.connection_id,
+        }
+    }
+
+    pub(super) fn cli_model_override(self) -> Option<&'a str> {
+        self.model.filter(|_| self.provider_id.is_none())
     }
 
     pub(super) fn thinking(
@@ -535,7 +551,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
                 active_skill_id,
                 entry,
                 None,
-                options.model,
+                options.cli_model_override(),
                 options.silent_terminal,
             )
             .await
@@ -579,15 +595,26 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
                 .to_owned();
         }
         let settings = std::sync::Arc::new(settings);
-        // 多模型臂用自己的 provider/model；单模型用会话级（行为不变）。
-        // 提前转成 owned，避免对 `conversation` 的长期不可变借用挡住后续的 `&mut conversation`。
-        let (provider_id, model) = options.selection(conversation);
-        let (resolved_provider_id, resolved_model) = arm.map_or_else(
-            || (provider_id.to_owned(), model.to_owned()),
-            |arm| (arm.provider_id.clone(), arm.model.clone()),
+        let selection = arm.map_or_else(
+            || options.selection(conversation),
+            |arm| crate::settings::SessionModel {
+                provider_id: &arm.provider_id,
+                model: &arm.model,
+                connection_id: arm.connection_id.as_deref(),
+            },
         );
-        let provider =
-            resolve_reply_provider(&settings, &resolved_provider_id, &resolved_model)?.clone();
+        let provider = resolve_turn_provider(
+            &settings,
+            selection,
+            arm.is_none() && options.resume_unlisted,
+        )?;
+        let resolved_provider_id = selection.provider_id.to_owned();
+        let resolved_model = selection.model.to_owned();
+        let session = crate::settings::SessionModel {
+            provider_id: &resolved_provider_id,
+            model: &resolved_model,
+            connection_id: provider.connections.first().map(|c| c.id.as_str()),
+        };
 
         let last_user_idx = conversation.messages.iter().rposition(|m| m.role == "user");
         let video_plan =
@@ -655,7 +682,12 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             guard.defer_terminal();
             guard
         } else {
-            _reply_guard.register_single(app, conversation, &assistant_message_id)?
+            _reply_guard.register_single_with_model(
+                app,
+                conversation,
+                &assistant_message_id,
+                Some(session),
+            )?
         };
         if direct_image_model && arm.is_some() {
             return Ok(PreparedReply::Finished(ArmReplyOutcome {
@@ -672,6 +704,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
                 state,
                 &settings,
                 &provider,
+                &resolved_model,
                 conversation,
                 title_from_first_user,
                 last_user_api_content,
@@ -692,7 +725,6 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
                 })
             });
         }
-        let session = session_model_for_conversation(conversation);
         let auxiliary_vision_model = auxiliary_vision_model_for_images(
             &settings,
             Some(&provider),
@@ -891,7 +923,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             settings.chat_memory.enabled,
             crate::chat::model_metadata::chat_image_generation_enabled_for_session(
                 &settings,
-                Some(session_model_for_conversation(conversation)),
+                Some(session),
             ),
         ) || video_plan.model.is_some();
         let mentioned_builtin_plugins = if !builder_mode && user_content.contains('@') {
@@ -921,13 +953,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             state.inner(),
             &conversation.id,
             run_generation,
-            list_tools_for_chat(
-                app,
-                state.inner(),
-                &settings,
-                Some(session_model_for_conversation(conversation)),
-                allowed_mcp,
-            ),
+            list_tools_for_chat(app, state.inner(), &settings, Some(session), allowed_mcp),
         )
         .await;
         let tool_list = match tool_list {
@@ -1447,6 +1473,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             run_id: run_id.clone(),
             message_id: assistant_message_id.clone(),
             generation: run_generation,
+            connection_id: provider.connections.first().map(|c| c.id.clone()),
             provider,
             model: resolved_model.clone(),
             history,
@@ -1551,6 +1578,7 @@ fn run_prepared_reply<'a, 'state: 'a>(
             .then(|| PreviewStreakGuard::begin(&conversation.id));
         #[cfg(all(debug_assertions, target_os = "windows"))]
         crate::chat::probe::log_stack("starting model session");
+        let resolved_connection_id = config.connection_id.clone();
         let result = crate::chat::session_policy::run_session(
             config,
             host,
@@ -1559,7 +1587,14 @@ fn run_prepared_reply<'a, 'state: 'a>(
             handle,
         )
         .await;
-        finish_prepared_reply(request, conversation, completion, result).await
+        finish_prepared_reply(
+            request,
+            conversation,
+            completion,
+            resolved_connection_id,
+            result,
+        )
+        .await
     })
 }
 
@@ -1567,6 +1602,7 @@ fn finish_prepared_reply<'a, 'state: 'a>(
     request: ReplyRequest<'a, 'state>,
     conversation: &'a mut Conversation,
     completion: Box<ReplyCompletion<'a>>,
+    resolved_connection_id: Option<String>,
     result: Result<
         crate::chat::session_policy::ApplicationRunResult,
         crate::chat::session_policy::ApplicationRunError,
@@ -1735,6 +1771,7 @@ fn finish_prepared_reply<'a, 'state: 'a>(
                     arm.group_id.clone(),
                     resolved_provider_id.clone(),
                     resolved_model.clone(),
+                    resolved_connection_id.clone(),
                 )),
             );
             // 降级兜底的结构化描述挂到消息上，前端渲染成独立错误卡片（正文不再混故障文案）。
@@ -1780,6 +1817,11 @@ fn finish_prepared_reply<'a, 'state: 'a>(
             state,
             &settings,
             conversation,
+            Some(crate::settings::SessionModel {
+                provider_id: &resolved_provider_id,
+                model: &resolved_model,
+                connection_id: resolved_connection_id.as_deref(),
+            }),
             assistant_message_id,
             result.content,
             result.reasoning,

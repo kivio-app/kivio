@@ -19,7 +19,7 @@ import { matchModelExact } from '../../data/modelMatching'
 import { DoubleZapIcon, KivioMark, type EffortStep } from '../AgentModelPicker'
 import { externalAgentLabel } from '../externalAgentLabels'
 import { BuiltinModelList, ModelRowCheck } from '../ModelSelector'
-import { modelRowButtonClass, modelRowClass, useBuiltinModelCatalog } from '../builtinModelCatalog'
+import { modelConnectionLabel, modelRowButtonClass, modelRowClass, useBuiltinModelCatalog } from '../builtinModelCatalog'
 import { withExternalModel } from '../externalModelEffort'
 import {
   formatEffortLabel,
@@ -802,6 +802,7 @@ export function BotRuntimeFields({
     enabled: open && browsedAgent === 'builtin',
     value: usesBuiltin ? ((value.thinkingLevel as ThinkingLevel | null) ?? null) : null,
     providerId: usesBuiltin ? (value.providerId ?? '') : '',
+    connectionId: usesBuiltin ? value.connectionId : null,
     model: usesBuiltin ? (value.model ?? '') : '',
     onChange: (level) => onChange({ ...value, thinkingLevel: level }),
     lang,
@@ -847,6 +848,7 @@ export function BotRuntimeFields({
       agentRuntime: { kind: 'builtin' },
       providerId: null,
       model: null,
+      connectionId: null,
       thinkingLevel: null,
     })
     close()
@@ -860,6 +862,7 @@ export function BotRuntimeFields({
         agentRuntime: { kind: 'builtin' },
         providerId: value.providerId ?? null,
         model: value.model ?? null,
+        connectionId: value.connectionId ?? null,
         thinkingLevel: value.thinkingLevel ?? null,
       })
     }
@@ -877,6 +880,7 @@ export function BotRuntimeFields({
         },
         providerId: null,
         model: null,
+        connectionId: null,
         thinkingLevel: null,
       })
     }
@@ -894,6 +898,7 @@ export function BotRuntimeFields({
       },
       providerId: null,
       model: null,
+      connectionId: null,
       thinkingLevel: null,
     })
   }
@@ -902,6 +907,8 @@ export function BotRuntimeFields({
   if (usesBuiltin) {
     if (value.model) {
       builtinDetailParts.push(providerModelLabel(value.model, builtinCatalog.currentProvider))
+      const source = modelConnectionLabel(builtinCatalog.currentProvider, value.connectionId)
+      if (source) builtinDetailParts.push(source.label)
     } else {
       builtinDetailParts.push(zh ? '默认模型' : 'Default model')
     }
@@ -947,6 +954,7 @@ export function BotRuntimeFields({
             agentRuntime: { kind: 'builtin' },
             providerId: null,
             model: null,
+            connectionId: null,
             thinkingLevel: usesBuiltin ? (value.thinkingLevel ?? null) : null,
           })
           close()
@@ -1121,17 +1129,19 @@ export function BotRuntimeFields({
                         catalog={builtinCatalog}
                         currentProviderId={usesBuiltin ? (value.providerId ?? '') : ''}
                         currentModel={usesBuiltin ? (value.model ?? '') : ''}
+                        currentConnectionId={usesBuiltin ? (value.connectionId ?? null) : null}
                         autoFocusSearch
                         alwaysShowSearch
                         compactSearch
                         searchPlaceholder={t.chatSearchAgentModels.replace('{agent}', 'Kivio Agent')}
                         leadingRow={builtinLeadingRow}
-                        onSelect={(nextProviderId, nextModel) => {
+                        onSelect={(nextProviderId, nextModel, nextConnectionId) => {
                           onChange({
                             followDefault: false,
                             agentRuntime: { kind: 'builtin' },
                             providerId: nextProviderId,
                             model: nextModel,
+                            connectionId: nextConnectionId ?? null,
                             thinkingLevel: usesBuiltin ? (value.thinkingLevel ?? null) : null,
                           })
                           close()
@@ -1154,6 +1164,7 @@ export function BotRuntimeFields({
                             agentRuntime: { kind: 'builtin' },
                             providerId: usesBuiltin ? (value.providerId ?? null) : null,
                             model: usesBuiltin ? (value.model ?? null) : null,
+                            connectionId: usesBuiltin ? (value.connectionId ?? null) : null,
                             thinkingLevel: nextLevel as ThinkingLevel,
                           })
                         }}

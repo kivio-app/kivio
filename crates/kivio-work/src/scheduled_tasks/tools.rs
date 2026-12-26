@@ -394,6 +394,7 @@ pub fn dispatch(
                     precheck: args.precheck.map(Into::into),
                     provider_id_override: None,
                     model_override: None,
+                    connection_id_override: None,
                     thinking_level_override: args.thinking_level_override,
                     silent_on_no_change: args.silent_on_no_change,
                 },
@@ -437,6 +438,7 @@ pub fn dispatch(
                         .or_else(|| task.precheck.clone()),
                     provider_id_override: task.provider_id_override.clone(),
                     model_override: task.model_override.clone(),
+                    connection_id_override: task.connection_id_override.clone(),
                     thinking_level_override: args
                         .thinking_level_override
                         .or_else(|| task.thinking_level_override.clone()),
@@ -594,6 +596,7 @@ fn describe(task: &ScheduledTask) -> Value {
         "precheck": task.precheck,
         "providerIdOverride": task.provider_id_override,
         "modelOverride": task.model_override,
+        "connectionIdOverride": task.connection_id_override,
         "thinkingLevelOverride": task.thinking_level_override,
         "silentOnNoChange": task.silent_on_no_change,
         "runCount": task.run_count,
@@ -752,6 +755,34 @@ mod tests {
         assert_eq!(
             call("caller", false, json!({ "action": "list" })).unwrap()["tasks"][0]["id"],
             other_task_id
+        );
+    }
+
+    #[test]
+    fn mcp_schedule_edit_retains_the_runtime_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = test_service(dir.path());
+        let mut draft = super::super::tests::input(ScheduleRule::Daily { hour: 9, minute: 0 });
+        draft.provider_id_override = Some("provider".into());
+        draft.model_override = Some("shared-model".into());
+        draft.connection_id_override = Some("second".into());
+        let saved = svc.save(draft, TaskSource::User, now_secs()).unwrap();
+        let edited = call_mcp_local(
+            &svc,
+            true,
+            &default_boundary(dir.path(), true),
+            &saved.conversation_id,
+            false,
+            json!({"action": "update", "id": saved.id, "prompt": "Count the supplies"}),
+        )
+        .unwrap();
+        assert_eq!(edited["updated"]["connectionIdOverride"], "second");
+        assert_eq!(
+            svc.get(&saved.id)
+                .unwrap()
+                .connection_id_override
+                .as_deref(),
+            Some("second")
         );
     }
 

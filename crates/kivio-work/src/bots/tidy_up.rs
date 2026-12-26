@@ -16,15 +16,38 @@ use std::fs;
 use std::sync::OnceLock;
 
 use chrono::Timelike;
+use kivio_host_core::settings::{ModelProvider, Settings};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::memory::{parse_memory_document, rebuild_memory_document, record_memory_history};
 use super::store::{atomic_write_text, verify_home_ownership, BotStore};
-use super::types::{Bot, MemoryLineDiff, TidyUpFrequency};
+use super::types::{Bot, BotRuntimeSelection, MemoryLineDiff, TidyUpFrequency};
 
 pub const MIN_FACTS_FOR_AUTO_TIDY: usize = 25;
+
+pub fn resolve_tidy_up_model(
+    settings: &Settings,
+    runtime: &BotRuntimeSelection,
+) -> Result<(ModelProvider, String), String> {
+    let selection =
+        settings.effective_title_summary_selection_for_session(runtime.pinned_builtin_model());
+    let provider = settings
+        .get_provider(&selection.provider_id)
+        .map(|provider| {
+            provider.resolve_connection_for_model_id(
+                &selection.model,
+                selection.connection_id.as_deref(),
+            )
+        })
+        .filter(ModelProvider::authentication_ready)
+        .ok_or("未找到已启用且已配置好凭据的模型来源，无法运行记忆整理")?;
+    if selection.model.trim().is_empty() {
+        return Err(format!("服务商 {} 未配置可用模型", provider.name));
+    }
+    Ok((provider, selection.model))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -450,6 +473,86 @@ pub fn should_auto_run_tidy_up(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_selection_survives_legacy_config_and_rejects_unavailable_pins() {
+        use kivio_host_core::settings::ProviderConnection;
+        use serde_json::json;
+
+        let mut settings = Settings::default();
+        let mut provider: ModelProvider = serde_json::from_value(json!({
+            "id": "provider", "name": "Provider", "enabled": true,
+            "baseUrl": "http://127.0.0.1:1/v1", "apiFormat": "openai_chat",
+        }))
+        .unwrap();
+        provider.connections = ["first", "second"]
+            .into_iter()
+            .map(|id| ProviderConnection {
+                id: id.into(),
+                available_models: vec!["model".into()],
+                ..Default::default()
+            })
+            .collect();
+        settings.providers = vec![provider];
+        settings.default_models.chat.provider_id = "provider".into();
+        settings.default_models.chat.model = "model".into();
+        settings.default_models.chat.connection_id = Some("second".into());
+        let default_runtime = BotRuntimeSelection {
+            follow_default: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            default_runtime
+                .effective_builtin_model(&settings)
+                .connection_id
+                .as_deref(),
+            Some("second")
+        );
+
+        let legacy: BotRuntimeSelection = serde_json::from_value(json!({
+            "followDefault": false, "providerId": "provider", "model": "model",
+        }))
+        .unwrap();
+        assert!(legacy
+            .effective_builtin_model(&settings)
+            .connection_id
+            .is_none());
+        assert_eq!(
+            resolve_tidy_up_model(&settings, &legacy)
+                .unwrap()
+                .0
+                .connections[0]
+                .id,
+            "first"
+        );
+        let pinned = BotRuntimeSelection {
+            connection_id: Some("second".into()),
+            ..legacy
+        };
+        assert!(pinned.validate_model_source(&settings).is_ok());
+        assert_eq!(
+            resolve_tidy_up_model(&settings, &pinned)
+                .unwrap()
+                .0
+                .connections[0]
+                .id,
+            "second"
+        );
+
+        settings.providers[0].connections[1].enabled = false;
+        assert_eq!(
+            pinned
+                .effective_builtin_model(&settings)
+                .connection_id
+                .as_deref(),
+            Some("second")
+        );
+        assert!(pinned.validate_model_source(&settings).is_err());
+        assert!(resolve_tidy_up_model(&settings, &pinned).is_err());
+        settings.providers[0].connections.pop();
+        assert!(pinned.validate_model_source(&settings).is_err());
+        assert!(resolve_tidy_up_model(&settings, &pinned).is_err());
+    }
     use crate::bots::memory::undo_memory_change;
     use crate::bots::types::BotCreateInput;
 

@@ -40,6 +40,9 @@ pub struct MediaRequest {
     pub kind: MediaKind,
     pub provider_id: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub connection_id: Option<String>,
     pub prompt: String,
     pub aspect_ratio: String,
     pub duration: u32,
@@ -333,8 +336,15 @@ pub async fn media_station_start(
         let station = app.state::<MediaStation>();
         let state = app.state::<AppState>();
 
+        let mut request = request;
         validate(&request)?;
         let provider = media_provider(&state, &request)?;
+        // 将实际开始任务的连接保存在记录中，重启后的轮询仍访问同一个来源。
+        if request.connection_id.is_none() && request.kind == MediaKind::Video {
+            request.connection_id = provider
+                .connection_for_model(&request.model)
+                .map(|connection| connection.id.clone());
+        }
         let job = MediaJob {
             id: uuid::Uuid::new_v4().to_string(),
             created_at: chrono::Utc::now().timestamp_millis(),
@@ -386,6 +396,13 @@ fn media_provider(state: &AppState, request: &MediaRequest) -> Result<ModelProvi
         .cloned()
         .filter(|p| p.enabled)
         .ok_or("供应商未启用或已删除。")?;
+    // 媒体模型目录可以来自任意连接；保留该连接的地址、协议和 Key，避免
+    // 同名模型被错误地发往供应商的首个连接。
+    let provider =
+        provider.resolve_connection_for_model_id(&request.model, request.connection_id.as_deref());
+    if !provider.enabled {
+        return Err("媒体模型所属连接已停用、删除或不再提供此模型。".into());
+    }
     if provider.request.oauth.is_some() {
         return Err("媒体生成不支持账号 OAuth 登录。".into());
     }
@@ -807,6 +824,7 @@ mod tests {
             kind: MediaKind::Video,
             provider_id: "p".into(),
             model: "video".into(),
+            connection_id: None,
             prompt: "Ocean".into(),
             aspect_ratio: "16:9".into(),
             duration: 5,
@@ -875,7 +893,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_request_uses_existing_provider_and_saves_actual_output() {
+    async fn image_request_uses_selected_connection_and_saves_actual_output() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(16, 16)
@@ -906,7 +924,7 @@ mod tests {
                         continue;
                     }
                     assert!(header.starts_with("post /v1/images/generations "));
-                    assert!(header.contains("authorization: bearer test-key"));
+                    assert!(header.contains("authorization: bearer second-test-key"));
                     let body: Value = serde_json::from_slice(&bytes[end + 4..]).unwrap();
                     assert_eq!(body["prompt"], "Ocean");
                     assert_eq!(body["model"], "gpt-image-1");
@@ -915,30 +933,34 @@ mod tests {
             }
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).as_bytes()).await.unwrap();
         });
-        let provider = ModelProvider {
-            id: "test".into(),
-            name: "Test".into(),
-            api_keys: vec!["test-key".into()],
-            api_key_legacy: None,
-            base_url: format!("http://{address}/v1"),
-            available_models: vec![],
-            enabled_models: vec![],
-            enabled: true,
-            api_format: "openai_chat".into(),
-            model_overrides: HashMap::new(),
-            compress_request_body: false,
-            request: Default::default(),
-            active_key_index: 0,
-            disabled_key_indices: Vec::new(),
-        };
+        let provider: ModelProvider = serde_json::from_value(json!({
+            "id": "test", "name": "Test", "baseUrl": "http://127.0.0.1:1/v1",
+            "apiKeys": ["first-test-key", "second-test-key"],
+            "connections": [
+                { "id": "first", "apiKey": "first-test-key", "availableModels": ["gpt-image-1"] },
+                { "id": "second", "apiKey": "second-test-key", "availableModels": ["gpt-image-1"],
+                  "baseUrl": format!("http://{address}/v1") }
+            ],
+        }))
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new_headless(
-            crate::settings::Settings::default(),
+            crate::settings::Settings {
+                providers: vec![provider],
+                ..Default::default()
+            },
             dir.path().join("usage"),
         );
         let mut request = request();
         request.kind = MediaKind::Image;
+        request.provider_id = "test".into();
         request.model = "gpt-image-1".into();
+        let legacy = media_provider(&state, &request).unwrap();
+        assert_eq!(legacy.connections[0].id, "first");
+        request.connection_id = Some("removed".into());
+        assert!(media_provider(&state, &request).is_err());
+        request.connection_id = Some("second".into());
+        let provider = media_provider(&state, &request).unwrap();
         let job = MediaJob {
             id: uuid::Uuid::new_v4().to_string(),
             created_at: 1,

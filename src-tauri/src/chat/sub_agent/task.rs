@@ -17,7 +17,8 @@ use crate::mcp::types::{ChatToolDefinition, McpToolCallResult};
 use crate::settings::{ChatToolsConfig, Settings};
 
 use super::runner::{
-    ensure_child_conversation, resolve_child_model, run_child_session, ChildLaunchSpec,
+    new_child_conversation, resolve_child_model, resume_child_conversation, run_child_session,
+    ChildLaunchSpec,
 };
 use super::{SubAgentCallCtx, MAIN_AGENT_ID};
 
@@ -587,49 +588,20 @@ pub fn dispatch<'a>(ctx: SubAgentCallCtx<'a>) -> NativeToolFuture<'a> {
 
         let parent_owner = ctx.state.sub_agents.owner_for_run(&ctx.native_ctx.run_id);
 
-        // Validate ownership and lock saved role BEFORE checking spawn policy or plan mode,
-        // preventing cross-conversation or intra-root role-swap hijacking via `session_id`.
-        if let Some(session_id) = args.session_id.as_deref() {
-            if !super::is_subagent_conversation_id(session_id) {
-                return Ok(soft_error(format!(
-                    "Invalid subagent `session_id` `{session_id}` (expected `{}` prefix).",
-                    super::SUBAGENT_CONV_PREFIX
-                )));
-            }
-            if session_id == parent_owner {
-                return Ok(soft_error(
-                    "A subagent cannot resume its own active `session_id`.".into(),
-                ));
-            }
-            let existing = match crate::chat::repository::repository(ctx.app)
-                .get(ctx.app, session_id)
-                .await
+        // 权限检查前锁定持久化角色，防止通过 session_id 改换角色或跨父会话续跑。
+        let existing_child = if let Some(session_id) = args.session_id.as_deref() {
+            let existing = match resume_child_conversation(
+                ctx.app,
+                &settings,
+                root,
+                &parent_owner,
+                session_id,
+            )
+            .await
             {
-                Ok(conv) => conv,
-                Err(_) => {
-                    return Ok(soft_error(format!(
-                        "Subagent session `{session_id}` was not found."
-                    )));
-                }
+                Ok(child) => child,
+                Err(err) => return Ok(soft_error(err)),
             };
-            let Some(origin) = existing.forked_from.as_ref() else {
-                return Ok(soft_error(format!(
-                    "Subagent session `{session_id}` does not belong to this conversation."
-                )));
-            };
-            if origin.conversation_id != *root {
-                return Ok(soft_error(format!(
-                    "Subagent session `{session_id}` does not belong to this conversation."
-                )));
-            }
-            if parent_owner != MAIN_AGENT_ID
-                && !origin.message_id.is_empty()
-                && origin.message_id != parent_owner
-            {
-                return Ok(soft_error(format!(
-                    "Subagent session `{session_id}` belongs to another parent agent in this conversation."
-                )));
-            }
             if let Some(saved_role) = existing
                 .assistant_id
                 .as_deref()
@@ -637,7 +609,10 @@ pub fn dispatch<'a>(ctx: SubAgentCallCtx<'a>) -> NativeToolFuture<'a> {
             {
                 args.agent = saved_role.to_string();
             }
-        }
+            Some(existing)
+        } else {
+            None
+        };
 
         let parent_spawns = if parent_owner == MAIN_AGENT_ID {
             None
@@ -701,29 +676,37 @@ pub fn dispatch<'a>(ctx: SubAgentCallCtx<'a>) -> NativeToolFuture<'a> {
         let run_background = args.background && settings.chat_tools.task_async_enabled;
         args.background = run_background;
 
-        let (provider, resolved_model, _) = resolve_child_model(
-            &settings,
-            &ctx.native_ctx.provider.id,
-            ctx.native_ctx.model,
-            Some(definition.name.as_str()),
-            definition.model.as_deref(),
-        )?;
-        let child_conv = match ensure_child_conversation(
-            ctx.app,
-            root,
-            &parent_owner,
-            args.session_id.as_deref(),
-            &definition,
-            &args.description,
-            &provider.id,
-            &resolved_model,
-        )
-        .await
-        {
-            Ok(conv) => conv,
-            Err(err) => return Ok(soft_error(err)),
+        let child_conv = if let Some(child) = existing_child {
+            child
+        } else {
+            let selection = match resolve_child_model(
+                &settings,
+                ctx.native_ctx.provider,
+                ctx.native_ctx.model,
+                &definition,
+            ) {
+                Ok(selection) => selection,
+                Err(err) => return Ok(soft_error(err)),
+            };
+            let child = new_child_conversation(
+                &parent_conv,
+                &parent_owner,
+                &definition,
+                &args.description,
+                selection,
+            )?;
+            match crate::chat::repository::repository(ctx.app)
+                .create(ctx.app, child)
+                .await
+            {
+                Ok(child) => child,
+                Err(err) => return Ok(soft_error(crate::chat::repository::repository_error(err))),
+            }
         };
         let session_id = child_conv.id.clone();
+        let resolved_model = child_conv.model.clone();
+        let provider_id = child_conv.provider_id.clone();
+        let connection_id = child_conv.connection_id.clone();
 
         let spec = ChildLaunchSpec {
             root_conversation_id: root.clone(),
@@ -732,8 +715,6 @@ pub fn dispatch<'a>(ctx: SubAgentCallCtx<'a>) -> NativeToolFuture<'a> {
             parent_generation: ctx.native_ctx.generation,
             parent_tool_call_id: ctx.native_ctx.tool_call_id.clone().unwrap_or_default(),
             parent_depth: depth,
-            parent_provider_id: ctx.native_ctx.provider.id.clone(),
-            parent_model: ctx.native_ctx.model.to_string(),
             parent_plan_state: ctx.native_ctx.plan_state.clone(),
             parent_tools: ctx.native_ctx.run_tools.to_vec(),
             parent_mcp_tool_ids: ctx.native_ctx.mcp_tool_ids.to_vec(),
@@ -775,8 +756,7 @@ pub fn dispatch<'a>(ctx: SubAgentCallCtx<'a>) -> NativeToolFuture<'a> {
                         .settle(&job_id_owned, Err("cancelled".into()));
                     return;
                 };
-                let outcome =
-                    run_child_session(&app, spec, Some(child_conv), Some(job_cancel)).await;
+                let outcome = run_child_session(&app, spec, child_conv, Some(job_cancel)).await;
                 let settled = match outcome {
                     Ok(out) => match out.status {
                         SubagentOutcomeStatus::Failed(err) => {
@@ -821,7 +801,9 @@ pub fn dispatch<'a>(ctx: SubAgentCallCtx<'a>) -> NativeToolFuture<'a> {
                         "taskId": session_id,
                         "sessionId": session_id,
                         "name": definition.name,
+                        "providerId": provider_id,
                         "model": resolved_model,
+                        "connectionId": connection_id,
                         "depth": depth.saturating_add(1),
                         "status": "running",
                     }
@@ -868,7 +850,7 @@ The result will be delivered automatically when complete — continue independen
             return Err("cancelled".into());
         };
 
-        let outcome = match run_child_session(ctx.app, spec, Some(child_conv), None).await {
+        let outcome = match run_child_session(ctx.app, spec, child_conv, None).await {
             Ok(out) => out,
             Err(err) if err == "cancelled" => return Err(err),
             Err(err) => return Ok(soft_error(err)),
@@ -895,14 +877,18 @@ The result will be delivered automatically when complete — continue independen
                     "taskId": outcome.session_id,
                     "sessionId": outcome.session_id,
                     "name": outcome.agent,
+                    "providerId": provider_id,
                     "model": resolved_model,
+                    "connectionId": connection_id,
                     "generation": recorded_gen,
                     "depth": depth.saturating_add(1),
                     "status": status_label,
                     "requests": outcome.steps_used,
                     "progress": {
                         "requests": outcome.steps_used,
+                        "providerId": provider_id,
                         "model": resolved_model,
+                        "connectionId": connection_id,
                         "sessionId": outcome.session_id,
                         "status": status_label,
                     },

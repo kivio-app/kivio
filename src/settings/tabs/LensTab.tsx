@@ -26,6 +26,9 @@ export function LensTab({
   onUpdateSettings,
   onUpdateLens,
 }: LensTabProps) {
+  const lens = settings.lens
+  const hasLensConnection = lens.connectionId != null
+  const inheritsTranslator = !hasLensConnection && !lens.providerId && !lens.model
   return (
     <>
       <SettingsGroup title={t.lensSection}>
@@ -43,15 +46,17 @@ export function LensTab({
                 <ModelPairSelect
                   providerId={settings.lens?.providerId || ''}
                   model={settings.lens?.model || ''}
+                  connectionId={lens.connectionId}
                   providers={settings.providers}
                   inheritLabel={t.lensLanguageInherit}
-                  onChange={(providerId, model) => {
-                    onUpdateLens({ providerId, model, thinkingLevel: '' })
+                  onChange={(providerId, model, connectionId) => {
+                    onUpdateLens({ providerId, model, connectionId: connectionId ?? null, thinkingLevel: '' })
                   }}
                 />
                 <ModelEffortSelect
-                  providerId={settings.lens.providerId || settings.translatorProviderId}
-                  model={settings.lens.model || settings.translatorModel}
+                  providerId={lens.providerId || (hasLensConnection ? '' : settings.translatorProviderId)}
+                  model={lens.model || (hasLensConnection ? '' : settings.translatorModel)}
+                  connectionId={inheritsTranslator ? settings.translatorConnectionId : lens.connectionId}
                   providers={settings.providers}
                   value={settings.lens.thinkingLevel ?? (settings.lens.thinkingEnabled === false ? 'off' : '')}
                   onChange={(thinkingLevel) => onUpdateLens({ thinkingLevel })}

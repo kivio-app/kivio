@@ -21,8 +21,8 @@ pub use kivio_chat_core::context_policy::{
     adapt_main_user_input_with_note, compression_target_fingerprint, decay_warning_for,
     estimate_chat_message_tokens, estimate_messages_tokens, estimate_runtime_message_tokens,
     is_reasoning_parameter_rejection, is_replayable, prune_runtime_images, read_reminders,
-    replacement_body, BudgetState, IMAGE_BYTES_BUDGET, OUTPUT_FIT_HEADWAY_TOKENS,
-    PERSISTED_SUMMARY_PREFIX, SUMMARY_OUTPUT_TOKENS,
+    replacement_body, resolve_compression_target, BudgetState, IMAGE_BYTES_BUDGET,
+    OUTPUT_FIT_HEADWAY_TOKENS, PERSISTED_SUMMARY_PREFIX, SUMMARY_OUTPUT_TOKENS,
 };
 
 #[derive(Clone)]
@@ -80,6 +80,8 @@ pub(crate) struct ContextPolicy<'a> {
     host: &'a dyn crate::chat::tool_runtime::ApplicationHost,
     provider: crate::settings::ModelProvider,
     model: String,
+    compression_selection: crate::settings::ModelSelection,
+    compression_provider: Option<crate::settings::ModelProvider>,
     settings: crate::settings::Settings,
     conversation_id: String,
     message_id: String,
@@ -114,8 +116,17 @@ impl<'a> ContextPolicy<'a> {
         config: &crate::chat::session_policy::ApplicationRunConfig<'_>,
         host: &'a dyn crate::chat::tool_runtime::ApplicationHost,
     ) -> Self {
+        let (compression_selection, compression_provider) = resolve_compression_target(
+            &config.settings,
+            crate::settings::SessionModel {
+                provider_id: &config.provider.id,
+                model: &config.model,
+                connection_id: config.connection_id.as_deref(),
+            },
+            Some(&config.provider),
+        );
         let compression_target =
-            compression_target_fingerprint(&config.settings, &config.provider, &config.model);
+            compression_target_fingerprint(&compression_selection, compression_provider.as_ref());
         let remembered_failures =
             host.auto_compact_failures_for_target(&config.conversation_id, &compression_target);
         Self {
@@ -123,6 +134,8 @@ impl<'a> ContextPolicy<'a> {
             host,
             provider: config.provider.clone(),
             model: config.model.clone(),
+            compression_selection,
+            compression_provider,
             settings: config.settings.clone(),
             conversation_id: config.conversation_id.clone(),
             message_id: config.message_id.clone(),
@@ -268,7 +281,8 @@ impl<'a> ContextPolicy<'a> {
             {
                 let end = ready.plan.covered.end;
                 if end <= run.history.len()
-                    && runtime_slice_fingerprint(&run.history[..end]) == ready.covered_hash
+                    && runtime_slice_fingerprint(&run.history[..end], &self.compression_target)
+                        == ready.covered_hash
                 {
                     let mut compacted = run.history.to_vec();
                     compacted.splice(ready.plan.covered.clone(), ready.plan.replacement.clone());
@@ -312,20 +326,11 @@ impl<'a> ContextPolicy<'a> {
             }
         }
         progress.compaction("started", Some(trigger), None);
-        let (provider_id, model) = self.settings.effective_compression_model_for_session(Some(
-            crate::settings::SessionModel {
-                provider_id: &self.provider.id,
-                model: &self.model,
-            },
-        ));
-        let provider = if provider_id == self.provider.id {
-            Some(&self.provider)
-        } else {
-            self.settings.get_provider(&provider_id)
-        };
-        let Some(provider) = provider else {
+        let model = self.compression_selection.model.clone();
+        let Some(provider) = self.compression_provider.as_ref() else {
+            let provider_id = &self.compression_selection.provider_id;
             self.summary_failure = Some(crate::chat::model::ModelError::with_kind(
-                format!("Compression provider '{provider_id}' not found"),
+                format!("Compression provider '{provider_id}' or its selected connection is unavailable"),
                 crate::chat::model::ModelErrorKind::InvalidRequest,
             ));
             self.failed(trigger, true, progress);
@@ -584,30 +589,21 @@ impl<'a> ContextPolicy<'a> {
         let Some(projection) = &self.projection else {
             return;
         };
-        let snapshot_hash = runtime_slice_fingerprint(raw_history);
+        let snapshot_hash = runtime_slice_fingerprint(raw_history, &self.compression_target);
         if !self
             .state
             .chat_resources()
             .try_begin_speculative_compaction(&self.conversation_id, snapshot_hash, |ready| {
                 let end = ready.plan.covered.end;
                 end <= raw_history.len()
-                    && runtime_slice_fingerprint(&raw_history[..end]) == ready.covered_hash
+                    && runtime_slice_fingerprint(&raw_history[..end], &self.compression_target)
+                        == ready.covered_hash
             })
         {
             return;
         }
-        let (comp_provider_id, comp_model) = self.settings.effective_compression_model_for_session(
-            Some(crate::settings::SessionModel {
-                provider_id: &self.provider.id,
-                model: &self.model,
-            }),
-        );
-        let comp_provider = if comp_provider_id == self.provider.id {
-            Some(self.provider.clone())
-        } else {
-            self.settings.get_provider(&comp_provider_id).cloned()
-        };
-        let Some(comp_provider) = comp_provider else {
+        let comp_model = self.compression_selection.model.clone();
+        let Some(comp_provider) = self.compression_provider.clone() else {
             self.state.chat_resources().finish_speculative_compaction(
                 &self.conversation_id,
                 snapshot_hash,
@@ -627,6 +623,7 @@ impl<'a> ContextPolicy<'a> {
             self.settings.chat.max_output_tokens,
         )
         .min(SUMMARY_OUTPUT_TOKENS);
+        let compression_target = self.compression_target.clone();
         let raw_snapshot = raw_history.to_vec();
         let messages_snapshot = projected_messages.to_vec();
 
@@ -655,7 +652,10 @@ impl<'a> ContextPolicy<'a> {
             .await;
             let ready = match outcome {
                 Ok(Some((plan, summary))) if plan.covered.end <= raw_snapshot.len() => {
-                    let covered_hash = runtime_slice_fingerprint(&raw_snapshot[..plan.covered.end]);
+                    let covered_hash = runtime_slice_fingerprint(
+                        &raw_snapshot[..plan.covered.end],
+                        &compression_target,
+                    );
                     Some(crate::chat::resources::SpeculativeCompactionReady {
                         covered_hash,
                         plan,
@@ -675,10 +675,12 @@ impl<'a> ContextPolicy<'a> {
     }
 }
 
-fn runtime_slice_fingerprint(messages: &[RuntimeMessage]) -> u64 {
+fn runtime_slice_fingerprint(messages: &[RuntimeMessage], compression_target: &str) -> u64 {
     use crate::chat::model::MessagePart;
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // 同一段历史在切换压缩来源后不能继续使用先前连接的预压缩结果。
+    compression_target.hash(&mut hasher);
     messages.len().hash(&mut hasher);
     for msg in messages {
         msg.role().map(|r| r.as_str()).hash(&mut hasher);
@@ -945,6 +947,49 @@ pub(crate) async fn summarize_history(
 mod tests {
     use super::*;
     use crate::chat::agent::loop_::tests::{test_app_state, test_run_config, TestHost};
+
+    #[test]
+    fn compaction_and_prefetch_pin_the_selected_source_even_for_the_same_model() {
+        let app = test_app_state();
+        let mut config = test_run_config(&app, "http://unused.invalid");
+        let mut provider = config.provider.clone();
+        provider.connections = ["a", "b"]
+            .into_iter()
+            .map(|id| crate::settings::ProviderConnection {
+                id: id.into(),
+                api_key: format!("fixture-{id}"),
+                enabled_models: vec![config.model.clone()],
+                ..Default::default()
+            })
+            .collect();
+        config.provider = provider.resolve_connection_for_model_id(&config.model, Some("a"));
+        config.connection_id = Some("a".into());
+        config.settings.providers = vec![provider.clone()];
+        let host = TestHost::default();
+        let initial = ContextPolicy::new(&app, &config, &host);
+        assert_eq!(
+            initial.compression_provider.as_ref().unwrap().connections[0].id,
+            "a"
+        );
+        config.settings.default_models.compression = crate::settings::DefaultModelSelection {
+            provider_id: provider.id,
+            model: config.model.clone(),
+            connection_id: Some("b".into()),
+        };
+        let pinned = ContextPolicy::new(&app, &config, &host);
+        assert_eq!(
+            pinned.compression_provider.as_ref().unwrap().connections[0].id,
+            "b"
+        );
+        assert_ne!(
+            runtime_slice_fingerprint(&[], &initial.compression_target),
+            runtime_slice_fingerprint(&[], &pinned.compression_target)
+        );
+        config.settings.providers[0].connections[1].enabled = false;
+        assert!(ContextPolicy::new(&app, &config, &host)
+            .compression_provider
+            .is_none());
+    }
 
     #[tokio::test]
     async fn repeated_compaction_keeps_latest_summary_after_ui_anchor_is_summarized() {

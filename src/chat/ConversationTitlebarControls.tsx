@@ -23,7 +23,7 @@ import { ConversationHistoryBranches, type HistoryBranchActions } from './Conver
 import { ChatDockTabContext } from './dock/dockPreview'
 import { BotAvatar } from './bots/BotAvatar'
 import { resolveBotByRef, useBotsSnapshot } from './bots/botsStore'
-import type { WorkspaceUsageSource } from './dock/WorkspaceUsageSection'
+import { WorkspaceUsageSummary, type WorkspaceUsageSource } from './dock/WorkspaceUsageSection'
 import type { AgentRuntimeConfig, Conversation, ConversationContextState, DetectedExternalAgent, ThinkingLevel } from './types'
 
 export interface PendingConversationHeaderHint {
@@ -55,13 +55,14 @@ export interface ConversationTitlebarControlsProps {
   usesChatRuntime: boolean
   activeProviderId: string
   activeModel: string
+  activeConnectionId?: string | null
   thinkingLevel: ThinkingLevel | null
   approvalPolicy: string
   dockOpen: boolean
   uiLang: Lang
   onRuntimeChange: (runtime: AgentRuntimeConfig) => void | Promise<void>
   onExternalModelChange: ExternalModelChange
-  onModelChange: (providerId: string, model: string) => void | Promise<void>
+  onModelChange: (providerId: string, model: string, connectionId?: string) => void | Promise<void>
   onThinkingLevelChange: (level: ThinkingLevel | null) => void | Promise<void>
   onApprovalPolicyChange: (policy: string) => void
   onSandboxChange: (value: string) => void | Promise<void>
@@ -161,6 +162,7 @@ function ConversationTitlebarControlsBody({
   usesChatRuntime,
   activeProviderId,
   activeModel,
+  activeConnectionId,
   thinkingLevel,
   approvalPolicy,
   dockOpen,
@@ -367,6 +369,7 @@ function ConversationTitlebarControlsBody({
                 readOnly={effectiveReadOnly}
                 providerId={displayProviderId}
                 model={displayModel}
+                connectionId={pending ? undefined : activeConnectionId}
                 thinkingLevel={displayThinkingLevel}
                 onRuntimeChange={onRuntimeChange}
                 onModelChange={onModelChange}
@@ -374,6 +377,9 @@ function ConversationTitlebarControlsBody({
                 onThinkingLevelChange={onThinkingLevelChange}
               />
             </div>
+            {usage && !pending && !displayUsesExternal && (
+              <WorkspaceUsageSummary source={usage} active lang={uiLang} />
+            )}
             <div className="shrink-0" data-tauri-drag-region="false">
               <PermissionPicker
                 conversationId={effectiveConversationId}

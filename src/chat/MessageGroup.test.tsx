@@ -3,6 +3,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { useState } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as settingsCache from '../api/settingsCache'
+import type { ModelProvider, ProviderConnection } from '../api/tauri'
 import { MessageGroup } from './MessageGroup'
 import { beginGroup, ensureGroupColumn, flushGroups, resetGroups } from './groupStreamingStore'
 import { useMultiAnswerViewMode, type MultiAnswerViewMode } from './multiAnswerViewMode'
@@ -19,6 +21,7 @@ function setMultiAnswerViewMode(mode: MultiAnswerViewMode) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   resetGroups()
   setMultiAnswerViewMode('tabs')
   window.localStorage.clear()
@@ -35,6 +38,61 @@ function assistant(id: string, content: string, providerId: string, model: strin
     timestamp: 1,
   }
 }
+
+it('shows occupied sources and forwards a different connection for the same model', async () => {
+  const connections: ProviderConnection[] = ['key-1', 'key-2', 'key-3'].map((id, index) => ({
+    id, label: ['First source', 'Second source', 'Third source'][index], enabled: true, apiKey: '',
+    apiFormat: 'openai_chat', availableModels: ['shared', 'hidden'], enabledModels: ['shared'],
+    enabledModelsConfigured: true, modelInfo: { shared: { supportsChat: true }, hidden: { supportsChat: true } },
+  }))
+  const provider: ModelProvider = {
+    id: 'p', name: 'Provider', baseUrl: '', apiKeys: [], apiFormat: 'auto', enabled: true,
+    availableModels: ['shared', 'hidden'], enabledModels: ['shared'], connections,
+    request: { proxyMode: 'inherit', customHeaders: [], cliIdentity: '', cliIdentityVersion: '', promptCacheRetention: 'none' },
+  }
+  const settings = { providers: [provider] } as NonNullable<ReturnType<typeof settingsCache.peekSettings>>
+  vi.spyOn(settingsCache, 'peekSettings').mockReturnValue(settings)
+  const onReplyWithModel = vi.fn().mockResolvedValue(undefined)
+  render(<MessageGroup
+    groupId="g1"
+    messages={[
+      { ...assistant('a1', 'Answer from first source', 'p', 'shared'), connection_id: 'key-1' },
+      { ...assistant('a2', 'Answer from second source', 'p', 'shared'), connectionId: 'key-2' },
+    ]}
+    replyOccupiedModels={[
+      { provider_id: 'p', model: 'shared', connection_id: 'key-1' },
+      { provider_id: 'p', model: 'shared', connection_id: 'key-2' },
+    ]}
+    onReplyWithModel={onReplyWithModel}
+  />)
+  expect(screen.getByRole('button', { name: 'shared · First source' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'shared · Second source' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '换模型回答' }))
+  const search = await screen.findByRole('textbox')
+  fireEvent.change(search, { target: { value: 'shared' } })
+  expect(screen.getByRole('button', { name: 'shared Provider · First source' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'shared Provider · Second source' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'shared Provider · Third source' })).toBeEnabled()
+  fireEvent.change(search, { target: { value: 'hidden' } })
+  fireEvent.keyDown(search, { key: 'Enter' })
+  expect(onReplyWithModel).not.toHaveBeenCalled()
+  fireEvent.change(search, { target: { value: 'shared' } })
+  fireEvent.keyDown(search, { key: 'Enter' })
+  expect(onReplyWithModel).toHaveBeenCalledWith('a1', 'p', 'shared', 'key-3')
+})
+
+it('shows distinct sources for same-name models while the group is streaming', () => {
+  act(() => {
+    beginGroup('live-sources', 'g1', [
+      { providerId: 'p', model: 'shared', connectionId: 'connection-a' },
+      { providerId: 'p', model: 'shared', connectionId: 'connection-b' },
+    ])
+    flushGroups()
+  })
+  render(<MessageGroup conversationId="live-sources" groupId="g1" messages={[]} />)
+  expect(screen.getByRole('button', { name: 'shared · connection-a' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'shared · connection-b' })).toBeVisible()
+})
 
 describe('MessageGroup — 删除单个回答', () => {
   it.each(['tabs', 'columns'] as const)('%s 删除指定回答并保留其它回答与续聊选择', async (mode) => {

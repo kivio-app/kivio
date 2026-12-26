@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { act, fireEvent } from '@testing-library/react'
-import { api, providerAuthenticationReady } from '../../api/tauri'
+import { api, providerAuthenticationReady, type ModelProvider } from '../../api/tauri'
+import { applyProviderDraftIntent } from '../providerDraftIntents'
 import { useProviderCatalogController } from '../useProviderCatalogController'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -24,6 +25,8 @@ vi.mock('../providerPresets', () => ({
     { name: 'Beta Test', baseUrl: 'https://beta.example/v1' },
     { name: 'Alpha Test', baseUrl: 'https://alpha.example/v1', sponsored: true },
     { name: 'Gamma Test', baseUrl: 'https://gamma.example/v1' },
+    { name: 'Codex OAuth', baseUrl: 'https://codex.example.test', apiFormat: 'openai_responses', oauth: 'codex' },
+    { name: 'Kimi OAuth', baseUrl: 'https://kimi.example.test/v1', oauth: 'kimi' },
   ],
 }))
 
@@ -133,6 +136,18 @@ describe('ProvidersTab 列表', () => {
     expect(within(dialog).getByRole('button', { name: t.presetCustom })).toBeTruthy()
   })
 
+  it('添加弹窗聚焦搜索框，Esc 关闭后焦点回到添加入口', async () => {
+    const user = userEvent.setup()
+    renderTab()
+    const trigger = screen.getByRole('button', { name: t.addProvider })
+    await user.click(trigger)
+    const dialog = screen.getByRole('dialog', { name: t.addProvider })
+    expect(within(dialog).getByRole('textbox', { name: t.presetProvidersSearch })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(dialog).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+  })
+
   it('添加流程里选预设：赞助位在前，选中后添加并关闭弹窗', async () => {
     const { props } = renderTab()
     await userEvent.click(screen.getByRole('button', { name: t.addProvider }))
@@ -227,9 +242,18 @@ describe('ProvidersTab 详情', () => {
 
   it('删除密钥按 index 作用（删第 2 条时保留第 1 条）', async () => {
     const { props } = await renderDetail()
-    const removes = document.querySelectorAll<HTMLButtonElement>('.kv-icon-btn[aria-label="移除"]')
-    await userEvent.click(removes[1])
-    expect(props.onUpdateProvider).toHaveBeenCalledWith('p1', { apiKeys: ['sk-aaa'], disabledKeyIndices: [] })
+    expect(screen.queryByRole('button', { name: '移除密钥' })).not.toBeInTheDocument()
+    const user = userEvent.setup()
+    const more = screen.getByRole('button', { name: '更多 Key 2' })
+    more.focus()
+    await user.keyboard('{Enter}')
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '移除密钥' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: t.addKey })).toHaveFocus()
+    expect(props.onUpdateProvider).toHaveBeenCalledWith('p1', expect.objectContaining({
+      apiKeys: ['sk-aaa'], disabledKeyIndices: [],
+      connections: [expect.objectContaining({ id: 'legacy-0', apiKey: 'sk-aaa', enabled: true })],
+    }))
   })
 
   it('两个 Key 都可以启用，关闭一条保留另一条', async () => {
@@ -238,14 +262,74 @@ describe('ProvidersTab 详情', () => {
     const second = screen.getByRole('switch', { name: '启用 Key 2' })
     expect(second).toBeChecked()
     await userEvent.click(second)
-    expect(props.onUpdateProvider).toHaveBeenCalledWith('p1', { apiKeys: ['sk-aaa', 'sk-bbb'], disabledKeyIndices: [1] })
+    expect(props.onUpdateProvider).toHaveBeenCalledWith('p1', expect.objectContaining({
+      apiKeys: ['sk-aaa', 'sk-bbb'], disabledKeyIndices: [1],
+      connections: [expect.objectContaining({ enabled: true }), expect.objectContaining({ enabled: false })],
+    }))
   })
 
   it('停用的 Key 调整位置后仍是停用', async () => {
     const { props } = await renderDetail(makeProvider({ apiKeys: ['a', 'b'], disabledKeyIndices: [1] }))
     const handle = screen.getByRole('button', { name: /调整 Key 2/ })
     fireEvent.keyDown(handle, { key: 'ArrowUp' })
-    expect(props.onUpdateProvider).toHaveBeenCalledWith('p1', { apiKeys: ['b', 'a'], disabledKeyIndices: [0] })
+    expect(props.onUpdateProvider).toHaveBeenCalledWith('p1', expect.objectContaining({
+      apiKeys: ['b', 'a'], disabledKeyIndices: [0],
+      connections: [expect.objectContaining({ id: 'legacy-1', enabled: false }), expect.objectContaining({ id: 'legacy-0', enabled: true })],
+    }))
+  })
+
+  it('keeps one shared URL and edits or restores a Key override without losing existing settings', async () => {
+    const fullNote = 'Primary Key with a long note that describes which account owns it'
+    const { props } = await renderDetail(makeProvider({ connections: [
+      { id: 'a', label: fullNote, apiKey: 'fixture-a', enabled: true, apiFormat: 'openai_chat',
+        availableModels: ['shared'], enabledModels: ['shared'] },
+      { id: 'b', label: 'Cloud', apiKey: 'fixture-b', enabled: true, apiFormat: 'openai_chat',
+        baseUrl: 'https://legacy-cloud.test', usageProvider: 'sub2api',
+        availableModels: ['shared'], enabledModels: ['shared'], modelInfo: { shared: { protocolHint: 'anthropic_messages' } } },
+    ] }))
+    const user = userEvent.setup()
+    expect(screen.getByRole('textbox', { name: t.baseUrl })).toHaveValue('https://api.openai.com/v1')
+    expect(screen.getByRole('textbox', { name: fullNote + ' 备注' })).toHaveValue(fullNote)
+    expect(screen.queryByDisplayValue('https://legacy-cloud.test')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Sub2API/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /用量查询/ })).not.toBeInTheDocument()
+
+    const protocol = screen.getByRole('button', { name: 'Cloud 协议' })
+    expect(protocol).toHaveTextContent('手动 · OpenAI Chat')
+    await user.click(protocol)
+    expect(screen.getByRole('option', { name: /^自动 · Anthropic/ })).toBeVisible()
+    await user.click(screen.getByRole('option', { name: '手动 · OpenAI Responses' }))
+    expect(props.onUpdateProvider).toHaveBeenLastCalledWith('p1', expect.objectContaining({
+      connections: [expect.objectContaining({ id: 'a', label: fullNote, apiFormat: 'openai_chat' }),
+        expect.objectContaining({ id: 'b', apiFormat: 'openai_responses', usageProvider: 'sub2api', baseUrl: 'https://legacy-cloud.test' })],
+    }))
+
+    const more = screen.getByRole('button', { name: '更多 Cloud（已设置独立地址）' })
+    await user.click(more)
+    const advanced = within(screen.getByRole('dialog', { name: 'Cloud · 高级设置' }))
+    const endpoint = advanced.getByRole('textbox', { name: '独立地址' })
+    expect(endpoint).toHaveValue('https://legacy-cloud.test')
+    expect(endpoint).toHaveAttribute('placeholder', 'https://api.openai.com/v1')
+    fireEvent.change(endpoint, { target: { value: 'https://cloud.test' } })
+    expect(props.onUpdateProvider).toHaveBeenLastCalledWith('p1', expect.objectContaining({
+      connections: [expect.objectContaining({ id: 'a' }),
+        expect.objectContaining({ id: 'b', baseUrl: 'https://cloud.test', usageProvider: 'sub2api' })],
+    }))
+    await user.click(advanced.getByRole('button', { name: '恢复使用共用地址' }))
+    expect(props.onUpdateProvider).toHaveBeenLastCalledWith('p1', expect.objectContaining({
+      connections: [expect.objectContaining({ id: 'a' }), expect.objectContaining({ id: 'b', baseUrl: null, usageProvider: 'sub2api' })],
+    }))
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(more).toHaveFocus()
+    const cloud = screen.getByRole('button', { name: 'shared Cloud' })
+    await user.click(cloud)
+    expect(props.onOpenModelDrawer).toHaveBeenCalledWith({ providerId: 'p1', connectionId: 'b', model: 'shared' })
+    const row = within(cloud.closest('li')!)
+    expect(row.getByText('OpenAI Chat')).toBeVisible()
+    await user.click(row.getByRole('button', { name: `${t.removeModel} shared · Cloud` }))
+    expect(props.onRemoveEnabledModel).toHaveBeenCalledWith('p1', 'shared', 'b')
+    expect(props.onOpenModelDrawer).toHaveBeenCalledTimes(1)
   })
 
   it('单条 Key 可以关闭，全部关闭会显示恢复提示', async () => {
@@ -258,7 +342,11 @@ describe('ProvidersTab 详情', () => {
   it('新增密钥追加空串而非覆盖', async () => {
     const { props } = await renderDetail()
     await userEvent.click(screen.getByRole('button', { name: t.addKey }))
-    expect(props.onUpdateProvider).toHaveBeenCalledWith('p1', { apiKeys: ['sk-aaa', 'sk-bbb', ''] })
+    expect(props.onUpdateProvider).toHaveBeenCalledWith('p1', expect.objectContaining({
+      apiKeys: ['sk-aaa', 'sk-bbb', ''],
+      connections: [expect.objectContaining({ apiKey: 'sk-aaa' }), expect.objectContaining({ apiKey: 'sk-bbb' }),
+        expect.objectContaining({ id: expect.any(String), apiKey: '', enabledModelsConfigured: true })],
+    }))
   })
 
   it('删除供应商走 onRequestDeleteProvider（不直接删）', async () => {
@@ -289,16 +377,16 @@ describe('ProvidersTab 详情', () => {
     await userEvent.click(screen.getByTitle('gpt-4o'))
     expect(props.onOpenModelDrawer).toHaveBeenCalledWith({ providerId: 'p1', model: 'gpt-4o' })
 
-    const row = screen.getByTitle('gpt-4o').closest('li')!
-    expect(row).toHaveAttribute('tabindex', '0')
-    fireEvent.keyDown(row, { key: 'Enter' })
-    fireEvent.keyDown(row, { key: ' ' })
+    const row = screen.getByTitle('gpt-4o').closest('button')!
+    expect(row.tabIndex).toBe(0)
+    expect(row).toHaveFocus()
+    await userEvent.keyboard('{Enter} ')
     expect(props.onOpenModelDrawer).toHaveBeenCalledTimes(3)
   })
 
   it('移除模型不冒泡触发抽屉', async () => {
     const { props } = await renderDetail()
-    await userEvent.click(document.querySelector<HTMLButtonElement>('.kv-enabled-model-remove')!)
+    await userEvent.click(screen.getByRole('button', { name: `${t.removeModel} gpt-4o` }))
     expect(props.onRemoveEnabledModel).toHaveBeenCalledWith('p1', 'gpt-4o')
     expect(props.onOpenModelDrawer).not.toHaveBeenCalled()
   })
@@ -340,9 +428,83 @@ describe('ProvidersTab 详情', () => {
   })
 })
 
+it.each([
+  { scenario: 'a shared API Key endpoint', baseUrl: 'https://shared.example.test/v1' },
+  { scenario: 'an empty shared API Key endpoint', baseUrl: '' },
+  { scenario: 'an older OAuth snapshot without a saved API Key endpoint', baseUrl: undefined },
+])('restores $scenario after switching accounts and reopening', async ({ baseUrl }) => {
+  const legacy = baseUrl === undefined
+  const provider = makeProvider({ baseUrl: baseUrl ?? 'https://kimi.example.test/v1', apiKeys: ['fixture-a', 'fixture-b'],
+    connections: [{ id: 'a', label: 'Cloud', apiKey: 'fixture-a', baseUrl: 'https://cloud.example.test/v1', apiFormat: 'gemini',
+      enabled: true, availableModels: ['cloud'], enabledModels: ['cloud'], modelInfo: { cloud: { supportsChat: true } },
+    }, { id: 'b', label: 'Shared', apiKey: 'fixture-b', baseUrl: null, apiFormat: 'auto',
+      enabled: true, availableModels: ['shared'], enabledModels: ['shared'], modelInfo: { shared: { supportsChat: true } },
+    }],
+    request: { oauth: legacy ? { provider: 'kimi' } : null, customHeaders: [{ key: 'X-Gateway', value: 'fixture-header' }] },
+  })
+  vi.mocked(api.providerOAuthStart).mockResolvedValue({ loginId: 'switch', interval: 0, verificationUrl: '', userCode: '', expiresAt: 1900000000 })
+  vi.mocked(api.providerOAuthPoll).mockResolvedValue({ status: 'authorized', interval: 0, auth: { provider: 'codex', credentialId: 'codex-account' } })
+  vi.mocked(api.providerOAuthDisconnect).mockResolvedValue(null)
+
+  let latest = provider
+  function SettingsTab({ initial }: { initial: ModelProvider }) {
+    const [settings, setSettings] = useState(() => makeSettings({ providers: [initial] }))
+    latest = settings.providers[0]
+    return <ProvidersTab {...buildProps({ settings, selectedProvider: latest,
+      onUpdateProvider: (id, updates) => setSettings(previous => applyProviderDraftIntent(previous, { type: 'update', id, updates })),
+    })} />
+  }
+  const user = userEvent.setup()
+  const selectAuth = async (label: string) => {
+    await user.click(screen.getByRole('button', { name: /^(API Key|Kimi OAuth · Kimi Code|Codex OAuth)$/ }))
+    await user.click(screen.getByRole('option', { name: label }))
+  }
+  const view = render(<SettingsTab initial={provider} />)
+  await openDetail()
+  if (!legacy) {
+    await selectAuth('API Key')
+    expect(latest).toEqual(provider)
+    await selectAuth('Kimi OAuth · Kimi Code')
+  }
+  expect(latest.request.apiKeyBaseUrl).toBe(baseUrl)
+  expect(latest.connections).toEqual(provider.connections)
+  await selectAuth('Codex OAuth')
+  expect(latest.baseUrl).toBe('https://codex.example.test')
+  expect(latest.request.apiKeyBaseUrl).toBe(baseUrl)
+  expect(latest.connections).toEqual(provider.connections)
+  expect(document.querySelector('input[type="password"]')).toBeNull()
+  await user.click(screen.getByRole('button', { name: '登录授权' }))
+  await screen.findByRole('button', { name: '断开授权' })
+  expect(api.providerOAuthStart).toHaveBeenLastCalledWith({ provider: 'codex', proxyMode: 'inherit' })
+  expect(latest.request).toMatchObject({ oauth: { provider: 'codex', credentialId: 'codex-account' } })
+  expect(latest.request.apiKeyBaseUrl).toBe(baseUrl)
+  await user.click(screen.getByRole('button', { name: '断开授权' }))
+  await screen.findByRole('button', { name: '登录授权' })
+  expect(api.providerOAuthDisconnect).toHaveBeenLastCalledWith({ credentialId: 'codex-account', proxyMode: 'inherit' })
+
+  const reopened = JSON.parse(JSON.stringify(latest)) as ModelProvider
+  view.unmount()
+  render(<SettingsTab initial={reopened} />)
+  await openDetail()
+  await selectAuth('API Key')
+  expect(screen.getByRole('textbox', { name: t.baseUrl })).toHaveValue(baseUrl ?? '')
+  expect(latest.request.oauth).toBeNull()
+  expect(latest.request.apiKeyBaseUrl).toBeNull()
+  expect(latest.request.customHeaders).toEqual(provider.request.customHeaders)
+  expect(latest.apiKeys).toEqual(provider.apiKeys)
+  expect(latest.connections).toEqual(provider.connections)
+  expect(latest.enabledModels).toEqual(['cloud', 'shared'])
+})
+
 it('reconnects a saved ChatGPT account, requests plan access and flags unavailable selections', async () => {
   const saved = makeProvider({ name: 'Work account', request: { proxyMode: 'direct', oauth: { provider: 'chatgpt', credentialId: 'saved', requiresReauthorization: true } } })
-  const original = buildProps({ selectedProvider: saved, settings: makeSettings({ providers: [saved] }) })
+  const keyChat = { providerId: saved.id, model: 'key-chat', connectionId: 'private-key' }
+  const defaults = makeSettings().defaultModels
+  const original = buildProps({ selectedProvider: saved, settings: makeSettings({
+    providers: [saved], defaultModels: { ...defaults, chat: keyChat }, chatProviderId: keyChat.providerId, chatModel: keyChat.model,
+    translatorProviderId: saved.id, translatorModel: 'key-translation', translatorConnectionId: 'private-key',
+    lens: { ...makeSettings().lens, ...keyChat, model: 'key-lens' },
+  }) })
   let latest = original.settings
   const account = { credentialId: 'saved', clientId: 'app', email: 'work@example.test', subject: 'sub', connected: true, planEnabled: false }
   let savedAccount = { ...account, connected: false }
@@ -367,7 +529,7 @@ it('reconnects a saved ChatGPT account, requests plan access and flags unavailab
     const patch: Props['onUpdateProvider'] = (id, updates) => setSettings(prev => ({
       ...prev, providers: prev.providers.map(item => item.id === id ? { ...item, ...updates } : item),
     }))
-    const catalog = useProviderCatalogController({ fetch: api.fetchModelCatalog, getProvider: () => provider, apply: patch })
+    const catalog = useProviderCatalogController({ fetch: api.fetchModelCatalog, getProvider: () => provider, apply: (id, derive) => patch(id, derive(provider)) })
     return <ProvidersTab {...original} settings={settings} selectedProvider={provider} onUpdateProvider={patch} onFetchModels={catalog.fetchModels} />
   }
   render(<SettingsTab />)
@@ -386,7 +548,8 @@ it('reconnects a saved ChatGPT account, requests plan access and flags unavailab
   await openDetail('Work account')
   await userEvent.click(await screen.findByRole('button', { name: '授权 ChatGPT 套餐' }))
   expect(api.providerOAuthStart).toHaveBeenLastCalledWith({ provider: 'chatgpt', credentialId: 'saved', proxyMode: 'direct' })
-  expect(await screen.findByText(/当前账号无法使用 gpt-4o/)).toBeInTheDocument()
+  const unavailable = await screen.findByText(/当前账号无法使用 gpt-4o/)
+  expect(unavailable).not.toHaveTextContent(/key-chat|key-translation|key-lens/)
   expect(latest.providers[0]).toMatchObject({ id: saved.id, name: saved.name, availableModels: ['new-id'], enabledModels: ['gpt-4o'] })
   expect(latest.screenshotTranslation.model).toBe('gpt-4o')
   expect(screen.getByRole('button', { name: '管理模型' })).toBeEnabled()

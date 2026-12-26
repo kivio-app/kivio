@@ -12,9 +12,11 @@ use crate::external_agents::{
     spawn::external_agent_available,
     types::RuntimeAgentDef,
 };
+use crate::settings::ModelSelection;
 use crate::state::AppState;
 
 use super::commands::catalog::{create_chat_conversation_configured, ConversationLaunch};
+use super::commands::conversation_model;
 use super::orchestration_queue::{
     ChildTask, DelegationDispatch, DelegationTurn, OrchestrationQueue, QueueStatus, QueuedMessage,
 };
@@ -527,6 +529,7 @@ pub(crate) async fn resolve_bot_runtime_for_conversation(
         agent_runtime: runtime,
         provider_id: resolved_provider,
         model: resolved_model,
+        connection_id: None,
         thinking_level,
     })
 }
@@ -3684,20 +3687,7 @@ async fn launch(
     } else {
         parent.agent_runtime.clone()
     };
-    let (mut provider, mut model) = if !runtime.is_external() && parent.agent_runtime.is_external()
-    {
-        app.state::<AppState>()
-            .settings_read()
-            .effective_chat_model()
-    } else {
-        (parent.provider_id.clone(), parent.model.clone())
-    };
-    let mut thinking_level = if !runtime.is_external() && !parent.agent_runtime.is_external() {
-        parent.thinking_level.clone()
-    } else {
-        None
-    };
-    if let Some(selection) = threads::select_runtime_config(
+    let selection = threads::select_runtime_config(
         app,
         &parent,
         &runtime,
@@ -3706,21 +3696,83 @@ async fn launch(
         route.reasoning.as_deref(),
         true,
     )
-    .await?
-    {
-        if runtime.is_external() {
-            if let Some(selected_model) = selection.model {
-                runtime.external_model = Some(selected_model);
-            }
-            runtime.external_reasoning = selection.reasoning;
+    .await?;
+    let mut thinking_level = if !runtime.is_external() && !parent.agent_runtime.is_external() {
+        parent.thinking_level.clone()
+    } else {
+        None
+    };
+    let model_selection = {
+        let state = app.state::<AppState>();
+        let settings = state.settings_read();
+        let mut target = if !runtime.is_external() && parent.agent_runtime.is_external() {
+            settings.effective_chat_model_selection()
         } else {
-            provider = selection.provider_id;
-            if let Some(selected_model) = selection.model {
-                model = selected_model;
+            let connection_id = if runtime.is_external() {
+                parent.connection_id.as_deref()
+            } else {
+                conversation_model(&parent).connection_id
+            };
+            ModelSelection {
+                provider_id: parent.provider_id.clone(),
+                model: parent.model.clone(),
+                connection_id: connection_id.map(str::to_owned),
             }
-            thinking_level = selection.reasoning;
+        };
+        // 仅创建空闲线程、未指定新模型的旧会话可保留尚未配置的模型对。
+        // 带任务、新选择或显式来源均须在创建前校验，避免误投别的连接。
+        let idle_inheritance = task.is_none()
+            && selection.is_none()
+            && !parent.agent_runtime.is_external()
+            && target.connection_id.is_none();
+        if let Some(selection) = selection {
+            if runtime.is_external() {
+                if let Some(selected_model) = selection.model {
+                    runtime.external_model = Some(selected_model);
+                }
+                runtime.external_reasoning = selection.reasoning;
+            } else {
+                if selection.provider_id != target.provider_id
+                    || selection
+                        .model
+                        .as_ref()
+                        .is_some_and(|model| model != &target.model)
+                {
+                    target.connection_id = None;
+                }
+                target.provider_id = selection.provider_id;
+                if let Some(model) = selection.model {
+                    target.model = model;
+                }
+                thinking_level = selection.reasoning;
+            }
         }
-    }
+        let provider = settings.get_provider(&target.provider_id);
+        let unconfigured = target.model.trim().is_empty() || provider.is_none();
+        if !runtime.is_external() && !(idle_inheritance && unconfigured) {
+            let provider = provider
+                .filter(|provider| provider.enabled)
+                .ok_or("Unknown or disabled provider")?;
+            if target.model.trim().is_empty() {
+                return Err("Model is unavailable for the selected provider".into());
+            }
+            let routed =
+                provider.resolve_chat_connection(&target.model, target.connection_id.as_deref());
+            if !routed.enabled {
+                return Err(format!(
+                    "Selected connection for '{}/{}' is unavailable.",
+                    target.provider_id, target.model
+                ));
+            }
+            // 沿用显式来源。旧模型只有在目录中找到归属时才固化连接 ID。
+            if target.connection_id.is_none() {
+                target.connection_id = routed
+                    .connection_for_model(&target.model)
+                    .map(|connection| connection.id.clone());
+            }
+        }
+        target
+    };
     let project_id = match &approved_workspace {
         Some(workspace) => Some(workspace.project_id.clone()),
         None => resolve_conversation_project(app, &parent)?.map(|project| project.id),
@@ -3790,8 +3842,9 @@ async fn launch(
             if child.project_id != project_id
                 || child.worktree != worktree
                 || child.external_cwd != cwd
-                || child.provider_id != provider
-                || child.model != model
+                || child.provider_id != model_selection.provider_id
+                || child.model != model_selection.model
+                || child.connection_id != model_selection.connection_id
                 || child.thinking_level != thinking_level
                 || serde_json::to_value(&child.agent_runtime).map_err(|error| error.to_string())?
                     != serde_json::to_value(&runtime).map_err(|error| error.to_string())?
@@ -3803,8 +3856,8 @@ async fn launch(
             create_chat_conversation_configured(
                 app,
                 state.inner(),
-                Some(provider),
-                Some(model),
+                Some(model_selection.provider_id),
+                Some(model_selection.model),
                 if changed_workspace {
                     None
                 } else {
@@ -3828,6 +3881,7 @@ async fn launch(
                     // Delegated worker threads never impersonate the parent Bot (`bot_id` stays None);
                     // when `!changed_workspace`, `cwd` already points to the Bot's home folder.
                     bot_id: None,
+                    connection_id: model_selection.connection_id,
                 }),
             )
             .await?
@@ -4393,11 +4447,86 @@ mod kivio_agent_delegation_tests {
         assert!(native.iter().any(|t| t.name == PENDING_REQUEST_TOOL_NAME));
     }
 
+    #[tokio::test]
+    async fn launched_builtin_children_inherit_the_conversation_model_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings: crate::settings::Settings = serde_json::from_value(json!({
+            "providers": [{"id": "p_main", "name": "Fixture", "baseUrl": "http://127.0.0.1:9/v1",
+                "connections": [
+                    {"id": "a", "availableModels": ["gpt-4o"], "enabledModelsConfigured": true},
+                    {"id": "b", "baseUrl": "http://127.0.0.1:10/v1", "enabledModels": ["gpt-4o"]}
+                ]}]
+        }))
+        .unwrap();
+        settings.chat_tools.native_tools.working_directory = temp
+            .path()
+            .join("workspaces")
+            .to_string_lossy()
+            .into_owned();
+        let app = &crate::host::AppHandle::new(temp.path().join("app"));
+        app.manage(AppState::new_headless(settings, temp.path().join("usage")));
+        app.manage(OrchestrationQueue::load(&temp.path().join("queue")).unwrap());
+        app.manage(crate::chat::repository::ConversationRepository::default());
+        let repo = crate::chat::repository::repository(app);
+        let mut parent = conv_with_runtime("conv_legacy_source", AgentRuntimeConfig::default());
+        parent.model = "gpt-4o".into();
+        let parent = repo.create(app, parent).await.unwrap();
+        let launch_child = || async {
+            let grant = credential_grant(app, &parent.id);
+            Tool::Launch
+                .call(
+                    app,
+                    Caller::Chat {
+                        source: &parent.id,
+                        grant: grant.as_deref(),
+                    },
+                    json!({"title": "Child"}),
+                )
+                .await
+        };
+
+        let launched = launch_child().await.unwrap();
+        let child = load_conversation(app, launched["thread_id"].as_str().unwrap()).unwrap();
+        assert_eq!(child.connection_id.as_deref(), Some("b"));
+
+        app.state::<AppState>()
+            .update_settings_for_test(|settings| {
+                settings.providers[0].connections[0].enabled_models = vec!["gpt-4o".into()];
+            });
+        repo.mutate(app, &parent.id, |conversation| {
+            conversation.reply_models.push(crate::chat::ModelRef {
+                provider_id: "p_main".into(),
+                model: "gpt-4o".into(),
+                connection_id: Some("b".into()),
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let launched = launch_child().await.unwrap();
+        let child = load_conversation(app, launched["thread_id"].as_str().unwrap()).unwrap();
+        assert_eq!(child.connection_id.as_deref(), Some("b"));
+
+        repo.mutate(app, &parent.id, |conversation| {
+            conversation.connection_id = Some("removed".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let error = launch_child().await.unwrap_err();
+        assert_eq!(
+            error,
+            "Selected connection for 'p_main/gpt-4o' is unavailable."
+        );
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn kivio_agent_and_external_cli_delegate_bidirectionally() {
         use crate::mcp::registry::NativeToolContext;
-        use crate::settings::{ExternalCliAgentConfig, ModelProvider, Settings};
+        use crate::settings::{
+            ExternalCliAgentConfig, ModelProvider, ProviderConnection, Settings,
+        };
 
         struct EnvRestore(std::collections::HashMap<String, ExternalCliAgentConfig>);
         impl Drop for EnvRestore {
@@ -4447,6 +4576,18 @@ mod kivio_agent_delegation_tests {
             name: "Main Provider".into(),
             enabled: true,
             enabled_models: vec!["gpt-test-a".into(), "gpt-test-b".into()],
+            connections: vec![
+                ProviderConnection {
+                    id: "connection-a".into(),
+                    enabled_models: vec!["gpt-test-a".into()],
+                    ..Default::default()
+                },
+                ProviderConnection {
+                    id: "connection-b".into(),
+                    enabled_models: vec!["gpt-test-a".into(), "gpt-test-b".into()],
+                    ..Default::default()
+                },
+            ],
             ..serde_json::from_value(json!({
                 "id": "p_main",
                 "name": "Main Provider",
@@ -4457,6 +4598,7 @@ mod kivio_agent_delegation_tests {
         settings.providers = vec![provider.clone()];
         settings.default_models.chat.provider_id = "p_main".into();
         settings.default_models.chat.model = "gpt-test-a".into();
+        settings.default_models.chat.connection_id = Some("connection-b".into());
         for def in registry::AGENT_DEFS {
             settings.chat.external_cli_agents.insert(
                 def.id.to_string(),
@@ -4496,6 +4638,7 @@ mod kivio_agent_delegation_tests {
                 cwd: None,
                 worktree: None,
                 bot_id: None,
+                connection_id: Some("connection-a".into()),
             }),
         )
         .await
@@ -4525,6 +4668,28 @@ mod kivio_agent_delegation_tests {
         };
 
         let ctx = make_ctx(&kivio_parent.id);
+        let kivio_grant = credential_grant(app, &kivio_parent.id);
+        let kivio_caller = Caller::Chat {
+            source: &kivio_parent.id,
+            grant: kivio_grant.as_deref(),
+        };
+        for (model, expected_connection) in [
+            ("gpt-test-a", "connection-a"),
+            ("gpt-test-b", "connection-b"),
+        ] {
+            let launched = Tool::Launch
+                .call(
+                    app,
+                    kivio_caller,
+                    json!({"title": model, "provider_id": "p_main", "model": model}),
+                )
+                .await
+                .unwrap();
+            let child = load_conversation(app, launched["thread_id"].as_str().unwrap()).unwrap();
+            assert_eq!(child.provider_id, "p_main");
+            assert_eq!(child.model, model);
+            assert_eq!(child.connection_id.as_deref(), Some(expected_connection));
+        }
         let caps_res = Tool::call_native(app, &ctx, "orchestrator_capabilities", json!({}))
             .await
             .unwrap();
@@ -4622,6 +4787,7 @@ mod kivio_agent_delegation_tests {
         imported_cli.id = "conv_imported_cli".into();
         imported_cli.provider_id = String::new();
         imported_cli.model = String::new();
+        imported_cli.connection_id = None;
         imported_cli.external_cwd = Some(shared_workspace.to_string_lossy().into_owned());
         imported_cli.agent_runtime = AgentRuntimeConfig {
             kind: AgentRuntimeKind::External,
@@ -4652,6 +4818,20 @@ mod kivio_agent_delegation_tests {
             false
         );
 
+        let launched_default = Tool::Launch
+            .call(
+                app,
+                cli_caller,
+                json!({"title": "Default Kivio Child", "agent": "kivio"}),
+            )
+            .await
+            .unwrap();
+        let default_child =
+            load_conversation(app, launched_default["thread_id"].as_str().unwrap()).unwrap();
+        assert_eq!(default_child.provider_id, "p_main");
+        assert_eq!(default_child.model, "gpt-test-a");
+        assert_eq!(default_child.connection_id.as_deref(), Some("connection-b"));
+
         let launched_kivio = Tool::Launch
             .call(
                 app,
@@ -4665,6 +4845,7 @@ mod kivio_agent_delegation_tests {
         assert!(!kivio_child.agent_runtime.is_external());
         assert_eq!(kivio_child.provider_id, "p_main");
         assert_eq!(kivio_child.model, "gpt-test-b");
+        assert_eq!(kivio_child.connection_id.as_deref(), Some("connection-b"));
         let kivio_child_workdir = crate::chat::storage::resolve_conversation_working_directory(
             app,
             &kivio_child,
@@ -4796,6 +4977,23 @@ mod kivio_agent_delegation_tests {
         let ro_prompt = cli_runtime_instructions(app, &ro_thread);
         assert!(ro_prompt.contains("Read-only"));
         assert!(!ro_prompt.contains("task_cancel"));
+
+        app.state::<AppState>()
+            .update_settings_for_test(|settings| {
+                settings.providers[0].connections[0].enabled = false;
+            });
+        let error = Tool::Launch
+            .call(
+                app,
+                kivio_caller,
+                json!({"title": "Unavailable connection"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "Selected connection for 'p_main/gpt-test-a' is unavailable."
+        );
 
         let top_builtin = builtin_runtime_instructions(app, &kivio_parent.id, true, false).unwrap();
         assert!(top_builtin.contains("Cross-Agent Orchestration"));

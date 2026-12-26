@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   libraries: [] as KnowledgeLibrary[],
   listLibraries: vi.fn(),
   listDocuments: vi.fn(),
+  updateEmbedding: vi.fn(),
   onKbIndex: vi.fn(),
   getSettingsCached: vi.fn(),
   updateSettingsCached: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('../../api/tauri', () => ({
   api: {},
 }))
 
+vi.mock('../../components/dialogQueue', () => ({ confirmDialog: vi.fn(async () => true) }))
 vi.mock('../../api/environmentDialog', () => ({ open: vi.fn() }))
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: vi.fn() }))
 vi.mock('../../data/useModelDatabase', () => ({ useModelDatabase: () => {} }))
@@ -58,7 +60,7 @@ vi.mock('./knowledgeBase', () => ({
   kbRenameLibrary: vi.fn(),
   kbReindexLibrary: vi.fn(),
   kbSetEmbedBatchSize: vi.fn(),
-  kbUpdateEmbedding: vi.fn(),
+  kbUpdateEmbedding: mocks.updateEmbedding,
   kbUploadDocument: vi.fn(),
   onKbIndex: mocks.onKbIndex,
 }))
@@ -120,6 +122,41 @@ describe('KnowledgeCenter async races, settings rollback & cleanup', () => {
     mocks.onKbIndex.mockResolvedValue(() => {})
     mocks.getSettingsCached.mockResolvedValue(makeSettings(5))
     mocks.updateSettingsCached.mockImplementation(async (mutate: (s: Settings) => Settings) => mutate(makeSettings(5)))
+  })
+
+  it('rebuilds when only the connection changes and reloads the saved source', async () => {
+    const model = 'text-embedding-3-small'
+    const makeConnection = (id: string, label: string) => ({
+      id, label, apiKey: 'test-key', apiFormat: 'openai_chat', enabled: true,
+      availableModels: [model], enabledModels: [model],
+    })
+    mocks.getSettingsCached.mockResolvedValue({
+      ...makeSettings(),
+      providers: [{
+        id: 'p1', name: 'Example', enabled: true, enabledModels: [model],
+        connections: [makeConnection('first', 'Primary'), makeConnection('second', 'Secondary')],
+      }],
+    })
+    mocks.updateEmbedding.mockImplementation(async (id: string, _provider: string, _model: string, connectionId: string) => {
+      mocks.libraries = mocks.libraries.map((library) => library.id === id
+        ? { ...library, embeddingConnectionId: connectionId }
+        : library)
+      mocks.listLibraries.mockResolvedValue(mocks.libraries)
+    })
+    render(
+      <LangContext.Provider value="zh">
+        <KnowledgeCenter />
+      </LangContext.Provider>,
+    )
+
+    fireEvent.click(await screen.findByText('Alpha Docs'))
+    fireEvent.click(await screen.findByRole('button', { name: model }))
+    expect(screen.getByRole('option', { name: model + ' · Primary' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: model + ' · Secondary' }))
+    fireEvent.click(screen.getByRole('button', { name: '应用并重建索引' }))
+    await waitFor(() => expect(mocks.updateEmbedding).toHaveBeenCalledWith('kb-a', 'p1', model, 'second'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '应用并重建索引' })).toBeNull())
+    expect(screen.getByRole('button', { name: model + ' · Secondary' })).toBeInTheDocument()
   })
 
   it('ignores stale refreshDocs responses after switching knowledge bases', async () => {

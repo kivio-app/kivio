@@ -7,7 +7,8 @@
 //! - `effective_retry_attempts` —— 把 settings.retry_enabled + retry_attempts 折成实际尝试次数。
 //! - `extract_status_code` / `is_failover_error` —— failover 判定（401/402/403 立即换 key；429 阈值化换 key）。
 //! - `send_with_retry` —— 网络抖动 / 5xx / 429 退避重试。
-//! - `send_with_failover` —— 在 api_keys 列表上轮换；401/402/403 立即换 key，429 达阈值且有备用 key 才换。
+//! - `send_with_failover` / `send_with_failover_scoped` —— 在 api_keys 列表上轮换；
+//!   后者按连接身份隔离 Key 冷却状态。
 //! - `call_openai_text` / `call_openai_ocr` / `call_vision_api` —— 翻译/OCR/Lens 三类调用，
 //!   内部组 `GenerateRequest` 走 `chat/model/` 的多协议适配器（尊重 provider.api_format）。
 //! - `stream_chat_call` / `stream_translate_combined` —— 流式调用；`LensEventSink` /
@@ -18,7 +19,7 @@ use std::{collections::HashSet, fs, future::Future, path::Path, time::Duration};
 
 use base64::{engine::general_purpose, Engine as _};
 use kivio_host_core::chat_protocol::ChatRetryStatusPayload;
-use kivio_host_core::settings::{self, ProviderProxyMode, Settings};
+use kivio_host_core::settings::{self, ProviderKeyContext, ProviderProxyMode, Settings};
 use reqwest::{header::HeaderMap, Client, RequestBuilder, StatusCode};
 use serde::Deserialize;
 
@@ -35,18 +36,27 @@ use crate::model::{
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderConnectionInput {
+    /// 指定已保存连接时使用稳定的连接 ID。
+    #[serde(default)]
+    pub connection_id: Option<String>,
     pub id: Option<String>,
     pub base_url: String,
     #[serde(default)]
-    pub api_keys: Vec<String>,
+    pub api_keys: Option<Vec<String>>,
     #[serde(default)]
     pub api_key: Option<String>,
     /// 连接测试用的模型：有则发一条极小对话请求（比 /models 更能反映“能不能调模型”，
     /// 且不依赖供应商支持 /models）；无则回退到 /models 探测。
     #[serde(default)]
     pub model: Option<String>,
-    /// 供应商接口协议（openai_chat / anthropic_messages / openai_responses / gemini），
-    /// 测试请求按它选 URL 和鉴权方式；缺省时从 settings 里的供应商配置读取。
+    /// 当前连接目录针对测试模型声明的协议，可来自尚未保存的刷新结果。
+    #[serde(default)]
+    pub advertised_protocols: Option<Vec<String>>,
+    /// 未保存草稿中已经由测试请求确认的协议，仅对当前连接和模型有效。
+    #[serde(default)]
+    pub verified_protocol: Option<String>,
+    /// 供应商接口协议（auto / openai_chat / anthropic_messages / openai_responses / gemini），
+    /// 测试请求按解析后的协议选择 URL 和鉴权方式；缺省时从 settings 里的供应商配置读取。
     #[serde(default)]
     pub api_format: Option<String>,
     /// 「请求配置」（自定义头 / 代理 / CLI 身份）。设置窗口是手动保存的，测试连接必须用
@@ -57,9 +67,63 @@ pub struct ProviderConnectionInput {
     pub disabled_key_indices: Vec<usize>,
 }
 
+fn connection_base_url<'a>(
+    provider: &'a settings::ModelProvider,
+    connection: Option<&'a settings::ProviderConnection>,
+) -> &'a str {
+    connection
+        .and_then(|connection| connection.base_url.as_deref())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .unwrap_or(&provider.base_url)
+}
+
 impl ProviderConnectionInput {
+    fn specifies_key(&self) -> bool {
+        self.api_keys.is_some() || self.api_key.is_some()
+    }
+
+    fn uses_saved_base_url(&self, saved_base_url: &str) -> bool {
+        let base_url = self.base_url.trim();
+        base_url.is_empty()
+            || base_url.trim_end_matches('/') == saved_base_url.trim().trim_end_matches('/')
+    }
+
+    /// 只有地址与 Key 仍属于同一来源时，才允许测试回落到持久目录和请求配置。
+    pub fn matches_saved_source(&self, provider: &settings::ModelProvider) -> bool {
+        let connection = match self.connection_id.as_deref() {
+            Some(id) => match provider.connection_by_id(id) {
+                Some(connection) => Some(connection),
+                None => return false,
+            },
+            None => None,
+        };
+        if !self.uses_saved_base_url(connection_base_url(provider, connection)) {
+            return false;
+        }
+        if !self.specifies_key() && (connection.is_some() || provider.request.oauth.is_some()) {
+            return true;
+        }
+        let Ok(keys) = self.request_keys() else {
+            return false;
+        };
+        match connection {
+            Some(connection) => keys
+                .iter()
+                .map(String::as_str)
+                .eq(Some(connection.api_key.trim()).filter(|key| !key.is_empty())),
+            None => {
+                settings::enabled_request_keys(&provider.api_keys, &provider.disabled_key_indices)
+                    .is_ok_and(|saved_keys| saved_keys == keys)
+            }
+        }
+    }
+
     fn request_keys(&self) -> Result<Vec<String>, String> {
-        let keys = settings::enabled_request_keys(&self.api_keys, &self.disabled_key_indices)?;
+        let keys = settings::enabled_request_keys(
+            self.api_keys.as_deref().unwrap_or_default(),
+            &self.disabled_key_indices,
+        )?;
         if keys.is_empty() {
             return Ok(self
                 .api_key
@@ -72,28 +136,75 @@ impl ProviderConnectionInput {
     }
 }
 
-/// 解析供应商的凭据信息（base_url + 多 key 列表）
-/// 优先使用传入的 ProviderConnectionInput（如测试连接时），否则从 settings 中查找对应的供应商
+/// 解析供应商的凭据信息（base_url + 多 key 列表）。
+/// 优先使用传入的 ProviderConnectionInput（如测试连接时）；带 `connectionId` 时，缺省
+/// 的地址回落到对应的已保存连接。省略 Key 且地址仍匹配时，才使用该连接的持久凭据。
 pub fn resolve_provider_credentials(
     settings: &Settings,
     provider_id: &str,
     provider: Option<ProviderConnectionInput>,
 ) -> Result<(String, Vec<String>), String> {
     if let Some(input) = provider {
-        let id_matches = input
+        if input
             .id
-            .as_ref()
-            .map(|id| id.is_empty() || id == provider_id)
-            .unwrap_or(true);
-
-        if id_matches {
-            return Ok((input.base_url.clone(), input.request_keys()?));
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && id != provider_id)
+        {
+            return Err("Provider ID mismatch".into());
         }
+        let saved = settings.get_provider(provider_id);
+        // OAuth 请求走独立入口。切回 API Key 的旧草稿可能没有原地址，不能把
+        // 账号端点当作密钥或自定义请求头的默认目的地。
+        if input.base_url.trim().is_empty() && saved.is_some_and(|p| p.request.oauth.is_some()) {
+            return Err("请先填写 API Key 的接口地址".into());
+        }
+        let saved_connection = input
+            .connection_id
+            .as_deref()
+            .map(|id| {
+                saved
+                    .and_then(|provider| provider.connection_by_id(id))
+                    .ok_or_else(|| format!("Provider connection '{id}' not found or disabled"))
+            })
+            .transpose()?;
+        let saved_base_url = saved
+            .map(|provider| connection_base_url(provider, saved_connection))
+            .unwrap_or_default();
+        let base_url = if input.base_url.trim().is_empty() {
+            saved_base_url.to_owned()
+        } else {
+            input.base_url.trim().to_owned()
+        };
+        // 替换地址和明确清空 Key 都表示独立草稿，不能向新端点转发保存的 Key。
+        let api_keys = match saved_connection {
+            Some(connection)
+                if !input.specifies_key() && input.uses_saved_base_url(saved_base_url) =>
+            {
+                let key = connection.api_key.trim();
+                if key.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![key.to_owned()]
+                }
+            }
+            _ => input.request_keys()?,
+        };
+        return Ok((base_url, api_keys));
     }
 
     let provider = settings
         .get_provider(provider_id)
         .ok_or_else(|| "Provider not found".to_string())?;
+    // 旧调用只传供应商 ID。地址与密钥必须来自同一启用行，不能将其他行的密钥发往首行地址。
+    if provider.request.oauth.is_none() && !provider.connections.is_empty() {
+        let source = provider
+            .connections
+            .iter()
+            .find(|c| c.enabled)
+            .ok_or(settings::NO_ENABLED_API_KEYS)?;
+        let projected = provider.for_connection(source);
+        return Ok((projected.base_url.clone(), projected.request_keys()?));
+    }
     Ok((provider.base_url.clone(), provider.request_keys()?))
 }
 
@@ -501,6 +612,7 @@ pub use crate::model::extract_status_code;
 /// 网络错误（timeout / connect 失败）非 key 问题，extract_status_code 返回 None → 不触发
 pub fn is_failover_error(err_msg: &str) -> bool {
     matches!(extract_status_code(err_msg), Some(401 | 402 | 403 | 429))
+        && !crate::model::is_client_or_group_restriction(err_msg)
 }
 
 /// 多 key failover 包装：在 api_keys 列表上依次尝试，遇到 failover-eligible 错误自动切下一 key。
@@ -527,7 +639,25 @@ where
     F: Fn(&str) -> Fut,
     Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
 {
-    send_model_with_failover(runtime, label, attempts, provider_id, api_keys, send)
+    send_with_failover_scoped(runtime, label, attempts, provider_id, None, api_keys, send).await
+}
+
+/// 单一连接的请求沿用现有传输重试，健康状态按连接 ID 记录。
+pub async fn send_with_failover_scoped<F, Fut>(
+    runtime: &dyn ProviderRuntime,
+    label: &str,
+    attempts: usize,
+    provider_id: &str,
+    connection_id: Option<&str>,
+    api_keys: &[String],
+    send: F,
+) -> Result<reqwest::Response, String>
+where
+    F: Fn(&str) -> Fut,
+    Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
+{
+    let contexts = scoped_key_contexts(api_keys, connection_id);
+    send_model_with_failover_contexts(runtime, label, attempts, provider_id, &contexts, send)
         .await
         .map_err(|error| error.message)
 }
@@ -544,6 +674,33 @@ where
     F: Fn(&str) -> Fut,
     Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
 {
+    let contexts = scoped_key_contexts(api_keys, None);
+    send_model_with_failover_contexts(runtime, label, attempts, provider_id, &contexts, send).await
+}
+
+fn scoped_key_contexts(keys: &[String], connection_id: Option<&str>) -> Vec<ProviderKeyContext> {
+    keys.iter()
+        .cloned()
+        .map(|key| ProviderKeyContext {
+            key,
+            connection_id: connection_id.map(str::to_owned),
+        })
+        .collect()
+}
+
+/// 在已通过端点、协议和模型能力检查的连接间切换，每个候选保留自己的身份。
+pub async fn send_model_with_failover_contexts<F, Fut>(
+    runtime: &dyn ProviderRuntime,
+    label: &str,
+    attempts: usize,
+    provider_id: &str,
+    key_contexts: &[ProviderKeyContext],
+    send: F,
+) -> Result<reqwest::Response, ModelError>
+where
+    F: Fn(&str) -> Fut,
+    Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
+{
     #[cfg(all(debug_assertions, target_os = "windows"))]
     crate::host::host().probe_log_stack("send_model_with_failover entered");
     send_with_failover_cancelable(
@@ -551,24 +708,25 @@ where
         label,
         attempts,
         provider_id,
-        api_keys,
+        key_contexts,
         || false,
-        send,
+        |context| send(&context.key),
     )
     .await
 }
 
-async fn send_with_failover_cancelable<F, Fut, C>(
+/// 每次尝试都传递连接身份，调用方可据此将用量记到实际成功的来源（包括相同 Key）。
+pub async fn send_with_failover_cancelable<F, Fut, C>(
     runtime: &dyn ProviderRuntime,
     label: &str,
     attempts: usize,
     provider_id: &str,
-    api_keys: &[String],
+    key_contexts: &[ProviderKeyContext],
     is_cancelled: C,
     send: F,
 ) -> Result<reqwest::Response, ModelError>
 where
-    F: Fn(&str) -> Fut,
+    F: Fn(&ProviderKeyContext) -> Fut,
     Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
     C: Fn() -> bool + Send + Sync,
 {
@@ -579,7 +737,7 @@ where
             label,
             attempts,
             provider_id,
-            api_keys,
+            key_contexts,
             is_cancelled,
             send,
         ),
@@ -592,20 +750,29 @@ async fn send_with_failover_budgeted<F, Fut, C>(
     label: &str,
     attempts: usize,
     provider_id: &str,
-    api_keys: &[String],
+    key_contexts: &[ProviderKeyContext],
     is_cancelled: C,
     send: F,
 ) -> Result<reqwest::Response, ModelError>
 where
-    F: Fn(&str) -> Fut,
+    F: Fn(&ProviderKeyContext) -> Fut,
     Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
     C: Fn() -> bool + Send + Sync,
 {
-    if api_keys.iter().all(|key| key.trim().is_empty()) {
+    if key_contexts
+        .iter()
+        .all(|context| context.key.trim().is_empty())
+    {
+        let anonymous = ProviderKeyContext {
+            key: String::new(),
+            connection_id: key_contexts
+                .first()
+                .and_then(|context| context.connection_id.clone()),
+        };
         return send_with_retry_status_policy(
             label,
             attempts,
-            &mut || send(""),
+            &mut || send(&anonymous),
             FailoverRetryPolicy {
                 rate_limit_cap: None,
             },
@@ -614,11 +781,11 @@ where
         .await;
     }
 
-    let total = api_keys.len();
-    let mut tried: HashSet<usize> = api_keys
+    let total = key_contexts.len();
+    let mut tried: HashSet<usize> = key_contexts
         .iter()
         .enumerate()
-        .filter_map(|(idx, key)| key.trim().is_empty().then_some(idx))
+        .filter_map(|(idx, context)| context.key.trim().is_empty().then_some(idx))
         .collect();
     let mut last_err = None;
 
@@ -629,16 +796,17 @@ where
                 ModelErrorKind::Cancelled,
             ));
         }
-        let idx = match runtime.pick_active_key(provider_id, api_keys, &tried) {
+        let idx = match runtime.pick_active_context(provider_id, key_contexts, &tried) {
             Some(i) => i,
             None => break,
         };
         tried.insert(idx);
-        let key = api_keys[idx].as_str();
+        let context = &key_contexts[idx];
+        let key = context.key.as_str();
 
         // 是否还有未试过的备用 key —— 决定 429 是否在阈值处提前交回外层换 key。
         let has_backup_key = runtime
-            .pick_active_key(provider_id, api_keys, &tried)
+            .pick_active_context(provider_id, key_contexts, &tried)
             .is_some();
         let rate_limit_cap = if has_backup_key {
             Some(RATE_LIMIT_KEY_SWITCH_THRESHOLD)
@@ -646,7 +814,7 @@ where
             None
         };
 
-        let mut attempt_send = || send(key);
+        let mut attempt_send = || send(context);
         match send_with_retry_status_policy(
             label,
             attempts,
@@ -657,37 +825,48 @@ where
         .await
         {
             Ok(resp) => {
-                runtime.mark_key_ok(provider_id, key);
+                runtime.mark_key_ok_for_connection(
+                    provider_id,
+                    context.connection_id.as_deref(),
+                    key,
+                );
                 return Ok(resp);
             }
-            Err(err_msg) => {
-                // A different key cannot make a rejected prompt smaller.
-                if err_msg.kind == ModelErrorKind::ContextOverflow {
-                    return Err(err_msg);
+            Err(mut error) => {
+                let can_switch = error.kind != ModelErrorKind::ContextOverflow
+                    && matches!(error.status, Some(401 | 402 | 403 | 429))
+                    && !crate::model::is_client_or_group_restriction(&error.message);
+                for key in key_contexts
+                    .iter()
+                    .map(|context| context.key.trim())
+                    .filter(|key| !key.is_empty())
+                {
+                    error.message = error.message.replace(key, "[redacted]");
                 }
-                if matches!(err_msg.status, Some(401 | 402 | 403 | 429)) && tried.len() < total {
-                    runtime.mark_key_failed(provider_id, key);
-                    eprintln!(
-                        "[failover] {} key #{}/{} failed, switching to next: {}",
-                        label,
-                        idx + 1,
-                        total,
-                        err_msg
-                    );
-                    report_retry_progress(ChatRetryStatusPayload {
-                        attempt: tried.len() as u32,
-                        max_retries: total.saturating_sub(1) as u32,
-                        retry_at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
-                        reason: "Switching API key".to_string(),
-                    });
-                    last_err = Some(err_msg);
-                    continue;
+                // 分组限制和请求本身的限制都要求用户处理。保留连接健康状态，避免下次绕开限制。
+                if !can_switch {
+                    return Err(error);
                 }
-                // 非 failover 错误（或已穷举所有 key）→ 直接返回
-                if matches!(err_msg.status, Some(401 | 402 | 403 | 429)) {
-                    runtime.mark_key_failed(provider_id, key);
+                runtime.mark_key_failed_for_connection(
+                    provider_id,
+                    context.connection_id.as_deref(),
+                    key,
+                );
+                if !has_backup_key {
+                    return Err(error);
                 }
-                return Err(err_msg);
+                eprintln!(
+                    "[failover] {label}: key #{}/{} failed; switching to next",
+                    idx + 1,
+                    total
+                );
+                report_retry_progress(ChatRetryStatusPayload {
+                    attempt: tried.len() as u32,
+                    max_retries: total.saturating_sub(1) as u32,
+                    retry_at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+                    reason: "Switching API key".to_string(),
+                });
+                last_err = Some(error);
             }
         }
     }
@@ -792,7 +971,12 @@ where
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_owned);
                 let text = response.text().await.unwrap_or_default();
-                let summarized = summarize_http_error_body(&text);
+                let restricted = crate::model::is_client_or_group_restriction(&text);
+                let summarized = if restricted {
+                    crate::model::CLIENT_OR_GROUP_RESTRICTION.to_owned()
+                } else {
+                    summarize_http_error_body(&text)
+                };
                 let status_str = status.to_string();
                 let message =
                     if summarized.is_empty() || summarized.eq_ignore_ascii_case(&status_str) {
@@ -800,14 +984,19 @@ where
                     } else {
                         format!("{label} Error: {status} - {summarized}")
                     };
-                let error = ModelError::from_provider_http(status.as_u16(), &text, message)
+                let mut error = ModelError::from_provider_http(status.as_u16(), &text, message)
                     .with_request_id(request_id.as_deref());
+                if restricted {
+                    error.kind = ModelErrorKind::Auth;
+                    error.provider_code = None;
+                }
                 let is_rate_limit = status == StatusCode::TOO_MANY_REQUESTS;
                 if is_rate_limit {
                     rate_limit_attempts += 1;
                 }
                 // Gate every status: relays may wrap deterministic upstream errors in 5xx.
-                let retryable = error.kind != ModelErrorKind::ContextOverflow
+                let retryable = !restricted
+                    && error.kind != ModelErrorKind::ContextOverflow
                     && !crate::model::is_permanent_provider_error(&text)
                     && if is_rate_limit {
                         policy.should_retry_rate_limit(rate_limit_attempts)
@@ -1038,6 +1227,113 @@ pub async fn call_openai_ocr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_input_falls_back_to_the_selected_saved_connection() {
+        let mut settings = Settings::default();
+        settings.providers.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "provider",
+                "name": "Provider",
+                "baseUrl": "https://provider.example/v1",
+                "apiKeys": ["legacy-key"],
+                "connections": [{
+                    "id": "secondary",
+                    "label": "Secondary",
+                    "apiKey": "secondary-key",
+                    "baseUrl": "https://secondary.example/v1",
+                    "availableModels": ["model"],
+                    "enabledModels": [],
+                    "enabled": true,
+                    "apiFormat": "openai_chat"
+                }]
+            }))
+            .unwrap(),
+        );
+        let input: ProviderConnectionInput = serde_json::from_value(serde_json::json!({
+            "id": "provider",
+            "connectionId": "secondary",
+            "baseUrl": ""
+        }))
+        .unwrap();
+
+        let (base_url, keys) =
+            resolve_provider_credentials(&settings, "provider", Some(input)).unwrap();
+        assert_eq!(base_url, "https://secondary.example/v1");
+        assert_eq!(keys, ["secondary-key"]);
+        let anonymous_input = serde_json::from_value(serde_json::json!({
+            "id": "provider", "connectionId": "secondary", "baseUrl": "", "apiKeys": []
+        }))
+        .unwrap();
+        let (base_url, keys) =
+            resolve_provider_credentials(&settings, "provider", Some(anonymous_input)).unwrap();
+        assert_eq!(base_url, "https://secondary.example/v1");
+        assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn credentials_never_send_a_key_draft_to_the_saved_oauth_address() {
+        let mut settings = Settings::default();
+        settings.providers.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"p", "name":"Fixture", "baseUrl":"https://account.invalid",
+                "request":{"oauth":{"provider":"chatgpt","credentialId":"fixture"}}
+            }))
+            .unwrap(),
+        );
+        for keys in [vec!["fixture-key"], Vec::new()] {
+            let mut input: ProviderConnectionInput = serde_json::from_value(serde_json::json!({
+                "id":"p", "baseUrl":"  ", "apiKeys":keys, "request":{"oauth":null}
+            }))
+            .unwrap();
+            assert!(
+                resolve_provider_credentials(&settings, "p", Some(input.clone()))
+                    .unwrap_err()
+                    .contains("接口地址")
+            );
+            input.base_url = "https://gateway.invalid/v1".into();
+            let (url, actual) = resolve_provider_credentials(&settings, "p", Some(input)).unwrap();
+            assert_eq!(url, "https://gateway.invalid/v1");
+            assert_eq!(actual, keys);
+        }
+    }
+
+    #[test]
+    fn credentials_use_draft_values_and_reject_stale_saved_references() {
+        let mut settings = Settings::default();
+        let provider = serde_json::from_value(serde_json::json!({
+            "id": "provider", "name": "Provider", "baseUrl": "https://saved.example/v1",
+            "apiKeys": ["legacy-key"], "connections": [{"id": "disabled", "enabled": false}]
+        }))
+        .unwrap();
+        settings.providers.push(provider);
+        let draft = serde_json::json!({
+            "id": "provider", "baseUrl": "https://draft.example/proxy", "apiKeys": ["draft-key"]
+        });
+        let credentials = resolve_provider_credentials(
+            &settings,
+            "provider",
+            Some(serde_json::from_value(draft.clone()).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(
+            credentials,
+            (
+                "https://draft.example/proxy".into(),
+                vec!["draft-key".into()]
+            )
+        );
+        for id in ["disabled", "removed"] {
+            let mut stale = draft.clone();
+            stale["connectionId"] = serde_json::json!(id);
+            let result = resolve_provider_credentials(
+                &settings,
+                "provider",
+                Some(serde_json::from_value(stale).unwrap()),
+            );
+            assert!(result.unwrap_err().contains("not found or disabled"));
+        }
+    }
 
     #[test]
     fn screen_tool_effort_respects_model_capabilities_and_reaches_request_options() {
@@ -1358,10 +1654,10 @@ mod tests {
                 "Test",
                 2,
                 "prov",
-                &keys,
+                &scoped_key_contexts(&keys, None),
                 || cancelled.load(AtomicOrdering::SeqCst),
-                |key| {
-                    assert_eq!(key, "");
+                |context| {
+                    assert!(context.key.is_empty());
                     calls.fetch_add(1, AtomicOrdering::SeqCst);
                     cancelled.store(true, AtomicOrdering::SeqCst);
                     async { Ok(make_response(500, None)) }
@@ -1593,6 +1889,40 @@ mod tests {
             assert_eq!(result.unwrap_err().kind, ModelErrorKind::ContextOverflow);
             assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn failover_cooldown_isolates_connections_that_share_a_key() {
+        let runtime = crate::host::DefaultProviderRuntime::default();
+        let shared = "shared-local-test-key";
+        let primary = ProviderKeyContext {
+            key: shared.into(),
+            connection_id: Some("connection-a".into()),
+        };
+        let secondary = ProviderKeyContext {
+            key: shared.into(),
+            connection_id: Some("connection-b".into()),
+        };
+        let keys = [primary, secondary];
+        let result = send_model_with_failover_contexts(
+            &runtime,
+            "Provider API",
+            1,
+            "provider",
+            &keys[..1],
+            |_| async { Ok(make_response(401, None)) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(result.status, Some(401));
+        assert_eq!(
+            runtime.pick_active_context("provider", &keys, &HashSet::new()),
+            Some(1)
+        );
+        assert_eq!(
+            runtime.pick_active_context("other-provider", &keys, &HashSet::new()),
+            Some(0)
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -537,6 +537,9 @@ fn test_provider(id: &str, name: &str, enabled_models: Vec<&str>) -> ModelProvid
         request: Default::default(),
         active_key_index: 0,
         disabled_key_indices: Vec::new(),
+        enabled_models_configured: false,
+        model_info: Default::default(),
+        connections: Vec::new(),
     }
 }
 
@@ -1888,6 +1891,7 @@ fn editing_assistant_reply_replaces_final_text_segments_only() {
         group_id: None,
         provider_id: None,
         model: None,
+        connection_id: None,
         timestamp: 1,
         degraded: None,
     };
@@ -2001,6 +2005,7 @@ fn editing_assistant_reply_rewrites_replay_to_edited_final_answer() {
         group_id: None,
         provider_id: None,
         model: None,
+        connection_id: None,
         timestamp: 1,
         degraded: None,
     };
@@ -2049,6 +2054,7 @@ fn test_chat_message(id: &str, role: &str, content: &str, timestamp: i64) -> Cha
         group_id: None,
         provider_id: None,
         model: None,
+        connection_id: None,
         timestamp,
         degraded: None,
     }
@@ -2067,6 +2073,7 @@ fn test_conversation_with_summary(stale: bool) -> Conversation {
         title: "test".to_string(),
         provider_id: "provider".to_string(),
         model: "model".to_string(),
+        connection_id: None,
         messages: vec![
             test_chat_message("msg_user_1", "user", "old user content", 1),
             test_chat_message("msg_assistant_1", "assistant", "old assistant content", 2),
@@ -2202,6 +2209,7 @@ fn effective_side_models_honor_explicit_mixer_selection() {
     let session = SessionModel {
         provider_id: "global",
         model: "gpt-4.1",
+        connection_id: None,
     };
 
     assert_eq!(
@@ -2566,6 +2574,7 @@ fn auxiliary_vision_result_becomes_text_for_main_chat_model() {
         title: "test".to_string(),
         provider_id: "provider".to_string(),
         model: "text-model".to_string(),
+        connection_id: None,
         messages: vec![test_chat_message("msg_user_1", "user", "这是什么？", 1)],
         active_skill_id: None,
         assistant_id: None,
@@ -3403,6 +3412,7 @@ fn build_chat_api_messages_replays_hidden_tool_transcript() {
         title: "test".to_string(),
         provider_id: "provider".to_string(),
         model: "model".to_string(),
+        connection_id: None,
         messages: vec![
             ChatMessage {
                 turn_model: None,
@@ -3434,6 +3444,7 @@ fn build_chat_api_messages_replays_hidden_tool_transcript() {
                 group_id: None,
                 provider_id: None,
                 model: None,
+                connection_id: None,
                 timestamp: 1,
                 degraded: None,
             },
@@ -3491,6 +3502,7 @@ fn build_chat_api_messages_replays_hidden_tool_transcript() {
                 group_id: None,
                 provider_id: None,
                 model: None,
+                connection_id: None,
                 timestamp: 2,
                 degraded: None,
             },
@@ -3595,6 +3607,7 @@ fn build_chat_api_messages_sanitizes_image_payloads_in_replayed_history() {
             title: "test".to_string(),
             provider_id: "provider".to_string(),
             model: "model".to_string(),
+            connection_id: None,
             messages: vec![
                 test_chat_message("msg_user_1", "user", "make an image", 1),
                 ChatMessage {
@@ -3639,6 +3652,7 @@ fn build_chat_api_messages_sanitizes_image_payloads_in_replayed_history() {
                     group_id: None,
                     provider_id: None,
                     model: None,
+                    connection_id: None,
                     timestamp: 2,
                     degraded: None,
                 },
@@ -3745,6 +3759,7 @@ fn test_conversation_with_messages(messages: Vec<ChatMessage>) -> Conversation {
         title: "test".to_string(),
         provider_id: "openai".to_string(),
         model: "gpt-4o".to_string(),
+        connection_id: None,
         messages,
         active_skill_id: None,
         assistant_id: None,
@@ -4154,6 +4169,7 @@ fn resolve_reply_arms_dedups_filters_and_caps() {
     let one = vec![ModelRef {
         provider_id: "openai".to_string(),
         model: "gpt-4o".to_string(),
+        connection_id: None,
     }];
     assert_eq!(resolve_reply_arms(&settings, &one).unwrap().len(), 1);
 
@@ -4162,26 +4178,30 @@ fn resolve_reply_arms_dedups_filters_and_caps() {
         ModelRef {
             provider_id: "openai".to_string(),
             model: "gpt-4o".to_string(),
+            connection_id: None,
         },
         ModelRef {
             provider_id: "openai".to_string(),
             model: "gpt-4o".to_string(),
+            connection_id: None,
         }, // dup
         ModelRef {
             provider_id: "anthropic".to_string(),
             model: "claude-3".to_string(),
+            connection_id: None,
         },
         ModelRef {
             provider_id: "ghost".to_string(),
             model: "y".to_string(),
+            connection_id: None,
         }, // unknown provider
     ];
     let arms = resolve_reply_arms(&settings, &many).unwrap();
     assert_eq!(
         arms,
         vec![
-            ("openai".to_string(), "gpt-4o".to_string()),
-            ("anthropic".to_string(), "claude-3".to_string()),
+            ("openai".to_string(), "gpt-4o".to_string(), None),
+            ("anthropic".to_string(), "claude-3".to_string(), None),
         ]
     );
 
@@ -4190,19 +4210,39 @@ fn resolve_reply_arms_dedups_filters_and_caps() {
         ModelRef {
             provider_id: "openai".to_string(),
             model: "gpt-4o".to_string(),
+            connection_id: None,
         },
         ModelRef {
             provider_id: "".to_string(),
             model: "x".to_string(),
+            connection_id: None,
         },
     ];
     assert_eq!(resolve_reply_arms(&settings, &with_empty).unwrap().len(), 1);
+
+    let explicit_sources = vec![
+        ModelRef {
+            provider_id: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            connection_id: Some("connection-a".to_string()),
+        },
+        ModelRef {
+            provider_id: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            connection_id: Some("connection-b".to_string()),
+        },
+    ];
+    let explicit_arms = resolve_reply_arms(&settings, &explicit_sources).unwrap();
+    assert_eq!(explicit_arms.len(), 2);
+    assert_eq!(explicit_arms[0].2.as_deref(), Some("connection-a"));
+    assert_eq!(explicit_arms[1].2.as_deref(), Some("connection-b"));
 
     // 超上限 → Err。
     let over: Vec<ModelRef> = (0..(MAX_REPLY_MODELS + 1))
         .map(|i| ModelRef {
             provider_id: "openai".to_string(),
             model: format!("m{i}"),
+            connection_id: None,
         })
         .collect();
     assert!(resolve_reply_arms(&settings, &over).is_err());
@@ -4248,6 +4288,7 @@ fn build_assistant_message_records_group_meta_only_when_provided() {
             "grp_1".to_string(),
             "anthropic".to_string(),
             "claude-3".to_string(),
+            None,
         )),
     );
     assert_eq!(arm.group_id.as_deref(), Some("grp_1"));

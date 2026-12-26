@@ -178,6 +178,28 @@ pub(super) fn prepare_reply_with_model(
     model: &str,
     preferred_group_id: Option<&str>,
 ) -> Result<ReplyWithModelPrep, String> {
+    prepare_reply_with_model_for_connection(
+        conversation,
+        message_id,
+        provider_id,
+        model,
+        None,
+        None,
+        preferred_group_id,
+    )
+}
+
+/// 与旧入口相同的换模型校验，但允许调用方明确指定同一供应商下的连接。
+/// `connection_id` 只影响路由身份；缺省值继续沿用旧版 provider/model 去重规则。
+pub(super) fn prepare_reply_with_model_for_connection(
+    conversation: &Conversation,
+    message_id: &str,
+    provider_id: &str,
+    model: &str,
+    connection_id: Option<&str>,
+    legacy_connection_id: Option<&str>,
+    preferred_group_id: Option<&str>,
+) -> Result<ReplyWithModelPrep, String> {
     if conversation.agent_runtime.is_external() {
         return Err("换模型回答仅支持 Kivio Agent 和 Kivio Chat".to_string());
     }
@@ -202,12 +224,23 @@ pub(super) fn prepare_reply_with_model(
             "同一问题最多同时保留 {MAX_REPLY_MODELS} 个模型回答"
         ));
     }
-    let occupied: Vec<(String, String)> = siblings
-        .iter()
-        .map(|message| assistant_arm_key(message, &conversation.provider_id, &conversation.model))
-        .collect();
-    if occupied.iter().any(|(existing_provider, existing_model)| {
-        existing_provider == provider_id && existing_model == model
+    let requested_connection = connection_id.map(str::trim).filter(|id| !id.is_empty());
+    let options = super::reply::ReplyOptions::default();
+    let main_connection = options
+        .selection(conversation)
+        .connection_id
+        .or(legacy_connection_id);
+    if siblings.iter().any(|message| {
+        let (existing_provider, existing_model) =
+            assistant_arm_key(message, &conversation.provider_id, &conversation.model);
+        let source = message.connection_id.as_deref().or_else(|| {
+            (existing_provider == conversation.provider_id && existing_model == conversation.model)
+                .then_some(main_connection)
+                .flatten()
+        });
+        existing_provider == provider_id
+            && existing_model == model
+            && (requested_connection.is_none() || requested_connection == source)
     }) {
         return Err("该模型已经回答过此问题".to_string());
     }
@@ -1149,6 +1182,7 @@ pub(crate) async fn fork_conversation_snapshot(
             title,
             provider_id: source.provider_id.clone(),
             model: source.model.clone(),
+            connection_id: source.connection_id.clone(),
             messages,
             agent_runtime: source.agent_runtime.clone(),
             active_skill_id: source.active_skill_id.clone(),
@@ -1901,6 +1935,7 @@ pub(crate) async fn chat_update_conversation(
     set_id: Option<String>,
     provider_id: Option<String>,
     model: Option<String>,
+    connection_id: Option<String>,
     active_skill_id: Option<String>,
     assistant_id: Option<String>,
     knowledge_base_ids: Option<Vec<String>>,
@@ -1911,13 +1946,18 @@ pub(crate) async fn chat_update_conversation(
     web_search_mode: Option<String>,
     reply_models: Option<Vec<crate::chat::ModelRef>>,
 ) -> Result<serde_json::Value, String> {
-    if provider_id.is_some() || model.is_some() || thinking_level.is_some() {
+    if provider_id.is_some()
+        || model.is_some()
+        || connection_id.is_some()
+        || thinking_level.is_some()
+    {
         crate::bots::apply_runtime_before_topic_edit(&app, &conversation_id).await?;
     }
     let pauses_goal = project_id.is_some()
         || set_id.is_some()
         || provider_id.is_some()
         || model.is_some()
+        || connection_id.is_some()
         || additional_directories.is_some()
         || reply_models.is_some();
     let mut switch_reservation = None;
@@ -2014,12 +2054,40 @@ pub(crate) async fn chat_update_conversation(
                 .is_some_and(|id| id != &conversation.provider_id)
                 || model
                     .as_ref()
-                    .is_some_and(|model| model != &conversation.model);
+                    .is_some_and(|model| model != &conversation.model)
+                || connection_id
+                    .as_ref()
+                    .is_some_and(|id| conversation.connection_id.as_deref() != Some(id));
+            if let Some(connection_id) = connection_id.as_deref().filter(|id| !id.trim().is_empty())
+            {
+                let provider_id = provider_id
+                    .as_deref()
+                    .unwrap_or(conversation.provider_id.as_str());
+                let model = model.as_deref().unwrap_or(conversation.model.as_str());
+                let settings = state.settings_read();
+                let provider = settings
+                    .get_provider(provider_id.trim())
+                    .ok_or_else(|| "Chat provider not found".to_string())?;
+                if provider
+                    .connection_for_model_id(model, connection_id)
+                    .is_none()
+                {
+                    return Err(
+                        "Chat provider connection not found, disabled, or model unavailable".into(),
+                    );
+                }
+            }
             if let Some(provider_id) = provider_id {
                 conversation.provider_id = provider_id;
             }
             if let Some(model) = model {
                 conversation.model = model;
+            }
+            if let Some(connection_id) = connection_id {
+                let trimmed = connection_id.trim();
+                conversation.connection_id = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            } else if model_changed {
+                conversation.connection_id = None;
             }
             if model_changed && !conversation.agent_runtime.is_external() {
                 super::context::invalidate_context_measurement(&state, conversation);
@@ -2120,9 +2188,20 @@ pub(crate) async fn chat_update_conversation(
                         if provider_id.is_empty() || model.is_empty() {
                             return None;
                         }
-                        let key = format!("{provider_id}\u{0}{model}");
+                        let connection_id = m
+                            .connection_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or_default();
+                        let key = format!("{provider_id}\u{0}{model}\u{0}{connection_id}");
                         if seen.insert(key) {
-                            Some(crate::chat::ModelRef { provider_id, model })
+                            Some(crate::chat::ModelRef {
+                                provider_id,
+                                model,
+                                connection_id: (!connection_id.is_empty())
+                                    .then(|| connection_id.to_string()),
+                            })
                         } else {
                             None
                         }
@@ -2519,6 +2598,7 @@ pub(crate) async fn chat_reply_with_model(
     message_id: String,
     provider_id: String,
     model: String,
+    connection_id: Option<String>,
     group_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     crate::chat::draft_journal::ensure_run_can_start(&app, &conversation_id)?;
@@ -2533,11 +2613,19 @@ pub(crate) async fn chat_reply_with_model(
 
     let repository = crate::chat::repository::repository(&app);
     let mut conversation = crate::bots::load_conversation_for_turn(&app, &conversation_id).await?;
-    let prep = match prepare_reply_with_model(
+    // 仅给缺少来源的旧回答补身份；前置校验和写回校验使用同一份目录结果。
+    let legacy_connection_id = state
+        .settings_read()
+        .get_provider(provider_id.trim())
+        .and_then(|p| p.legacy_chat_connection_id(&model))
+        .map(str::to_owned);
+    let prep = match prepare_reply_with_model_for_connection(
         &conversation,
         &message_id,
         &provider_id,
         &model,
+        connection_id.as_deref(),
+        legacy_connection_id.as_deref(),
         group_id.as_deref(),
     ) {
         Ok(prep) => prep,
@@ -2550,11 +2638,19 @@ pub(crate) async fn chat_reply_with_model(
     };
     {
         let settings = state.settings_read();
-        if settings.get_provider(provider_id.trim()).is_none() {
+        let Some(provider) = settings.get_provider(provider_id.trim()) else {
             return Ok(serde_json::json!({
                 "success": false,
                 "error": "Chat provider not found",
             }));
+        };
+        if let Some(connection_id) = connection_id.as_deref() {
+            if provider.connection_by_id(connection_id).is_none() {
+                return Ok(serde_json::json!({
+                    "success": false,
+                    "error": "Chat provider connection not found or disabled",
+                }));
+            }
         }
     }
 
@@ -2623,13 +2719,18 @@ pub(crate) async fn chat_reply_with_model(
     };
     arm_conversation.builtin_history = prefix;
 
-    let arm = ReplyArm::new(
+    let arm = ReplyArm::new_with_connection(
         prep.group_id.clone(),
         prep.group_size,
         1,
         prep.arm_index,
         provider_id.trim().to_string(),
         model.trim().to_string(),
+        connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
     );
     let _arm_guard = arm.register(&app, &arm_conversation)?;
     let _preview_streak = super::reply::PreviewStreakGuard::begin(&conversation_id);
@@ -2709,11 +2810,13 @@ pub(crate) async fn chat_reply_with_model(
             if let Some(branch_id) = source_branch_id.as_deref() {
                 super::messages::validate_reply_history_branch(latest, branch_id)?;
             }
-            let prep = prepare_reply_with_model(
+            let prep = prepare_reply_with_model_for_connection(
                 latest,
                 &message_id,
                 &provider_id,
                 &model,
+                connection_id.as_deref(),
+                legacy_connection_id.as_deref(),
                 Some(&group_id_for_apply),
             )?;
             let compaction = if let Some(history) = history {

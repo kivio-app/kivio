@@ -1477,12 +1477,7 @@ pub(crate) fn search_knowledge<'a>(
         } else {
             (1.0, 0.0)
         };
-        let rerank = (!kbcfg.rerank_provider_id.trim().is_empty()
-            && !kbcfg.rerank_model.trim().is_empty())
-        .then(|| kb::retrieval::RerankConfig {
-            provider_id: kbcfg.rerank_provider_id.clone(),
-            model: kbcfg.rerank_model.clone(),
-        });
+        let rerank = kb::retrieval::rerank_config(kbcfg);
         // Over-fetch the candidate pool (independently configurable, D4) so
         // fusion/rerank see beyond the final context size.
         let candidate_k = kbcfg.candidate_k_clamped();

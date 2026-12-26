@@ -1,7 +1,12 @@
 use super::{antigravity, header_pairs, http, now, resolve_provider, KIMI_BASE};
-use kivio_host_core::settings::ModelProvider;
+use kivio_host_core::settings::{ModelProvider, ProviderProxyMode};
 use serde::Serialize;
 use serde_json::Value;
+use std::time::Duration;
+
+mod sub2api;
+
+const USAGE_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,8 +17,10 @@ pub struct UsageWindow {
     limit: Option<f64>,
     resets_at: Option<i64>,
     reset_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<&'static str>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountUsage {
     plan: Option<String>,
@@ -21,6 +28,67 @@ pub struct AccountUsage {
     fetched_at: i64,
     /// Prepaid account money, for API keys that report a balance instead of plan windows.
     balances: Vec<Balance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<UsageStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<UsageScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_status: Option<AccountStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_usage: Option<KeyUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum UsageStatus {
+    Unsupported,
+    Unconfigured,
+    Unauthorized,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum UsageScope {
+    Key,
+    Subscription,
+    Wallet,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AccountStatus {
+    Expired,
+    Exhausted,
+    Disabled,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    today_cost: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_cost: Option<f64>,
+    unit: &'static str,
+}
+
+impl AccountUsage {
+    /// 连接不存在、已禁用或没有可用于查询的凭据。
+    pub fn unconfigured() -> Self {
+        Self::with_status(UsageStatus::Unconfigured)
+    }
+
+    fn with_status(status: UsageStatus) -> Self {
+        Self {
+            fetched_at: now(),
+            status: Some(status),
+            ..Self::default()
+        }
+    }
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +143,7 @@ fn kimi_window(v: &Value, label: String, fetched: i64) -> Option<UsageWindow> {
         limit,
         resets_at: reset(v, fetched),
         reset_hint: None,
+        unit: None,
     })
 }
 fn parse_usage(kind: &str, value: &Value, fetched: i64) -> AccountUsage {
@@ -135,6 +204,7 @@ fn parse_usage(kind: &str, value: &Value, fetched: i64) -> AccountUsage {
                     limit: None,
                     resets_at: reset(row, fetched),
                     reset_hint: None,
+                    unit: None,
                 });
             }
         }
@@ -143,7 +213,7 @@ fn parse_usage(kind: &str, value: &Value, fetched: i64) -> AccountUsage {
         plan: value["plan_type"].as_str().map(str::to_owned),
         windows,
         fetched_at: fetched,
-        balances: Vec::new(),
+        ..AccountUsage::default()
     }
 }
 
@@ -178,6 +248,7 @@ fn antigravity_windows(value: &Value, fetched: i64) -> Vec<UsageWindow> {
             limit: None,
             resets_at: reset(bucket, fetched).or_else(|| reset(remaining, fetched)),
             reset_hint: bucket["description"].as_str().map(str::to_owned),
+            unit: None,
         });
     };
     if let Some(groups) = value["groups"].as_array() {
@@ -255,6 +326,7 @@ fn glm_window(item: &Value, label: String, fetched: i64) -> UsageWindow {
             })
             .filter(|t| *t > fetched),
         reset_hint: None,
+        unit: None,
     }
 }
 
@@ -297,7 +369,7 @@ fn parse_glm_usage(data: &Value, fetched: i64) -> AccountUsage {
         plan,
         windows,
         fetched_at: fetched,
-        balances: Vec::new(),
+        ..AccountUsage::default()
     }
 }
 
@@ -333,6 +405,7 @@ fn parse_opencode_go_usage(value: &Value, fetched: i64) -> AccountUsage {
             limit: None,
             resets_at: reset(row, fetched),
             reset_hint: None,
+            unit: None,
         }
     })
     .collect();
@@ -340,7 +413,7 @@ fn parse_opencode_go_usage(value: &Value, fetched: i64) -> AccountUsage {
         plan: None,
         windows,
         fetched_at: fetched,
-        balances: Vec::new(),
+        ..AccountUsage::default()
     }
 }
 
@@ -414,6 +487,7 @@ fn parse_minimax_usage(value: &Value, fetched: i64) -> AccountUsage {
                 limit: None,
                 resets_at: end.filter(|t| *t > fetched),
                 reset_hint: None,
+                unit: None,
             };
             if general {
                 windows.push(row)
@@ -427,7 +501,7 @@ fn parse_minimax_usage(value: &Value, fetched: i64) -> AccountUsage {
         plan: None,
         windows,
         fetched_at: fetched,
-        balances: Vec::new(),
+        ..AccountUsage::default()
     }
 }
 
@@ -482,6 +556,7 @@ fn parse_balance(vendor: Vendor, value: &Value, fetched: i64) -> AccountUsage {
         windows: Vec::new(),
         fetched_at: fetched,
         balances,
+        ..AccountUsage::default()
     }
 }
 
@@ -500,6 +575,14 @@ enum Vendor {
 
 /// Keep in step with `apiKeyUsageKind` in `src/settings/providerAccountUsage.ts`.
 fn api_key_vendor(base_url: &str) -> Option<(Vendor, String)> {
+    let url = url::Url::parse(base_url.trim()).ok()?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
     if let Some(url) = glm_coding_plan_quota_url(base_url) {
         return Some((Vendor::Glm, url.into()));
     }
@@ -508,10 +591,6 @@ fn api_key_vendor(base_url: &str) -> Option<(Vendor, String)> {
             Vendor::OpenCodeGo,
             "https://opencode.ai/inference/go/v1/usage".into(),
         ));
-    }
-    let url = url::Url::parse(base_url.trim()).ok()?;
-    if url.scheme() != "https" {
-        return None;
     }
     let host = url.host_str()?;
     let vendor = match host {
@@ -537,30 +616,19 @@ fn api_key_vendor(base_url: &str) -> Option<(Vendor, String)> {
     Some((vendor, endpoint))
 }
 
-fn vendor_message(value: &Value) -> Option<&str> {
-    [
-        &value["error"]["message"],
-        &value["base_resp"]["status_msg"],
-        &value["msg"],
-        &value["message"],
-    ]
-    .into_iter()
-    .find_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
-}
-
-async fn api_key_usage(provider: &ModelProvider) -> Result<AccountUsage, String> {
-    let (vendor, url) = api_key_vendor(&provider.base_url)
-        .ok_or("This provider does not expose account usage here")?;
-    let key = provider
-        .preferred_api_key()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .ok_or("API key missing")?;
-    // MiniMax pay-as-you-go keys (`sk-api-`) share the plan's base URL but carry no plan windows.
+async fn api_key_usage(
+    base_url: &str,
+    key: &str,
+    proxy_mode: ProviderProxyMode,
+) -> Result<AccountUsage, String> {
+    let Some((vendor, url)) = api_key_vendor(base_url) else {
+        return Ok(AccountUsage::with_status(UsageStatus::Unsupported));
+    };
+    // MiniMax 的按量 Key 共用套餐地址，但没有 Token Plan 窗口。
     if vendor == Vendor::MiniMax && key.starts_with("sk-api-") {
-        return Err("This provider does not expose account usage here".into());
+        return Ok(AccountUsage::with_status(UsageStatus::Unsupported));
     }
-    let mut request = http(provider.request.proxy_mode)?
+    let mut request = http(proxy_mode)?
         .get(&url)
         .header("Accept", "application/json");
     request = match vendor {
@@ -578,19 +646,22 @@ async fn api_key_usage(provider: &ModelProvider) -> Result<AccountUsage, String>
         .await
         .map_err(|_| "Usage request failed; check your connection or proxy")?;
     let status = response.status();
-    let value: Value = response.json().await.unwrap_or(Value::Null);
-    let fail = |value: &Value| match vendor_message(value) {
-        Some(message) => format!("Usage request failed: {message}"),
-        None => format!("Usage request failed (HTTP {})", status.as_u16()),
-    };
-    if !status.is_success() {
-        return Err(fail(&value));
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Ok(AccountUsage::with_status(UsageStatus::Unauthorized));
     }
+    if !status.is_success() {
+        return Err(format!("Usage request failed (HTTP {})", status.as_u16()));
+    }
+    // 供应商错误正文和传输错误可能回显凭据，前端只接收固定错误文案或 HTTP 状态。
+    let value: Value = response
+        .json()
+        .await
+        .map_err(|_| "Invalid usage response")?;
     let fetched = now();
     match vendor {
         Vendor::Glm => {
             if value["success"].as_bool() == Some(false) || !value["data"].is_object() {
-                return Err(fail(&value));
+                return Err("Provider rejected the usage request".into());
             }
             Ok(parse_glm_usage(&value["data"], fetched))
         }
@@ -601,7 +672,7 @@ async fn api_key_usage(provider: &ModelProvider) -> Result<AccountUsage, String>
         Vendor::MiniMax => match number(&value["base_resp"]["status_code"]) {
             Some(code) if code == 0.0 => Ok(parse_minimax_usage(&value, fetched)),
             // MiniMax answers 200 with the refusal in base_resp; a key without a plan lands here too.
-            Some(_) => Err(fail(&value)),
+            Some(_) => Err("Provider rejected the usage request".into()),
             None => Err("Invalid usage response".into()),
         },
         Vendor::Moonshot(_) | Vendor::SiliconFlow(_) if value["data"].is_object() => {
@@ -614,28 +685,114 @@ async fn api_key_usage(provider: &ModelProvider) -> Result<AccountUsage, String>
     }
 }
 
-/// Account quota for OAuth sessions and API-key plans that publish a quota endpoint.
+/// 兼容原账户用量入口，由同一实现处理默认连接和显式连接。
 pub async fn provider_oauth_usage(provider: ModelProvider) -> Result<AccountUsage, String> {
-    if provider.request.oauth.is_none() {
-        return api_key_usage(&provider).await;
+    provider_connection_usage(provider, None).await
+}
+
+/// 编辑中的配置只沿用既有官方用量接口；自定义端点探测要求从设置中重新读取。
+pub async fn provider_connection_usage(
+    provider: ModelProvider,
+    connection_id: Option<&str>,
+) -> Result<AccountUsage, String> {
+    query_connection_usage(&provider, connection_id, false).await
+}
+
+/// 宿主从持久设置读取供应商后调用。失效的显式连接不会改用其它 Key。
+pub async fn provider_saved_connection_usage(
+    provider: ModelProvider,
+    connection_id: Option<&str>,
+) -> Result<AccountUsage, String> {
+    query_connection_usage(&provider, connection_id, true).await
+}
+
+async fn query_connection_usage(
+    provider: &ModelProvider,
+    connection_id: Option<&str>,
+    saved: bool,
+) -> Result<AccountUsage, String> {
+    tokio::time::timeout(
+        USAGE_TIMEOUT,
+        connection_usage(provider, connection_id, saved),
+    )
+    .await
+    .map_err(|_| "Usage request timed out")?
+}
+
+async fn connection_usage(
+    provider: &ModelProvider,
+    connection_id: Option<&str>,
+    saved: bool,
+) -> Result<AccountUsage, String> {
+    if !provider.enabled {
+        return Ok(AccountUsage::unconfigured());
     }
-    let kind = provider
-        .request
-        .oauth
-        .as_ref()
-        .ok_or("OAuth account required")?
-        .provider
-        .clone();
-    if kind == "antigravity" {
-        let resolved = resolve_provider(&provider).await?;
-        return antigravity_usage(&resolved).await;
-    }
-    let url = match kind.as_str() {
-        "kimi" => format!("{KIMI_BASE}/usages"),
-        "codex" => "https://chatgpt.com/backend-api/wham/usage".into(),
-        _ => return Err("This provider does not expose account usage here".into()),
+    let connection = match connection_id {
+        Some(id) => match provider.connection_by_id(id) {
+            Some(connection) => Some(connection),
+            None => return Ok(AccountUsage::unconfigured()),
+        },
+        None => provider
+            .connections
+            .iter()
+            .find(|connection| connection.enabled && !connection.api_key.trim().is_empty()),
     };
-    let resolved = resolve_provider(&provider).await?;
+    if provider.request.oauth.is_none() {
+        let (base_url, key, legacy_gateway) = if let Some(connection) = connection {
+            let key = connection.api_key.trim();
+            if key.is_empty() {
+                return Ok(AccountUsage::unconfigured());
+            }
+            let base_url = connection
+                .base_url
+                .as_deref()
+                .filter(|url| !url.trim().is_empty())
+                .unwrap_or(&provider.base_url);
+            (
+                base_url,
+                key,
+                connection.usage_provider.as_deref() == Some("sub2api"),
+            )
+        } else if provider.connections.is_empty() {
+            let Some(key) = provider.preferred_api_key() else {
+                return Ok(AccountUsage::unconfigured());
+            };
+            (provider.base_url.as_str(), key, false)
+        } else {
+            return Ok(AccountUsage::unconfigured());
+        };
+        let proxy_mode = provider.request.proxy_mode;
+        if saved && (legacy_gateway || api_key_vendor(base_url).is_none()) {
+            return sub2api::fetch(base_url, key, proxy_mode, legacy_gateway).await;
+        }
+        return api_key_usage(base_url, key, proxy_mode).await;
+    }
+    oauth_usage(provider).await
+}
+
+async fn oauth_usage(provider: &ModelProvider) -> Result<AccountUsage, String> {
+    let Some(auth) = &provider.request.oauth else {
+        return Ok(AccountUsage::unconfigured());
+    };
+    if auth.credential_id.as_deref().is_none_or(str::is_empty) || auth.requires_reauthorization {
+        return Ok(AccountUsage::unconfigured());
+    }
+    let kind = auth.provider.as_str();
+    if !matches!(kind, "antigravity" | "kimi" | "codex") {
+        return Ok(AccountUsage::with_status(UsageStatus::Unsupported));
+    }
+    let resolved = resolve_provider(provider)
+        .await
+        .map_err(|_| "Usage authorization could not be prepared")?;
+    let url = match kind {
+        "antigravity" => {
+            return antigravity_usage(&resolved)
+                .await
+                .map_err(|_| "Usage request failed; check your connection or authorization".into())
+        }
+        "kimi" => format!("{KIMI_BASE}/usages"),
+        _ => "https://chatgpt.com/backend-api/wham/usage".into(),
+    };
     let client = http(provider.request.proxy_mode)?;
     let mut request = client
         .get(url)
@@ -648,17 +805,18 @@ pub async fn provider_oauth_usage(provider: ModelProvider) -> Result<AccountUsag
         .send()
         .await
         .map_err(|_| "Usage request failed; check your connection or proxy")?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "Usage request failed (HTTP {})",
-            response.status().as_u16()
-        ));
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Ok(AccountUsage::with_status(UsageStatus::Unauthorized));
+    }
+    if !status.is_success() {
+        return Err(format!("Usage request failed (HTTP {})", status.as_u16()));
     }
     let value: Value = response
         .json()
         .await
         .map_err(|_| "Invalid usage response")?;
-    Ok(parse_usage(&kind, &value, now()))
+    Ok(parse_usage(kind, &value, now()))
 }
 
 #[cfg(test)]

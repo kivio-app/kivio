@@ -19,6 +19,7 @@ pub(super) async fn complete_direct_image_generation_reply(
     state: &State<'_, AppState>,
     settings: &Settings,
     provider: &ModelProvider,
+    model: &str,
     conversation: &mut Conversation,
     title_from_first_user: Option<&str>,
     last_user_api_content: Option<&str>,
@@ -48,12 +49,11 @@ pub(super) async fn complete_direct_image_generation_reply(
         Some(&plain_text_segment(1000, DIRECT_IMAGE_GENERATION_PENDING)),
     );
 
-    let model = conversation.model.clone();
     let result = tokio::select! {
         result = crate::chat::image_generation::generate_image_with_provider(
             state.inner(),
             provider,
-            &model,
+            model,
             &arguments,
             &input_images,
             retry_attempts,
@@ -101,6 +101,11 @@ pub(super) async fn complete_direct_image_generation_reply(
                 state,
                 settings,
                 conversation,
+                Some(crate::settings::SessionModel {
+                    provider_id: &provider.id,
+                    model,
+                    connection_id: provider.connections.first().map(|c| c.id.as_str()),
+                }),
                 assistant_message_id,
                 content.clone(),
                 None,

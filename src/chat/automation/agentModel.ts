@@ -19,6 +19,7 @@ export interface NormalizedAgent {
   externalModel: string | null
   providerId: string | null
   model: string | null
+  connectionId: string | null
   toolIds: string[]
   skillIds: string[]
 }
@@ -58,6 +59,7 @@ export function normalizeAgent(data?: AgentData | null): NormalizedAgent {
     externalModel: concreteCliModelId(data?.externalModel),
     providerId: data?.providerId?.trim() || null,
     model: data?.model?.trim() || null,
+    connectionId: data?.connectionId?.trim() || null,
     toolIds: idList(data?.toolIds),
     skillIds,
   }
@@ -75,6 +77,7 @@ export function toAgentData(agent: NormalizedAgent): AgentData {
     externalModel: external ? agent.externalModel : null,
     providerId: external || bot ? null : agent.providerId,
     model: external || bot ? null : agent.model,
+    connectionId: external || bot ? null : agent.connectionId,
     toolIds: agent.toolIds,
     skillIds: agent.skillIds,
   }
@@ -99,6 +102,7 @@ export function withRuntimeKind(
       runtimeKind,
       providerId: null,
       model: null,
+      connectionId: null,
       externalAgentId: null,
       externalModel: null,
     }
@@ -111,6 +115,7 @@ export function withRuntimeKind(
       botId: null,
       providerId: null,
       model: null,
+      connectionId: null,
     }
   }
   return {
@@ -227,7 +232,8 @@ function hasInlineAgentConfig(agent: NormalizedAgent): boolean {
     || agent.botId
     || agent.externalAgentId
     || agent.providerId
-    || agent.model,
+    || agent.model
+    || agent.connectionId,
   )
 }
 
@@ -272,6 +278,7 @@ export function explodeInlineAgents(
       externalModel: agent.externalModel,
       providerId: agent.providerId,
       model: agent.model,
+      connectionId: agent.connectionId,
       toolIds: [],
       skillIds: [],
     }), runtimeLabel)

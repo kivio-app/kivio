@@ -373,31 +373,33 @@ pub fn image_generation_model_for_session(
     settings: &kivio_host_core::settings::Settings,
     session: Option<kivio_host_core::settings::SessionModel<'_>>,
 ) -> Option<(String, String)> {
-    if !settings
-        .default_models
-        .image_generation
-        .provider_id
-        .trim()
-        .is_empty()
-        && !settings
-            .default_models
-            .image_generation
-            .model
-            .trim()
-            .is_empty()
-    {
-        return Some((
-            settings.default_models.image_generation.provider_id.clone(),
-            settings.default_models.image_generation.model.clone(),
-        ));
+    image_generation_selection_for_session(settings, session).map(|selection| selection.pair())
+}
+
+pub fn image_generation_selection_for_session(
+    settings: &kivio_host_core::settings::Settings,
+    session: Option<kivio_host_core::settings::SessionModel<'_>>,
+) -> Option<kivio_host_core::settings::ModelSelection> {
+    if let Some(selection) = settings.image_generation_selection() {
+        if let Some(id) = selection.connection_id.as_deref() {
+            let provider = settings.get_provider(&selection.provider_id)?;
+            provider.connection_for_model_id(&selection.model, id)?;
+        }
+        return Some(selection);
     }
     let session = session.filter(|session| session.is_set())?;
     let provider = settings.get_provider(session.provider_id)?;
-    if model_can_generate_images_directly(provider, session.model) {
-        Some((session.provider_id.to_string(), session.model.to_string()))
-    } else {
-        None
+    if let Some(id) = session.connection_id {
+        provider.connection_for_model_id(session.model, id)?;
     }
+    let routed = provider.resolve_connection_for_model_id(session.model, session.connection_id);
+    model_can_generate_images_directly(&routed, session.model).then(|| {
+        kivio_host_core::settings::ModelSelection {
+            provider_id: session.provider_id.to_owned(),
+            model: session.model.to_owned(),
+            connection_id: session.connection_id.map(str::to_owned),
+        }
+    })
 }
 
 fn image_generation_model_name_heuristic(provider: &ModelProvider, model: &str) -> Option<bool> {
@@ -1030,6 +1032,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         }
     }
 

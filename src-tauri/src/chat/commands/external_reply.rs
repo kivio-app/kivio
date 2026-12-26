@@ -17,7 +17,7 @@ use crate::external_agents::run::{
     execute_turn, is_cancellation, ExternalCliTurnOutcome, ExternalTurnOutput,
 };
 use crate::external_agents::session::live::{SessionLease, PROCESS_CONVERSATION};
-use crate::settings::Settings;
+use crate::settings::{SessionModel, Settings};
 use crate::state::AppState;
 
 /// The visible history before the request being sent (everything before the last user message).
@@ -98,13 +98,33 @@ impl<'a> ExternalRun<'a> {
         &self,
         app: &AppHandle,
         conversation: &Conversation,
+        model_override: Option<&str>,
     ) -> Result<String, String> {
         let mut slot = self.protocol.lock();
         if let Some((message_id, _)) = slot.as_ref() {
             return Ok(message_id.clone());
         }
         let message_id = format!("msg_{}", Uuid::new_v4());
-        let guard = self.reply.register_single(app, conversation, &message_id)?;
+        let runtime = &conversation.agent_runtime;
+        let guard = if let Some(id) = runtime.external_agent_id.as_deref() {
+            let provider_id = format!("cli:{id}");
+            let model = model_override
+                .or(runtime.external_model.as_deref())
+                .filter(|model| *model != "default")
+                .unwrap_or_default();
+            self.reply.register_single_with_model(
+                app,
+                conversation,
+                &message_id,
+                Some(SessionModel {
+                    provider_id: &provider_id,
+                    model,
+                    connection_id: None,
+                }),
+            )?
+        } else {
+            self.reply.register_single(app, conversation, &message_id)?
+        };
         *slot = Some((message_id.clone(), guard));
         Ok(message_id)
     }
@@ -133,7 +153,7 @@ impl<'a> ExternalRun<'a> {
         conversation: &Conversation,
         cwd: Option<&Path>,
     ) -> Result<ExternalReplyStream, String> {
-        let message_id = self.stage_protocol(app, conversation)?;
+        let message_id = self.stage_protocol(app, conversation, None)?;
         let baseline = cwd.and_then(|cwd| {
             crate::chat::turn_diff::spawn_baseline(
                 &conversation.id,
@@ -282,7 +302,7 @@ pub(crate) async fn run_external_cli_reply_in(
         .await?;
     let cancellation = lease.cancel_on_drop();
     crate::chat::draft_journal::ensure_run_can_start(app, &conversation.id)?;
-    turn.stage_protocol(app, conversation)?;
+    turn.stage_protocol(app, conversation, model_override)?;
     let conversation_id = conversation.id.clone();
     let request_user_id = (entry == AgentRunEntry::Send
         && !is_cli_slash_input(latest_user_message))
@@ -427,6 +447,7 @@ async fn commit_external_reply(
         state,
         settings,
         conversation,
+        None,
         message_id,
         content,
         (!reasoning.is_empty()).then_some(reasoning),
@@ -570,6 +591,48 @@ mod tests {
             "created_at":1,"updated_at":1,"messages":[],"revision":1
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn interrupted_cli_journal_uses_the_requested_runtime_model() {
+        use kivio_chat_core::stream_journal::{pending_paths, read};
+
+        crate::host_wiring::install_all_hosts();
+        for (model_override, expected) in [
+            (Some("scheduled-model"), Some("scheduled-model")),
+            (None, Some("configured-model")),
+            (Some("default"), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_path_buf();
+            let app = crate::host::AppHandle::new(root.clone());
+            app.manage(crate::state::test_app_state());
+            let state = app.state::<AppState>();
+            let mut chat = conversation();
+            chat.connection_id = Some("builtin-connection".into());
+            chat.agent_runtime.kind = crate::chat::types::AgentRuntimeKind::External;
+            chat.agent_runtime.external_agent_id = Some("codex".into());
+            chat.agent_runtime.external_model = Some("configured-model".into());
+            chat.messages.push(
+                serde_json::from_value(json!({
+                    "id":"msg_user", "role":"user", "content":"question", "timestamp":1
+                }))
+                .unwrap(),
+            );
+            let reply = turn(&state, &chat.id);
+            reply.stage_protocol(&app, &chat, model_override).unwrap();
+            chat.agent_runtime.external_model = Some("changed-after-start".into());
+            let (_, journal_path) = pending_paths(&root).unwrap().pop().unwrap();
+            assert!(read(&chat.id, &journal_path)
+                .unwrap()
+                .merge(&mut chat)
+                .unwrap());
+            let recovered = chat.messages.last().unwrap();
+            assert_eq!(recovered.provider_id.as_deref(), Some("cli:codex"));
+            assert_eq!(recovered.model.as_deref(), expected);
+            assert!(recovered.connection_id.is_none());
+            assert_eq!(recovered.stream_outcome.as_deref(), Some("interrupted"));
+        }
     }
 
     #[test]

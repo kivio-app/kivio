@@ -99,7 +99,7 @@ import { hasActiveEscapeOverlay } from '../components/escapeStack'
 import { confirmDialog } from '../components/dialogQueue'
 import { ThemeTab } from './tabs/ThemeTab'
 import type { ThemeDefinition } from '../theme/types'
-import { resolveModelInfo } from '../data/modelMatching'
+import { providerConnectionLabel, providerSourceModelInfo } from '../data/modelCatalog'
 import { loadLastModel, resolvePreferredChatModel } from '../data/chatModelPreference'
 import { useWindowInteractionFocus } from '../api/windowFocus'
 import { UI_FONT_PX_MIN, UI_FONT_PX_MAX } from './uiFont'
@@ -157,26 +157,24 @@ export interface SettingsShellHandle {
 /** 快捷键作用域。原本是组件体内的局部 type，抽 HotkeysTab 后需要跨模块共享，提到模块作用域。 */
 export type { HotkeyScopeKey } from './useSettingsHotkeyRecorder'
 
-function resolveEffectiveChatModel(settings: SettingsData): { provider?: ModelProvider, model: string } {
+function resolveEffectiveChatMaxOutput(settings: SettingsData, fallbackTokens: number) {
   const selected = resolvePreferredChatModel({
     providers: settings.providers,
     last: loadLastModel(),
     storedChat: settings.defaultModels.chat,
     legacyChat: { providerId: settings.chatProviderId, model: settings.chatModel },
-    lens: { providerId: settings.lens?.providerId || '', model: settings.lens?.model || '' },
-    translator: { providerId: settings.translatorProviderId, model: settings.translatorModel },
+    lens: { providerId: settings.lens?.providerId || '', model: settings.lens?.model || '', connectionId: settings.lens?.connectionId },
+    translator: { providerId: settings.translatorProviderId, model: settings.translatorModel, connectionId: settings.translatorConnectionId },
   })
 
-  return {
-    provider: settings.providers.find((provider) => provider.id === selected.providerId),
-    model: selected.model || '',
-  }
-}
-
-function resolveEffectiveChatMaxOutput(settings: SettingsData, fallbackTokens: number) {
-  const { provider, model } = resolveEffectiveChatModel(settings)
-  const override = model ? provider?.modelOverrides?.[model]?.maxOutput : undefined
-  const modelInfo = model ? resolveModelInfo(model, provider?.modelOverrides, provider) : {}
+  const { model, connectionId } = selected
+  const provider = settings.providers.find(item => item.id === selected.providerId)
+  const connections = provider?.connections ?? []
+  const index = connections.findIndex(item => item.id === connectionId)
+  const connection = connections[index]
+  const label = connection ? providerConnectionLabel(connections, index) : undefined
+  const override = connection?.modelOverrides?.[model]?.maxOutput ?? provider?.modelOverrides?.[model]?.maxOutput
+  const modelInfo = provider && model ? providerSourceModelInfo(model, provider, connection) : {}
   const maxOutput = override || modelInfo.maxOutput || fallbackTokens
   const source: 'override' | 'database' | 'fallback' = override
     ? 'override'
@@ -184,7 +182,7 @@ function resolveEffectiveChatMaxOutput(settings: SettingsData, fallbackTokens: n
       ? 'database'
       : 'fallback'
 
-  return { maxOutput, source, model, provider }
+  return { maxOutput, source, model, label: [provider?.name, label, model].filter(Boolean).join(' / ') }
 }
 
 /**
@@ -244,8 +242,15 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
   const providerModals = useProviderModalController(settings?.providers.map((provider) => provider.id) ?? [])
   const selectedProviderId = providerModals.selectedId
   const modelPickerProviderId = providerModals.pickerId
+  const modelGroupExpansion = useRef(new Map<string, boolean>())
   const confirmDeleteProviderId = providerModals.deleteId
   const drawerModel = providerModals.drawerModel
+  const drawerOwner = settings?.providers.find(provider => provider.id === drawerModel?.providerId)
+  const drawerConnection = drawerOwner?.connections?.find(connection => connection.id === drawerModel?.connectionId)
+  const drawerEndpoint = drawerConnection?.baseUrl?.trim()
+  // 抽屉通过 provider 引用判断编辑目标；无关重渲染不能让独立地址的未保存草稿丢失。
+  const drawerProvider = useMemo(() => drawerOwner && drawerEndpoint
+    ? { ...drawerOwner, baseUrl: drawerEndpoint } : drawerOwner, [drawerOwner, drawerEndpoint])
   const modelTestProviderId = providerModals.testId
   const requestWindowFocus = useWindowInteractionFocus()
   useModelDatabase()
@@ -277,7 +282,10 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
   const providerCatalog = useProviderCatalogController({
     fetch: api.fetchModelCatalog,
     getProvider: (id) => editorController.snapshot.settings?.providers.find((provider) => provider.id === id),
-    apply: (id, updates) => editorController.edit((current) => applyProviderDraftIntent(current, { type: 'update', id, updates })),
+    apply: (id, derive) => editorController.edit(current => {
+      const provider = current.providers.find(item => item.id === id)
+      return provider ? applyProviderDraftIntent(current, { type: 'update', id, updates: derive(provider) }) : current
+    }),
   })
   const settingsBackup = useSettingsBackupController({
     chatBackup: {
@@ -644,12 +652,13 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
     key: keyof SettingsData['defaultModels'],
     providerId: string,
     model: string,
+    connectionId?: string,
   ) => {
     setSettings((prev) => {
       if (!prev) return prev
       const defaultModels = {
         ...prev.defaultModels,
-        [key]: { providerId, model },
+        [key]: { providerId, model, connectionId: connectionId || null },
       }
       return {
         ...prev,
@@ -745,34 +754,34 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
   /**
    * 添加已启用模型
    */
-  const addEnabledModel = (providerId: string, model: string) => {
-    dispatchProviderIntent({ type: 'add-model', id: providerId, model })
+  const addEnabledModel = (providerId: string, model: string, connectionId?: string, confirmChat?: boolean) => {
+    dispatchProviderIntent({ type: 'add-model', id: providerId, model, connectionId, confirmChat })
   }
 
-  const addAllEnabledModels = (providerId: string, models: string[]) => {
-    dispatchProviderIntent({ type: 'add-models', id: providerId, models })
+  const addAllEnabledModels = (providerId: string, models: string[], connectionId?: string) => {
+    dispatchProviderIntent({ type: 'add-models', id: providerId, models, connectionId })
   }
 
   /**
    * 移除已启用模型
    * 移除后会自动更新使用该模型的功能到新的默认模型
    */
-  const removeEnabledModel = (providerId: string, model: string) => {
-    dispatchProviderIntent({ type: 'remove-model', id: providerId, model })
+  const removeEnabledModel = (providerId: string, model: string, connectionId?: string) => {
+    dispatchProviderIntent({ type: 'remove-model', id: providerId, model, connectionId })
   }
 
   /**
    * 保存模型自定义参数
    */
-  const saveModelOverride = useCallback((providerId: string, modelName: string, info: ModelInfo) => {
-    dispatchProviderIntent({ type: 'save-override', id: providerId, model: modelName, info })
+  const saveModelOverride = useCallback((providerId: string, modelName: string, info: ModelInfo, connectionId?: string) => {
+    dispatchProviderIntent({ type: 'save-override', id: providerId, model: modelName, info, connectionId })
   }, [dispatchProviderIntent])
 
   /**
    * 重置模型参数为数据库默认值
    */
-  const resetModelOverride = useCallback((providerId: string, modelName: string) => {
-    dispatchProviderIntent({ type: 'reset-override', id: providerId, model: modelName })
+  const resetModelOverride = useCallback((providerId: string, modelName: string, connectionId?: string) => {
+    dispatchProviderIntent({ type: 'reset-override', id: providerId, model: modelName, connectionId })
   }, [dispatchProviderIntent])
 
   const openModelPicker = (providerId: string) => {
@@ -916,9 +925,7 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
       ? (lang === 'zh' ? '内置模型库' : 'Model database')
       : (lang === 'zh' ? '兜底设置' : 'Fallback setting')
   const chatMaxOutputModelLabel = effectiveChatMaxOutput.model
-    ? (effectiveChatMaxOutput.provider?.name
-      ? `${effectiveChatMaxOutput.provider.name} / ${effectiveChatMaxOutput.model}`
-      : effectiveChatMaxOutput.model)
+    ? effectiveChatMaxOutput.label
     : (lang === 'zh' ? '未配置聊天模型' : 'No chat model configured')
 
   const zh = lang === 'zh'
@@ -1580,11 +1587,14 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
       <Suspense fallback={null}>
         {modelPickerProvider && (
           <ProviderModelsPicker
+            key={modelPickerProvider.id}
+            groupExpansion={modelGroupExpansion.current}
+            getStatus={(connectionId) => providerCatalog.getStatus(modelPickerProvider, connectionId)}
             provider={modelPickerProvider}
             lang={lang}
             labels={{
               title: lang === 'zh' ? '模型' : 'Models',
-              searchPlaceholder: lang === 'zh' ? '搜索模型 ID 或名称' : 'Search model ID or name',
+              searchPlaceholder: lang === 'zh' ? '搜索模型或来源' : 'Search models or sources',
               fetchModels: t.fetchModels,
               fetching: t.fetching,
               addModel: t.addModel,
@@ -1597,25 +1607,27 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
             }}
             fetching={providerCatalog.fetchingProviderIds.has(modelPickerProvider.id)}
             onClose={providerModals.closePicker}
-            onFetch={() => void providerCatalog.fetchModels(modelPickerProvider.id)}
-            onAdd={(model) => addEnabledModel(modelPickerProvider.id, model)}
-            onAddAll={(models) => addAllEnabledModels(modelPickerProvider.id, models)}
-            onRemove={(model) => removeEnabledModel(modelPickerProvider.id, model)}
+            onFetch={(connectionId) => void providerCatalog.fetchModels(modelPickerProvider.id, connectionId)}
+            onAdd={(model, connectionId, confirmChat) => addEnabledModel(modelPickerProvider.id, model, connectionId, confirmChat)}
+            onAddAll={(models, connectionId) => addAllEnabledModels(modelPickerProvider.id, models, connectionId)}
+            onRemove={(model, connectionId) => removeEnabledModel(modelPickerProvider.id, model, connectionId)}
           />
         )}
         {/* 模型详情抽屉 */}
-        {drawerModel && settings && (
+        {drawerModel && drawerProvider && (!drawerModel.connectionId || drawerConnection) && (
           <ModelDetailDrawer
+            key={JSON.stringify([drawerModel.providerId, drawerModel.connectionId, drawerModel.model])}
             modelName={drawerModel.model}
-            provider={settings.providers.find(p => p.id === drawerModel.providerId)}
-            overrides={settings.providers.find(p => p.id === drawerModel.providerId)?.modelOverrides}
+            provider={drawerProvider}
+            overrides={drawerConnection ? drawerConnection.modelOverrides : drawerProvider.modelOverrides}
+            parentOverride={drawerConnection ? drawerProvider.modelOverrides?.[drawerModel.model] : undefined}
             lang={lang}
             onClose={providerModals.closeDrawer}
             onSave={(modelName, info) => {
-              saveModelOverride(drawerModel.providerId, modelName, info)
+              saveModelOverride(drawerModel.providerId, modelName, info, drawerModel.connectionId)
               providerModals.closeDrawer()
             }}
-            onReset={(modelName) => resetModelOverride(drawerModel.providerId, modelName)}
+            onReset={(modelName) => resetModelOverride(drawerModel.providerId, modelName, drawerModel.connectionId)}
           />
         )}
         {modelTestProviderId && settings && (() => {
@@ -1623,14 +1635,10 @@ export const SettingsShell = forwardRef<SettingsShellHandle, SettingsShellProps>
           if (!p) return null
           return (
             <ProviderModelTestModal
-              providerId={p.id}
-              baseUrl={p.baseUrl}
-              apiKeys={p.apiKeys}
-              disabledKeyIndices={p.disabledKeyIndices}
-              apiFormat={p.apiFormat}
-              request={p.request}
-              models={p.enabledModels}
+              key={p.id}
+              provider={p}
               lang={lang}
+              onVerified={dispatchProviderIntent}
               onClose={providerModals.closeTest}
             />
           )

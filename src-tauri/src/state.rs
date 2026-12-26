@@ -2,7 +2,8 @@ mod settings_store;
 #[cfg(feature = "desktop")]
 pub(crate) use settings_store::persist_settings;
 pub(crate) use settings_store::{
-    commit_settings, load_settings, settings_snapshot, update_settings, update_settings_in_memory,
+    commit_settings, load_owned_settings, load_settings, settings_snapshot, update_settings,
+    update_settings_in_memory,
 };
 
 use std::{
@@ -1058,6 +1059,42 @@ mod tests {
         assert_eq!(
             st.provider_runtime()
                 .pick_active_key("p2", &test_keys(2), &HashSet::new()),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn cooldowns_are_isolated_per_connection_for_same_provider_and_key() {
+        let st = test_state();
+        st.provider_runtime()
+            .mark_key_failed_for_connection("p", Some("connection-a"), "0");
+        assert_eq!(
+            st.provider_runtime().pick_active_key_for_connection(
+                "p",
+                Some("connection-a"),
+                &test_keys(2),
+                &HashSet::new()
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            st.provider_runtime().pick_active_key_for_connection(
+                "p",
+                Some("connection-b"),
+                &test_keys(2),
+                &HashSet::new()
+            ),
+            Some(0)
+        );
+        st.provider_runtime()
+            .mark_key_ok_for_connection("p", Some("connection-a"), "0");
+        assert_eq!(
+            st.provider_runtime().pick_active_key_for_connection(
+                "p",
+                Some("connection-a"),
+                &test_keys(2),
+                &HashSet::new()
+            ),
             Some(0)
         );
     }

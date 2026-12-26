@@ -522,6 +522,7 @@ pub(super) fn register_reply_run<R: crate::host::Runtime>(
     run_id: &str,
     message_id: &str,
     recovery: Option<ChatRunRecoveryMetadata>,
+    selection: Option<crate::settings::SessionModel<'_>>,
 ) -> Result<(), String> {
     let snapshot = empty_run_snapshot(
         &conversation.id,
@@ -530,7 +531,7 @@ pub(super) fn register_reply_run<R: crate::host::Runtime>(
         conversation.revision,
         recovery.clone(),
     );
-    let journal = super::stream_journal::new_for_app(app, conversation, snapshot, {
+    let journal = super::stream_journal::new_for_app(app, conversation, snapshot, selection, {
         let app = app.clone();
         let run_id = run_id.to_owned();
         move |error| {
@@ -944,7 +945,7 @@ pub(crate) async fn record_subagent_started(
         generation: Some(record.generation),
         child_run_id: record.run_id.clone(),
         depth: record.depth,
-        model: None,
+        model: record.model.clone(),
         progress: None,
         status: "running".into(),
         preview: None,
@@ -968,7 +969,7 @@ pub(crate) async fn record_subagent_started(
         run_id: record.run_id.clone(),
         depth: record.depth,
         status: "running".into(),
-        model: None,
+        model: record.model.clone(),
         progress: None,
         preview: None,
         steps: Vec::new(),
@@ -1371,6 +1372,7 @@ mod tests {
             &app,
             &conversation,
             run.snapshot.clone(),
+            None,
             |_| {},
         )
         .unwrap();

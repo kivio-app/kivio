@@ -1,13 +1,14 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { MessageSquare, TerminalSquare, Workflow } from 'lucide-react'
-import type { Settings } from '../../api/tauri'
+import type { DefaultModelSelection, Settings } from '../../api/tauri'
+import { providerConnectionLabel, providerModelLabel } from '../../data/modelCatalog'
 import type { I18n, Lang } from '../../components/i18n'
 import { KivioBlob } from '../../chat/public/mascot'
 import { formatHotkey, getPlatform } from '../../settings/public/hotkeys'
 import { themeDisplayName } from '../../settings/public/themes'
 import { BUILTIN_THEMES, resolveTheme } from '../../theme/theme'
 import { OnboardingBlock, OnboardingStepFrame } from '../OnboardingStepFrame'
-import { webSearchConfigured } from '../validation'
+import { onboardingChatBinding, webSearchConfigured } from '../validation'
 
 type DoneStepProps = {
   t: I18n
@@ -15,10 +16,13 @@ type DoneStepProps = {
   settings: Settings
 }
 
-function resolveModelLabel(settings: Settings, providerId: string, model: string): string {
-  const provider = settings.providers.find((item) => item.id === providerId)
-  if (!provider) return '—'
-  return `${provider.name} · ${model || '—'}`
+function resolveModelLabel(settings: Settings, { providerId, model, connectionId }: DefaultModelSelection): string {
+  const provider = settings.providers.find(item => item.id === providerId)
+  if (!provider || !model) return '—'
+  const connections = provider.connections ?? []
+  const index = connections.findIndex(connection => connection.id === connectionId)
+  return [provider.name, index >= 0 ? providerConnectionLabel(connections, index) : '', providerModelLabel(model, provider)]
+    .filter(Boolean).join(' · ')
 }
 
 function SummaryRow({ label, value, muted = false }: { label: string; value: ReactNode; muted?: boolean }) {
@@ -63,13 +67,7 @@ export function DoneStep({ t, lang, settings }: DoneStepProps) {
   const modeLabel = settings.theme === 'dark' ? t.themeDark : settings.theme === 'light' ? t.themeLight : t.themeSystem
   const notSet = t.onboardingDoneNotConfigured
 
-  const modelRows = [
-    {
-      label: t.onboardingProviderChatModel,
-      providerId: settings.defaultModels.chat.providerId || settings.chatProviderId,
-      model: settings.defaultModels.chat.model || settings.chatModel,
-    },
-  ]
+  const chatModelLabel = resolveModelLabel(settings, onboardingChatBinding(settings))
 
   const hotkeyRows = [
     { label: t.chatHotkeyLabel, value: settings.chatHotkey || '' },
@@ -124,10 +122,7 @@ export function DoneStep({ t, lang, settings }: DoneStepProps) {
 
         <OnboardingBlock order={2} label={t.onboardingDoneSectionModels}>
           <div className="onboarding-summary-list">
-            {modelRows.map((row) => {
-              const value = resolveModelLabel(settings, row.providerId, row.model)
-              return <SummaryRow key={row.label} label={row.label} value={value} muted={value === '—'} />
-            })}
+            <SummaryRow label={t.onboardingProviderChatModel} value={chatModelLabel} muted={chatModelLabel === '—'} />
             <SummaryRow
               label={`${t.webSearchChatSection} · ${t.onboardingDoneWebSearch}`}
               value={chatSearch ? t.enabled : t.onboardingDoneDisabled}

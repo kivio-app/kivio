@@ -2,7 +2,7 @@ import { useModelDatabase } from '../data/useModelDatabase'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { ArrowLeft, RotateCcw } from 'lucide-react'
 import type { ModelInfo, ModelProvider } from '../api/tauri'
-import { resolveModelInfo, matchModel, providerModelDatabaseId } from '../data/modelMatching'
+import { connectionModelOverride, resolveModelInfo, matchModel, providerModelDatabaseId } from '../data/modelMatching'
 import { Toggle, Input } from './components'
 import { useModalEscape } from './useModalEscape'
 import { Button, IconButton } from '../components/Button'
@@ -16,6 +16,7 @@ type ModelDetailDrawerProps = {
   modelName: string
   provider?: ModelProvider
   overrides?: Record<string, ModelInfo>
+  parentOverride?: ModelInfo
   lang: Lang
   onClose: () => void
   onSave: (modelName: string, info: ModelInfo) => void
@@ -26,24 +27,35 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
+function resolveDrawerModelInfo(modelName: string, overrides?: Record<string, ModelInfo>, provider?: ModelProvider, parentOverride?: ModelInfo): ModelInfo {
+  const local = overrides?.[modelName]
+  const effective = parentOverride ? connectionModelOverride(parentOverride, local) : local
+  const resolved = resolveModelInfo(modelName, effective && { [modelName]: effective }, provider)
+  return { ...resolved, pricing: effective?.pricing ?? resolved.pricing, pricingModel: effective?.pricingModel }
+}
+
+function nonemptyPricing(pricing: ModelInfo['pricing']): ModelInfo['pricing'] {
+  return Object.values(pricing ?? {}).some(value => value != null) ? pricing : undefined
+}
+
 export function ModelDetailDrawer({
   modelName,
   provider,
   overrides,
+  parentOverride,
   lang,
   onClose,
   onSave,
   onReset,
 }: ModelDetailDrawerProps) {
   const database = useModelDatabase()
-  const resolved = resolveModelInfo(modelName, overrides, provider)
+  const resolved = resolveDrawerModelInfo(modelName, overrides, provider, parentOverride)
   const dbDefaults = matchModel(providerModelDatabaseId(modelName, provider))
-  const hasOverride = !!overrides?.[modelName]
+  const localOverride = overrides?.[modelName]
 
   const [baseline, setBaseline] = useState<ModelInfo>(resolved)
   const [form, setForm] = useState<ModelInfo>(resolved)
   const [videoInputEdited, setVideoInputEdited] = useState(false)
-  const [pricingEdited, setPricingEdited] = useState(false)
   const [temperatureInput, setTemperatureInput] = useState(
     resolved.temperature?.toString() ?? '',
   )
@@ -53,25 +65,25 @@ export function ModelDetailDrawer({
 
   const draft = useRef({ form, baseline, temperatureInput, extraBodyInput })
   draft.current = { form, baseline, temperatureInput, extraBodyInput }
-  const previousTarget = useRef({ modelName, overrides, provider })
+  const previousTarget = useRef({ modelName, overrides, provider, parentOverride })
   useEffect(() => {
     const previous = previousTarget.current
-    previousTarget.current = { modelName, overrides, provider }
+    previousTarget.current = { modelName, overrides, provider, parentOverride }
     const sameTarget = previous.modelName === modelName && previous.overrides === overrides && previous.provider === provider
+      && previous.parentOverride === parentOverride
     const current = draft.current
     const edited = !deepEqual(current.form, current.baseline)
       || current.temperatureInput !== (current.baseline.temperature?.toString() ?? '')
       || current.extraBodyInput !== (current.baseline.extraBody ? JSON.stringify(current.baseline.extraBody, null, 2) : '')
     // A catalog event may refresh defaults, but must not erase an open editor's draft.
     if (sameTarget && edited) return
-    const next = resolveModelInfo(modelName, overrides, provider)
+    const next = resolveDrawerModelInfo(modelName, overrides, provider, parentOverride)
     setBaseline(next)
     setForm(next)
     setVideoInputEdited(false)
-    setPricingEdited(false)
     setTemperatureInput(next.temperature?.toString() ?? '')
     setExtraBodyInput(next.extraBody ? JSON.stringify(next.extraBody, null, 2) : '')
-  }, [modelName, overrides, provider, database.revision])
+  }, [modelName, overrides, provider, parentOverride, database.revision])
 
   const updateField = useCallback(<K extends keyof ModelInfo>(key: K, value: ModelInfo[K]) => {
     setForm(prev => ({ ...prev, [key]: value }))
@@ -86,11 +98,10 @@ export function ModelDetailDrawer({
   }, [])
 
   const updatePricing = useCallback((key: keyof NonNullable<ModelInfo['pricing']>, value: string) => {
-    setPricingEdited(true)
     const num = value === '' ? undefined : Number(value)
     setForm(prev => ({
       ...prev,
-      pricing: { ...prev.pricing, [key]: num },
+      pricing: nonemptyPricing({ ...prev.pricing, [key]: num }),
     }))
   }, [])
 
@@ -162,39 +173,54 @@ export function ModelDetailDrawer({
     }
   })()
 
-  const hasPricing = Object.values(form.pricing ?? {}).some(value => value != null)
-  const pricingInvalid = hasPricing && (
-    form.pricing?.input == null || form.pricing?.output == null
-    || Object.values(form.pricing ?? {}).some(value => value != null && (!Number.isFinite(value) || value < 0))
+  const pricing = nonemptyPricing(form.pricing)
+  const pricingEdited = !deepEqual(pricing, nonemptyPricing(baseline.pricing))
+  const pricingModel = form.pricingModel?.trim() || undefined
+  const pricingModelEdited = pricingModel !== (baseline.pricingModel?.trim() || undefined)
+  const pricingInvalid = pricingEdited && pricing != null && (
+    pricing.input == null || pricing.output == null
+    || Object.values(pricing).some(value => value != null && (!Number.isFinite(value) || value < 0))
   )
 
   const handleSave = useCallback(() => {
     if (temperatureInvalid || extraBodyInvalid || pricingInvalid) return
+    // 有供应商覆盖时只保存本连接修改的字段，不能在改名时把继承值固化下来。
+    const changes = parentOverride ? {
+      ...localOverride,
+      ...Object.fromEntries(Object.entries(form).filter(([key, value]) => !deepEqual(value, baseline[key as keyof ModelInfo]))),
+    } : form
+    const capabilities = parentOverride ? {
+      ...localOverride?.capabilities,
+      ...Object.fromEntries(Object.entries(form.capabilities ?? {}).filter(([key, value]) =>
+        value !== baseline.capabilities?.[key as keyof NonNullable<ModelInfo['capabilities']>])),
+    } : form.capabilities
     onSave(modelName, {
-      ...form,
-      pricingModel: form.pricingModel?.trim() || undefined,
-      pricing: pricingEdited ? form.pricing : overrides?.[modelName]?.pricing,
-      ...(overrides?.[modelName]?.advertisedDisplayName && {
-        advertisedDisplayName: overrides[modelName].advertisedDisplayName,
-        displayName: form.displayName === baseline.displayName ? overrides[modelName].displayName : form.displayName,
+      ...changes,
+      // 保存未编辑字段时沿用连接自己的定价设置，让继承值继续随供应商变化。
+      pricingModel: pricingModelEdited ? pricingModel : localOverride?.pricingModel,
+      pricing: pricingEdited ? pricing : localOverride?.pricing,
+      ...(localOverride?.advertisedDisplayName && {
+        advertisedDisplayName: localOverride.advertisedDisplayName,
+        displayName: form.displayName === baseline.displayName ? localOverride.displayName : form.displayName,
       }),
-      advertisedVideoInput: overrides?.[modelName]?.advertisedVideoInput,
+      advertisedVideoInput: localOverride?.advertisedVideoInput,
       capabilities: {
-        ...form.capabilities,
-        videoInput: videoInputEdited ? form.capabilities?.videoInput : overrides?.[modelName]?.capabilities?.videoInput,
+        ...capabilities,
+        videoInput: videoInputEdited ? form.capabilities?.videoInput : localOverride?.capabilities?.videoInput,
       },
     })
-  }, [modelName, form, baseline.displayName, onSave, temperatureInvalid, extraBodyInvalid, pricingInvalid, pricingEdited, videoInputEdited, overrides])
+  }, [modelName, form, baseline, parentOverride, onSave, temperatureInvalid, extraBodyInvalid, pricingInvalid,
+    pricing, pricingEdited, pricingModel, pricingModelEdited, videoInputEdited, localOverride])
 
   const handleReset = useCallback(() => {
     onReset(modelName)
-    setPricingEdited(false)
-    if (dbDefaults) {
-      setForm(dbDefaults)
-      setTemperatureInput(dbDefaults.temperature?.toString() ?? '')
-      setExtraBodyInput(dbDefaults.extraBody ? JSON.stringify(dbDefaults.extraBody, null, 2) : '')
-    }
-  }, [modelName, onReset, dbDefaults])
+    const next = resolveDrawerModelInfo(modelName, undefined, provider, parentOverride)
+    setBaseline(next)
+    setForm(next)
+    setVideoInputEdited(false)
+    setTemperatureInput(next.temperature?.toString() ?? '')
+    setExtraBodyInput(next.extraBody ? JSON.stringify(next.extraBody, null, 2) : '')
+  }, [modelName, onReset, provider, parentOverride])
 
   const isDirty = !deepEqual(form, baseline)
 
@@ -457,7 +483,7 @@ export function ModelDetailDrawer({
         </div>
 
         <div className="kv-drawer-footer">
-          {hasOverride && (
+          {localOverride && (
             <Button
               variant="ghost"
               onClick={handleReset}
