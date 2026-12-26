@@ -777,6 +777,8 @@ pub enum WebSearchProvider {
     Keenable,
     Specstream,
     Sofya,
+    /// Keyless; runs the WebRouter CLI through uvx (needs uv installed).
+    Webrouter,
     /// 前端可能列出尚未接入后端的占位服务商；持久化时兜底为未知，避免旧值导致整份设置解析失败。
     #[serde(other)]
     Unknown,

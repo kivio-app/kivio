@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 mod fetch;
+mod webrouter;
 
 #[cfg(test)]
 mod deepseek_tests;
@@ -363,6 +364,7 @@ pub fn provider_label(provider: WebSearchProvider) -> &'static str {
         WebSearchProvider::Keenable => "Keenable",
         WebSearchProvider::Specstream => "SpecStream",
         WebSearchProvider::Sofya => "Sofya",
+        WebSearchProvider::Webrouter => "WebRouter",
         WebSearchProvider::Unknown => "Web",
     }
 }
@@ -430,6 +432,9 @@ pub async fn search_web(
             search_specstream(state, config, query, retry_attempts).await
         }
         WebSearchProvider::Sofya => search_sofya(state, config, query, retry_attempts).await,
+        WebSearchProvider::Webrouter => {
+            webrouter::search_webrouter(query, config.max_results).await
+        }
         WebSearchProvider::Unknown => {
             Err("Selected web search provider is not supported yet".to_string())
         }

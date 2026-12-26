@@ -814,6 +814,8 @@ export const en = {
   webSearchConfigureProvider: 'Configure',
   webSearchGetKey: 'Get API key',
   webSearchExaMcpKeyless: 'Exa MCP needs no API key — ready to use.',
+  webSearchWebrouterLabel: 'Setup',
+  webSearchWebrouterHint: 'WebRouter needs no API key. It runs through uvx, so install uv first (https://docs.astral.sh/uv/). Queries go to its keyless search backends, Nimble first.',
   webSearchTinyfishMcpHint: 'No API key. Authorize once in the browser with your TinyFish account.',
   webSearchTinyfishMcpAuthorize: 'Authorize TinyFish',
   webSearchTinyfishMcpAuthorizing: 'Authorizing… complete the browser flow',

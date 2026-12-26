@@ -105,7 +105,7 @@ type ProviderDef = {
   endpointField?: 'exaMcpUrl' | 'tinyfishMcpUrl'
   endpointPlaceholder?: string
   /** 地址栏下方说明：keyless MCP / 自建实例。 */
-  urlHint?: 'exaMcp' | 'tinyfishMcp' | 'searxng' | 'kimi' | 'deepseek'
+  urlHint?: 'exaMcp' | 'tinyfishMcp' | 'searxng' | 'kimi' | 'deepseek' | 'webrouter'
   supportsDepth?: boolean
   /** 模型驱动搜索（Grok）：额外显示 型号 / 自定义网址 / 系统提示。 */
   modelBased?: boolean
@@ -294,6 +294,13 @@ const PROVIDERS: ProviderDef[] = [
     endpointPlaceholder: 'https://agent.tinyfish.ai/mcp',
     urlHint: 'tinyfishMcp',
     icon: '/search-icons/tinyfish.png',
+  },
+  {
+    id: 'webrouter',
+    name: 'WebRouter',
+    site: 'https://github.com/Nimbleway/webrouter',
+    // Keyless: runs the WebRouter CLI through uvx, so no key or URL to set.
+    urlHint: 'webrouter',
   },
   {
     id: 'zhipu',
@@ -824,6 +831,7 @@ function ProviderDetail({
     tinyfishMcp: t.webSearchTinyfishMcpHint,
     kimi: t.webSearchKimiHint,
     deepseek: t.webSearchDeepseekHint,
+    webrouter: t.webSearchWebrouterHint,
   }
   const urlHint = provider.urlHint ? urlHints[provider.urlHint] : undefined
   const inUse = <span className="kv-tag accent">{t.webSearchInUse}</span>
@@ -907,7 +915,13 @@ function ProviderDetail({
             </SettingRow>
           )}
 
-          {!provider.modelBased && (
+          {provider.urlHint === 'webrouter' && (
+            <SettingRow label={t.webSearchWebrouterLabel} description={urlHint} stack>
+              {null}
+            </SettingRow>
+          )}
+
+          {!provider.modelBased && (provider.endpointField || provider.baseUrlField) && (
             <SettingRow label={t.webSearchApiUrl} description={urlHint} stack>
               {provider.endpointField ? (
                 <Input

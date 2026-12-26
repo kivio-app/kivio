@@ -849,6 +849,8 @@ pub fn web_search_provider_configured(settings: &Settings, provider: WebSearchPr
             .trim()
             .is_empty(),
         WebSearchProvider::Sofya => !settings.lens.web_search.sofya_api_key.trim().is_empty(),
+        // Keyless: needs only uv on PATH.
+        WebSearchProvider::Webrouter => true,
         WebSearchProvider::Unknown => false,
     }
 }

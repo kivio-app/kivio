@@ -812,6 +812,8 @@ export const zh = {
   webSearchConfigureProvider: '去配置',
   webSearchGetKey: '获取密钥',
   webSearchExaMcpKeyless: 'Exa MCP 无需 API 密钥，可直接使用。',
+  webSearchWebrouterLabel: '设置',
+  webSearchWebrouterHint: 'WebRouter 无需 API 密钥。它通过 uvx 运行，请先安装 uv（https://docs.astral.sh/uv/）。查询会发送到它的免密钥搜索后端，Nimble 优先。',
   webSearchTinyfishMcpHint: '无需 API 密钥。首次使用请用 TinyFish 账号在浏览器完成授权。',
   webSearchTinyfishMcpAuthorize: '授权 TinyFish',
   webSearchTinyfishMcpAuthorizing: '授权中…（请在浏览器完成）',
