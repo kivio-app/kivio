@@ -346,6 +346,7 @@ export function createStreamPreviewOwner() {
           payload.recovery.providerId,
           payload.recovery.model,
           payload.recovery.activeArmCount,
+          payload.recovery.connectionId,
         )
       }
       if (hasActiveGroup(payload.conversationId) && payload.messageId) {

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::chat::provider_runtime::ProviderRuntimeState;
 use crate::chat::request_debug::{build_debug_record, DebugRecordArgs, RequestDebugResponse};
 use crate::mcp::ChatToolDefinition;
-use crate::settings::ModelProvider;
+use crate::settings::{ModelProvider, ProviderKeyContext};
 use crate::state::AppState;
 use crate::usage::UsageRecordInput;
 
@@ -29,6 +29,30 @@ pub use kivio_providers::model::{
 };
 
 impl ProviderRuntime for ProviderRuntimeState {
+    fn pick_active_context(
+        &self,
+        provider_id: &str,
+        contexts: &[ProviderKeyContext],
+        tried: &HashSet<usize>,
+    ) -> Option<usize> {
+        ProviderRuntimeState::pick_active_context(self, provider_id, contexts, tried)
+    }
+    fn mark_key_failed_for_connection(
+        &self,
+        provider_id: &str,
+        connection_id: Option<&str>,
+        key: &str,
+    ) {
+        ProviderRuntimeState::mark_key_failed_for_connection(self, provider_id, connection_id, key)
+    }
+    fn mark_key_ok_for_connection(
+        &self,
+        provider_id: &str,
+        connection_id: Option<&str>,
+        key: &str,
+    ) {
+        ProviderRuntimeState::mark_key_ok_for_connection(self, provider_id, connection_id, key)
+    }
     fn pick_active_key(
         &self,
         provider_id: &str,

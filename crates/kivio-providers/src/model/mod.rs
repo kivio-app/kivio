@@ -15,7 +15,11 @@ pub mod responses;
 pub mod types;
 pub mod video;
 
-use kivio_host_core::settings::{CacheRetention, ModelProvider, ProviderApiFormat};
+use kivio_host_core::settings::{
+    CacheRetention, ModelProvider, ProviderApiFormat, ProviderKeyContext,
+};
+
+use std::{borrow::Cow, future::Future, sync::Mutex};
 
 use crate::host::ProviderRuntime;
 use crate::usage::UsageRecordInput;
@@ -23,6 +27,7 @@ use crate::usage::UsageRecordInput;
 use anthropic::AnthropicMessagesProvider;
 pub use error::extract_status_code;
 pub use error::is_permanent_provider_error;
+pub(crate) use error::{is_client_or_group_restriction, CLIENT_OR_GROUP_RESTRICTION};
 pub use error::{is_missing_stream_terminal_error, stream_read_error, ModelError, ModelErrorKind};
 use gemini::GeminiProvider;
 pub use legacy::{
@@ -58,9 +63,9 @@ impl<'a> ModelCallContext<'a> {
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct ModelTransport<'a> {
     pub(crate) client: reqwest::Client,
+    last_connection: Mutex<Option<String>>,
     pub(crate) runtime: &'a dyn ProviderRuntime,
     pub(crate) retry_attempts: usize,
     pub(crate) debug_enabled: bool,
@@ -68,12 +73,66 @@ pub(crate) struct ModelTransport<'a> {
     pub(crate) record_usage: &'a (dyn Fn(UsageRecordInput<'_>) + Sync),
 }
 
-#[cfg(test)]
 impl<'a> ModelTransport<'a> {
+    async fn send<F, Fut>(
+        &self,
+        provider: ProviderConfig<'_>,
+        label: &str,
+        send: F,
+    ) -> Result<reqwest::Response, ModelError>
+    where
+        F: Fn(&str) -> Fut,
+        Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    {
+        let contexts = provider.key_contexts();
+        crate::api::send_with_failover_cancelable(
+            self.runtime,
+            label,
+            self.retry_attempts,
+            provider.id,
+            &contexts,
+            || false,
+            |context| {
+                *self
+                    .last_connection
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = context.connection_id.clone();
+                send(&context.key)
+            },
+        )
+        .await
+    }
+
+    /// 路由池保存各连接的有效模型覆盖，用量以本次实际尝试的连接和定价入账。
+    fn usage_provider(&self, provider: &'a ModelProvider) -> Cow<'a, ModelProvider> {
+        let connection_id = self
+            .last_connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(index) = provider
+            .connections
+            .iter()
+            .position(|connection| Some(&connection.id) == connection_id.as_ref())
+        else {
+            return Cow::Borrowed(provider);
+        };
+        if index == 0 {
+            return Cow::Borrowed(provider);
+        }
+        let mut actual = provider.clone();
+        actual
+            .model_overrides
+            .extend(provider.connections[index].model_overrides.clone());
+        actual.connections.swap(0, index);
+        Cow::Owned(actual)
+    }
+
+    #[cfg(test)]
     pub(crate) fn for_test(runtime: &'a dyn ProviderRuntime, provider: &ModelProvider) -> Self {
         let shared = crate::api::shared_http_client();
         Self {
             client: crate::api::client_for_provider(&shared, provider),
+            last_connection: Mutex::new(None),
             runtime,
             retry_attempts: 1,
             debug_enabled: false,
@@ -87,6 +146,7 @@ impl<'a> ModelTransport<'a> {
 struct ProviderConfig<'a> {
     source: &'a ModelProvider,
     id: &'a str,
+    connection_id: Option<&'a str>,
     base_url: &'a str,
     api_keys: &'a [String],
     preferred_api_key: Option<&'a str>,
@@ -106,6 +166,10 @@ impl<'a> ProviderConfig<'a> {
         Self {
             source: provider,
             id: &provider.id,
+            connection_id: provider
+                .connections
+                .first()
+                .map(|connection| connection.id.as_str()),
             base_url: &provider.base_url,
             api_keys: &provider.api_keys,
             preferred_api_key: provider.preferred_api_key(),
@@ -120,17 +184,31 @@ impl<'a> ProviderConfig<'a> {
             opencode_free: provider.is_opencode_free(),
         }
     }
+
+    fn key_contexts(&self) -> Vec<ProviderKeyContext> {
+        self.source
+            .key_contexts_for(self.api_keys, self.connection_id)
+    }
 }
 
 fn adapt_request_protocol(
     provider: &mut ModelProvider,
     request: &mut GenerateRequest,
 ) -> Result<(), ModelError> {
+    // 旧版供应商的 Chat 只是基础协议，物化 Key 后仍需按官方端点的工具能力转换请求。
+    // 新配置（含已锁定的手动协议）已经完成逐模型选路，不能被二次转换。
+    if provider
+        .connections
+        .first()
+        .is_some_and(|source| !source.legacy_chat_routing)
+    {
+        return Ok(());
+    }
     let deepseek_search = request.options.builtin_web_search
         && request.options.tool_choice != ToolChoice::None
         && crate::util::is_official_deepseek_api(&provider.base_url);
     if deepseek_search && crate::util::is_official_deepseek_anthropic_api(&provider.base_url) {
-        provider.api_format = ProviderApiFormat::AnthropicMessages.as_str().into();
+        set_adapted_protocol(provider, ProviderApiFormat::AnthropicMessages);
         return Ok(());
     }
     if provider.api_format_kind() != ProviderApiFormat::OpenAiChat {
@@ -151,9 +229,24 @@ fn adapt_request_protocol(
         if let Some(info) = provider.model_overrides.get_mut(&request.model) {
             info.extra_body = Some(defaults);
         }
-        provider.api_format = ProviderApiFormat::OpenAiResponses.as_str().into();
+        set_adapted_protocol(provider, ProviderApiFormat::OpenAiResponses);
     }
     Ok(())
+}
+
+fn set_adapted_protocol(provider: &mut ModelProvider, protocol: ProviderApiFormat) {
+    provider.api_format = protocol.as_str().into();
+    // 请求协议已变，不能让同池内手动锁定 Chat 的 Key 接收转换后的请求。
+    if provider.connections.iter().any(|c| !c.legacy_chat_routing) {
+        provider.connections.retain(|c| c.legacy_chat_routing);
+        provider.api_keys = provider
+            .connections
+            .iter()
+            .map(|c| c.api_key.trim())
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
 }
 
 pub async fn generate_with_chat_provider(
@@ -192,18 +285,31 @@ async fn call_chat_provider(
     mut request: GenerateRequest,
     sink: Option<&mut (dyn StreamSink + Send)>,
 ) -> Result<GenerateOutput, ModelError> {
-    video::validate_request(provider, &request)?;
-    let mut resolved = crate::provider_oauth::resolve_provider(provider)
+    // 使用所选连接的有效模型配置、Key 与协议，通过同一个入口发送两种响应模式。
+    let routed = provider.resolve_connection_for_model(&request.model);
+    if !routed.enabled {
+        return Err(ModelError::with_kind(
+            "Provider or selected model connection is disabled or unavailable",
+            ModelErrorKind::ProviderUnavailable,
+        ));
+    }
+    video::validate_request(&routed, &request)?;
+    let mut resolved = crate::provider_oauth::resolve_provider(&routed)
         .await
         .map_err(ModelError::new)?;
     adapt_request_protocol(&mut resolved, &mut request)?;
     let config = ProviderConfig::from_settings(&resolved);
+    let record_debug = |mut args: debug::DebugCaptureArgs<'_>| {
+        args.url = debug::sanitize_url(&args.url);
+        (ctx.record_debug)(args);
+    };
     let transport = ModelTransport {
         client: (ctx.client_for)(&resolved),
+        last_connection: Mutex::new(None),
         runtime: ctx.runtime,
         retry_attempts,
         debug_enabled: ctx.debug_enabled,
-        record_debug: ctx.record_debug,
+        record_debug: &record_debug,
         record_usage: ctx.record_usage,
     };
 
@@ -233,13 +339,17 @@ async fn call_chat_provider(
         Some(sink) => adapter.stream(request, sink).await,
         None => adapter.generate(request).await,
     }
+    .map_err(error::normalize_client_restriction)
 }
 
 #[cfg(test)]
 mod anonymous_http_tests {
     use super::*;
     use crate::host::{DefaultProviderRuntime, ProviderRuntime};
-    use kivio_host_core::settings::{ModelProvider, ProviderCustomHeader, ProviderProxyMode};
+    use kivio_host_core::settings::{
+        ModelInfo, ModelPricing, ModelProvider, ProviderConnection, ProviderCustomHeader,
+        ProviderProxyMode,
+    };
     use std::path::PathBuf;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -258,6 +368,7 @@ mod anonymous_http_tests {
         usage_ledger: crate::usage::UsageLedger,
         debug_enabled: bool,
         debug_records: Mutex<Vec<CapturedDebug>>,
+        usage_connections: Mutex<Vec<Option<String>>>,
     }
 
     impl TestEnv {
@@ -269,6 +380,7 @@ mod anonymous_http_tests {
                 usage_ledger: crate::usage::UsageLedger::default(),
                 debug_enabled: false,
                 debug_records: Mutex::new(Vec::new()),
+                usage_connections: Mutex::new(Vec::new()),
             }
         }
 
@@ -298,6 +410,13 @@ mod anonymous_http_tests {
         }
 
         fn record_usage(&self, input: UsageRecordInput<'_>) {
+            self.usage_connections.lock().unwrap().push(
+                input
+                    .provider
+                    .connections
+                    .first()
+                    .map(|connection| connection.id.clone()),
+            );
             if let Some(dir) = &self.usage_dir {
                 crate::usage::record_model_call(dir, &self.usage_ledger, input);
             }
@@ -440,12 +559,36 @@ mod anonymous_http_tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         provider.request.custom_headers.push(ProviderCustomHeader {
             key: "X-Local-Routing".into(),
             value: "preserved".into(),
         });
         provider
+    }
+
+    #[test]
+    fn provider_config_keeps_the_selected_connection_scope() {
+        let mut provider = provider("openai_chat", "https://example.invalid/v1".into(), vec![]);
+        provider.connections.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "connection-secondary",
+                "label": "Secondary",
+                "apiKey": "key",
+                "baseUrl": "https://example.invalid/v1",
+                "availableModels": ["local-model"],
+                "enabledModels": [],
+                "enabled": true,
+                "apiFormat": "openai_chat"
+            }))
+            .unwrap(),
+        );
+
+        let config = ProviderConfig::from_settings(&provider);
+        assert_eq!(config.connection_id, Some("connection-secondary"));
     }
 
     #[tokio::test]
@@ -696,8 +839,18 @@ mod anonymous_http_tests {
         stream: bool,
         retry_attempts: usize,
     ) -> Result<GenerateOutput, ModelError> {
+        call_model_with_retries(state, provider, "local-model", stream, retry_attempts).await
+    }
+
+    async fn call_model_with_retries(
+        state: &TestEnv,
+        provider: &ModelProvider,
+        model: &str,
+        stream: bool,
+        retry_attempts: usize,
+    ) -> Result<GenerateOutput, ModelError> {
         let request = GenerateRequest {
-            model: "local-model".into(),
+            model: model.into(),
             system: String::new(),
             messages: vec![ModelMessage::text(ModelRole::User, "hello")],
             tools: Vec::new(),
@@ -1289,6 +1442,95 @@ mod anonymous_http_tests {
     }
 
     #[test]
+    fn migrated_official_chat_keeps_request_adaptation_but_manual_chat_stays_fixed() {
+        use kivio_host_core::settings::{sanitize_settings, Settings};
+        use serde_json::json;
+        for (base, model, search, expected) in [
+            (
+                "https://api.openai.com/v1",
+                "gpt-6.2-sol",
+                false,
+                ProviderApiFormat::OpenAiResponses,
+            ),
+            (
+                "https://api.deepseek.com/v1",
+                "deepseek-v4-pro",
+                true,
+                ProviderApiFormat::OpenAiResponses,
+            ),
+            (
+                "https://api.deepseek.com/anthropic",
+                "deepseek-v4-pro",
+                true,
+                ProviderApiFormat::AnthropicMessages,
+            ),
+            (
+                "https://gateway.example/v1",
+                "deepseek-v4-pro",
+                true,
+                ProviderApiFormat::OpenAiChat,
+            ),
+        ] {
+            let mut original = provider(
+                "openai_chat",
+                base.into(),
+                vec!["legacy".into(), "backup".into()],
+            );
+            original.enabled_models = vec![model.into()];
+            let mut settings = Settings::default();
+            settings.providers = vec![original];
+            let persisted = serde_json::to_value(sanitize_settings(settings)).unwrap();
+            let settings = sanitize_settings(serde_json::from_value(persisted).unwrap());
+            let mut p = settings.providers.into_iter().next().unwrap();
+            p.connections
+                .push(connection("manual", "manual", "openai_chat", &[model]));
+            let legacy_id = p.connections[0].id.clone();
+            for (id, format) in [
+                (legacy_id.as_str(), expected),
+                ("manual", ProviderApiFormat::OpenAiChat),
+            ] {
+                let mut routed = p
+                    .resolve_connection_for_model_id(model, Some(id))
+                    .resolve_connection_for_model(model);
+                let mut request = function_tool_request(model, search);
+                adapt_request_protocol(&mut routed, &mut request).unwrap();
+                assert_eq!(routed.api_format_kind(), format, "{base} / {id}");
+                assert_eq!(routed.connections[0].id, id);
+                if format != ProviderApiFormat::OpenAiChat {
+                    assert_eq!(routed.api_keys, ["legacy", "backup"]);
+                    assert_eq!(routed.connections.len(), 2);
+                }
+                if format == ProviderApiFormat::OpenAiResponses {
+                    assert_eq!(
+                        request.options.provider_options["tool_choice"],
+                        json!({"type":"function", "name":"lookup"})
+                    );
+                }
+            }
+        }
+    }
+
+    fn function_tool_request(model: &str, search: bool) -> GenerateRequest {
+        use serde_json::json;
+        GenerateRequest {
+            model: model.into(),
+            system: String::new(),
+            messages: vec![ModelMessage::text(ModelRole::User, "Look this up.")],
+            tools: vec![ModelTool {
+                name: "lookup".into(),
+                description: "Look up a value".into(),
+                input_schema: json!({"type":"object"}),
+            }],
+            options: GenerateOptions {
+                builtin_web_search: search,
+                provider_options: json!({"tool_choice":{"type":"function","function":{"name":"lookup"}}}),
+                ..Default::default()
+            },
+            metadata: Default::default(),
+        }
+    }
+
+    #[test]
     fn official_chat_routes_function_tools_and_their_options_to_responses() {
         use serde_json::json;
         for (base, model, search, routed) in [
@@ -1297,22 +1539,7 @@ mod anonymous_http_tests {
             ("https://gateway.example/v1", "gpt-6.2-sol", false, false),
         ] {
             let mut provider = provider("openai_chat", base.into(), Vec::new());
-            let mut request = GenerateRequest {
-                model: model.into(),
-                system: String::new(),
-                messages: vec![ModelMessage::text(ModelRole::User, "Look this up.")],
-                tools: vec![ModelTool {
-                    name: "lookup".into(),
-                    description: "Look up a value".into(),
-                    input_schema: json!({"type":"object"}),
-                }],
-                options: GenerateOptions {
-                    builtin_web_search: search,
-                    provider_options: json!({"tool_choice":{"type":"function","function":{"name":"lookup"}}}),
-                    ..Default::default()
-                },
-                metadata: Default::default(),
-            };
+            let mut request = function_tool_request(model, search);
             adapt_request_protocol(&mut provider, &mut request).unwrap();
             let config = ProviderConfig::from_settings(&provider);
             if routed {
@@ -1612,6 +1839,364 @@ mod anonymous_http_tests {
         }
         let usage = crate::usage::today_usage(state.usage_dir.as_deref().unwrap()).unwrap();
         assert_eq!(usage.summary.total_requests as usize, FORMATS.len());
+    }
+
+    fn connection(id: &str, key: &str, format: &str, models: &[&str]) -> ProviderConnection {
+        ProviderConnection {
+            id: id.into(),
+            api_key: key.into(),
+            api_format: format.into(),
+            available_models: models.iter().map(|model| (*model).into()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn model_routes_preserve_explicit_source_and_switch_auto_protocol_per_model() {
+        let gemini = "gemini-2.5-flash";
+        let deepseek = "deepseek-chat";
+        let flash = "deepseek-v4.1-flash-1214";
+        let (base, server) = endpoint(
+            vec![
+                ("200 OK", success("gemini", false)),
+                ("200 OK", success("gemini", true)),
+                ("200 OK", success("openai_responses", true)),
+                ("200 OK", success("openai_responses", false)),
+                ("200 OK", success("openai_chat", false)),
+            ],
+            false,
+        )
+        .await;
+        let base = base.strip_suffix("/v1").unwrap();
+        let mut provider = provider("openai_chat", format!("{base}/proxy/"), vec![]);
+        provider.connections = vec![
+            connection("auto", "automatic-key", "auto", &[gemini, deepseek, flash]),
+            connection("manual", "manual-key", "openai_chat", &[gemini]),
+        ];
+        provider.connections[0].model_info.insert(
+            gemini.into(),
+            kivio_host_core::settings::ModelInfo::from_catalog(gemini, Some(vec!["gemini".into()])),
+        );
+        let manual = provider.resolve_connection_for_model_id(gemini, Some("manual"));
+        let env = TestEnv::new();
+        for (provider, model, stream) in [
+            (&provider, gemini, false),
+            (&provider, gemini, true),
+            (&provider, deepseek, true),
+            (&provider, flash, false),
+            (&manual, gemini, false),
+        ] {
+            assert_eq!(
+                call_model_with_retries(&env, provider, model, stream, 1)
+                    .await
+                    .unwrap()
+                    .text,
+                "anonymous ok"
+            );
+        }
+        let captured = server.await.unwrap();
+        for (wire, path) in captured.iter().zip([
+            "/proxy/v1beta/models/gemini-2.5-flash:generateContent",
+            "/proxy/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+            "/proxy/responses",
+            "/proxy/responses",
+            "/proxy/chat/completions",
+        ]) {
+            assert!(wire.starts_with(&format!("POST {path} HTTP/")));
+        }
+        assert_eq!(
+            header(&captured[0], "x-goog-api-key"),
+            Some("automatic-key")
+        );
+        assert_eq!(
+            header(&captured[1], "x-goog-api-key"),
+            Some("automatic-key")
+        );
+        assert_eq!(
+            header(&captured[2], "authorization"),
+            Some("Bearer automatic-key")
+        );
+        assert_eq!(
+            header(&captured[4], "authorization"),
+            Some("Bearer manual-key")
+        );
+        for (wire, expected) in [(&captured[2], deepseek), (&captured[3], flash)] {
+            let (_, body) = wire.split_once("\r\n\r\n").unwrap();
+            let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(payload["model"], expected);
+            assert!(payload.get("input").is_some());
+            assert!(payload.get("messages").is_none());
+        }
+        let (_, body) = captured[4].split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap()["model"],
+            gemini
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_explicit_connection_returns_before_transport() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut provider = provider("openai_chat", url, vec![]);
+        provider.connections.push(connection(
+            "other",
+            "other-key",
+            "openai_chat",
+            &["local-model"],
+        ));
+        let provider = provider.resolve_connection_for_model_id("local-model", Some("removed"));
+        let error = call(&TestEnv::new(), &provider, false).await.unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::ProviderUnavailable);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn model_failover_keeps_inherited_body_after_repeated_routing() {
+        let model = "local-model";
+        let format = "openai_chat";
+        let (url, server) = endpoint(
+            vec![
+                (
+                    "401 Unauthorized",
+                    r#"{"error":{"message":"invalid key"}}"#.into(),
+                ),
+                ("200 OK", success(format, false)),
+            ],
+            false,
+        )
+        .await;
+        let mut provider = provider(format, url, vec![]);
+        provider
+            .model_overrides
+            .entry(model.into())
+            .or_default()
+            .extra_body = Some(serde_json::json!({"vendor_option":"inherit"}));
+        provider.connections = vec![
+            connection("a", "fixture-primary", format, &[model]),
+            connection("b", "fixture-backup", format, &[model]),
+        ];
+        let routed = provider
+            .resolve_chat_connection(model, Some("a"))
+            .resolve_connection_for_model(model);
+        let output = call_with_retries(&TestEnv::new(), &routed, false, 2)
+            .await
+            .unwrap();
+        assert_eq!(output.text, "anonymous ok");
+        let requests = server.await.unwrap();
+        assert_eq!(
+            header(&requests[0], "authorization"),
+            Some("Bearer fixture-primary")
+        );
+        assert_eq!(
+            header(&requests[1], "authorization"),
+            Some("Bearer fixture-backup")
+        );
+        for request in requests {
+            let (_, body) = request.split_once("\r\n\r\n").unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(body).unwrap()["vendor_option"],
+                "inherit"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn model_failover_uses_only_eligible_connections_and_records_their_usage() {
+        let temp = tempfile::tempdir().unwrap();
+        let model = "local-model";
+        let format = "openai_chat";
+        let (url, server) = endpoint(
+            vec![
+                (
+                    "401 Unauthorized",
+                    r#"{"error":{"message":"invalid key failing-key"}}"#.into(),
+                ),
+                (
+                    "200 OK",
+                    r#"{"choices":[{"message":{"role":"assistant","content":"anonymous ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"cache_creation_input_tokens":400}}"#.into(),
+                ),
+            ],
+            false,
+        )
+        .await;
+        let mut provider = provider(format, url.clone(), vec![]);
+        let mut backup = connection("backup", "backup-key", format, &[model]);
+        let mut preferred = connection("preferred", "failing-key", format, &[model]);
+        for (connection, input, output, pricing_model) in [
+            (&mut backup, 10.0, 30.0, "anthropic/claude-test-rate"),
+            (&mut preferred, 100.0, 200.0, "preferred-test-rate"),
+        ] {
+            connection.model_overrides.insert(
+                model.into(),
+                ModelInfo {
+                    pricing: Some(ModelPricing {
+                        input: Some(input),
+                        output: Some(output),
+                        ..Default::default()
+                    }),
+                    pricing_model: Some(pricing_model.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        provider.connections = vec![
+            connection(
+                "wrong-protocol",
+                "wrong-protocol-key",
+                "anthropic_messages",
+                &[model],
+            ),
+            ProviderConnection {
+                base_url: Some(format!("{url}/another-proxy")),
+                ..connection("wrong-address", "wrong-address-key", format, &[model])
+            },
+            connection(
+                "wrong-model",
+                "wrong-model-key",
+                format,
+                &["different-model"],
+            ),
+            ProviderConnection {
+                enabled: false,
+                ..connection("disabled", "disabled-key", format, &[model])
+            },
+            backup,
+            preferred,
+        ];
+        let provider = provider.resolve_connection_for_model_id(model, Some("preferred"));
+        let env = TestEnv::with_debug_and_usage(temp.path().join("usage"));
+        assert_eq!(
+            call_with_retries(&env, &provider, false, 2)
+                .await
+                .unwrap()
+                .text,
+            "anonymous ok"
+        );
+        let captured = server.await.unwrap();
+        assert_eq!(
+            header(&captured[0], "authorization"),
+            Some("Bearer failing-key")
+        );
+        assert_eq!(
+            header(&captured[1], "authorization"),
+            Some("Bearer backup-key")
+        );
+        assert_eq!(
+            *env.usage_connections.lock().unwrap(),
+            [Some("backup".to_owned())]
+        );
+        let stats = env
+            .usage_ledger
+            .stats(
+                env.usage_dir.as_deref().unwrap(),
+                crate::usage::UsageStatsQuery {
+                    range: "all".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(stats.logs.len(), 1);
+        let log = &stats.logs[0];
+        assert_eq!(log.connection_id.as_deref(), Some("backup"));
+        assert_eq!(log.cost_source, "user_override");
+        // 后备别名决定缓存写入倍率，费率取后备连接，发给网关的模型 ID 始终不变。
+        assert!((log.cost_usd.unwrap() - 0.014).abs() < 1e-12);
+        let (_, body) = captured[1].split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap()["model"],
+            model
+        );
+        assert_eq!(
+            provider.model_overrides[model].pricing_model.as_deref(),
+            Some("preferred-test-rate")
+        );
+        assert_eq!(provider.connections.first().unwrap().id, "preferred");
+    }
+
+    #[tokio::test]
+    async fn client_restrictions_stop_retries_and_fallback_in_both_delivery_modes() {
+        let model = "claude-sonnet-4-5";
+        let format = "anthropic_messages";
+        let denial = r#"{"error":{"type":"permission_error","message":"This group is restricted to Claude Code clients (/v1/messages only)"}}"#;
+        let (url, server) = endpoint(
+            vec![
+                ("403 Forbidden", denial.into()),
+                ("503 Service Unavailable", denial.into()),
+            ],
+            false,
+        )
+        .await;
+        let mut provider = provider(format, url, vec![]);
+        provider.connections = vec![
+            connection("restricted", "restricted-key", format, &[model]),
+            connection("backup", "backup-key", format, &[model]),
+        ];
+        let env = TestEnv::new();
+        for (stream, status) in [(false, 403), (true, 503)] {
+            let error = call_model_with_retries(&env, &provider, model, stream, 3)
+                .await
+                .unwrap_err();
+            assert_eq!(error.status, Some(status));
+            assert_eq!(error.kind, ModelErrorKind::Auth);
+            assert!(error.message.contains(CLIENT_OR_GROUP_RESTRICTION));
+            assert!(!error.is_retryable_stream_error());
+            assert!(!crate::api::is_failover_error(&error.message));
+        }
+        let captured = server.await.unwrap();
+        for request in captured {
+            assert!(request.starts_with("POST /v1/messages HTTP/"));
+            assert_eq!(header(&request, "x-api-key"), Some("restricted-key"));
+            assert_eq!(header(&request, "anthropic-version"), Some("2023-06-01"));
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_payload_restriction_is_permanent_even_with_a_transient_error_type() {
+        let error = "data: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"This group only allows Claude Code clients\"}}\n\n";
+        let (url, server) = endpoint(vec![("200 OK", error.into())], false).await;
+        let provider = provider("openai_chat", url, vec!["local-key".into()]);
+        let error = call_with_retries(&TestEnv::new(), &provider, true, 3)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::Auth);
+        assert!(!error.is_retryable_stream_error());
+        let _ = server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn transient_http_failure_retries_the_same_connection() {
+        let format = "anthropic_messages";
+        let (url, server) = endpoint(
+            vec![
+                (
+                    "503 Service Unavailable",
+                    r#"{"error":{"type":"overloaded_error","message":"try later"}}"#.into(),
+                ),
+                ("200 OK", success(format, true)),
+            ],
+            false,
+        )
+        .await;
+        let mut provider = provider(format, url, vec![]);
+        provider.connections = vec![
+            connection("primary", "primary-key", format, &["local-model"]),
+            connection("backup", "backup-key", format, &["local-model"]),
+        ];
+        assert_eq!(
+            call_with_retries(&TestEnv::new(), &provider, true, 2)
+                .await
+                .unwrap()
+                .text,
+            "anonymous ok"
+        );
+        for request in server.await.unwrap() {
+            assert_eq!(header(&request, "x-api-key"), Some("primary-key"));
+        }
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { environmentView } from '../../api/environmentView'
 import { chatApi, type SideAskStreamEvent } from '../api'
+import type { SideAskModelPreference } from '../composer/composerPreferences'
 
 export type DockSideAskRequest = {
   quote?: string
@@ -15,6 +16,8 @@ export interface SideAskMessage {
   quotedText?: string
   /** 划词来源主对话消息 ID，绑定在对应用户轮次上，避免后续追问或重试串用旧来源。 */
   sourceMessageId?: string
+  /** 重试沿用该轮发起时的模型配置，包含失败前已选中的连接。 */
+  requestModel?: SideAskModelPreference
   reasoning?: string
   streaming?: boolean
   cancelled?: boolean

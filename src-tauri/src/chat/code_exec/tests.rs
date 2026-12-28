@@ -1646,6 +1646,7 @@ return "done";
         group_id: None,
         provider_id: None,
         model: None,
+        connection_id: None,
         timestamp: 0,
         degraded: None,
     };

@@ -2,7 +2,7 @@ use super::{ModelTransport, ProviderConfig};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT_ENCODING};
 use serde_json::Value;
 
-use crate::api::{send_model_with_failover, with_chat_request_timeout};
+use crate::api::with_chat_request_timeout;
 use crate::usage::{
     chat_usage_source_for_label, error_kind_from_message, operation_from_label, UsageRecordInput,
 };
@@ -167,13 +167,9 @@ impl AnthropicMessagesProvider<'_> {
         let started_at = chrono::Local::now().timestamp();
         let started = std::time::Instant::now();
         let body = self.request_body(&request, false);
-        let response = send_model_with_failover(
-            self.transport.runtime,
-            &label,
-            self.transport.retry_attempts,
-            self.config.id,
-            self.config.api_keys,
-            |key| {
+        let response = self
+            .transport
+            .send(self.config, &label, |key| {
                 with_chat_request_timeout(crate::api::attach_json_body(
                     self.with_extra_headers(
                         self.transport
@@ -189,27 +185,26 @@ impl AnthropicMessagesProvider<'_> {
                     self.config.compress_request_body,
                 ))
                 .send()
-            },
-        )
-        .await
-        .map_err(|err| {
-            self.record_usage_failure(
-                &request,
-                &label,
-                started_at,
-                started.elapsed(),
-                &err.message,
-            );
-            self.record_debug_failure(
-                &request,
-                &label,
-                false,
-                &err.message,
-                started_at,
-                started.elapsed(),
-            );
-            err
-        })?;
+            })
+            .await
+            .map_err(|err| {
+                self.record_usage_failure(
+                    &request,
+                    &label,
+                    started_at,
+                    started.elapsed(),
+                    &err.message,
+                );
+                self.record_debug_failure(
+                    &request,
+                    &label,
+                    false,
+                    &err.message,
+                    started_at,
+                    started.elapsed(),
+                );
+                err
+            })?;
 
         let raw = response.text().await.map_err(|err| {
             let message = format!("{label} read body: {err}");
@@ -233,6 +228,7 @@ impl AnthropicMessagesProvider<'_> {
             Some(&map_tool_name),
         )
         .map_err(|error| {
+            let error = super::error::normalize_client_restriction(error);
             self.record_usage_failure(
                 &request,
                 &label,
@@ -281,13 +277,9 @@ impl AnthropicMessagesProvider<'_> {
         let mut measured_sink = FirstTokenStreamSink::new(sink, started);
         let sink = &mut measured_sink;
         let body = self.request_body(&request, true);
-        let response = send_model_with_failover(
-            self.transport.runtime,
-            &label,
-            self.transport.retry_attempts,
-            self.config.id,
-            self.config.api_keys,
-            |key| {
+        let response = self
+            .transport
+            .send(self.config, &label, |key| {
                 crate::api::attach_json_body(
                     self.with_extra_headers(
                         self.transport
@@ -303,27 +295,26 @@ impl AnthropicMessagesProvider<'_> {
                     self.config.compress_request_body,
                 )
                 .send()
-            },
-        )
-        .await
-        .map_err(|err| {
-            self.record_usage_failure(
-                &request,
-                &label,
-                started_at,
-                started.elapsed(),
-                &err.message,
-            );
-            self.record_debug_failure(
-                &request,
-                &label,
-                true,
-                &err.message,
-                started_at,
-                started.elapsed(),
-            );
-            err
-        })?;
+            })
+            .await
+            .map_err(|err| {
+                self.record_usage_failure(
+                    &request,
+                    &label,
+                    started_at,
+                    started.elapsed(),
+                    &err.message,
+                );
+                self.record_debug_failure(
+                    &request,
+                    &label,
+                    true,
+                    &err.message,
+                    started_at,
+                    started.elapsed(),
+                );
+                err
+            })?;
 
         let map_tool_name = |name: &str| self.declared_tool_name(name, &request);
         let output = kivio_agent_sdk::model::anthropic::decode_anthropic_stream(
@@ -336,6 +327,7 @@ impl AnthropicMessagesProvider<'_> {
         )
         .await
         .map_err(|error| {
+            let error = super::error::normalize_client_restriction(error);
             self.record_usage_failure(
                 &request,
                 &label,
@@ -648,8 +640,9 @@ impl AnthropicMessagesProvider<'_> {
             .usage_operation
             .clone()
             .unwrap_or_else(|| operation_from_label(label));
+        let provider = self.transport.usage_provider(self.config.source);
         (self.transport.record_usage)(UsageRecordInput {
-            provider: self.config.source,
+            provider: &provider,
             model: &request.model,
             source: &source,
             operation: &operation,
@@ -685,8 +678,9 @@ impl AnthropicMessagesProvider<'_> {
             .usage_operation
             .clone()
             .unwrap_or_else(|| operation_from_label(label));
+        let provider = self.transport.usage_provider(self.config.source);
         (self.transport.record_usage)(UsageRecordInput {
-            provider: self.config.source,
+            provider: &provider,
             model: &request.model,
             source: &source,
             operation: &operation,
@@ -722,7 +716,12 @@ fn anthropic_headers(api_key: &str) -> Result<HeaderMap, String> {
 }
 
 fn anthropic_messages_url(base_url: &str) -> String {
-    format!("{}/messages", base_url.trim_end_matches('/'))
+    crate::provider_request::model_generation_url(
+        kivio_host_core::settings::ProviderApiFormat::AnthropicMessages,
+        base_url,
+        "",
+        false,
+    )
 }
 
 fn request_label(request: &GenerateRequest, fallback: &str) -> String {
@@ -871,6 +870,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = AnthropicMessagesProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -1077,6 +1079,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = AnthropicMessagesProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -1307,6 +1312,9 @@ mod tests {
             },
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         }
     }
 

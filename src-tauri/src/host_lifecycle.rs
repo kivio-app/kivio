@@ -15,7 +15,12 @@ pub(crate) fn load_runtime_settings(
     owner: Option<&kivio_link::ownership::ServerOwnershipGuard>,
 ) -> Result<settings::Settings, String> {
     host_wiring::install_all_hosts();
-    let settings = crate::state::load_settings(app);
+    let settings = if let Some(guard) = owner {
+        let permit = guard.write_permit();
+        crate::state::load_owned_settings(app, || permit.check())?
+    } else {
+        crate::state::load_settings(app)
+    };
     // Set the route before constructing HTTP clients or starting child processes.
     network_proxy::install(&settings.network_proxy);
     external_agents::overrides::sync_from_settings(&settings);

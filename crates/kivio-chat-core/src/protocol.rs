@@ -1600,6 +1600,7 @@ mod tests {
     fn recovery_metadata_is_preserved_in_run_started_and_snapshot() {
         let mut hub = ChatProtocolHub::default();
         let recovery = ChatRunRecoveryMetadata {
+            connection_id: None,
             active_arm_count: None,
             group_id: "group".to_string(),
             group_size: 2,
@@ -1639,6 +1640,7 @@ mod tests {
                 run_id,
                 0,
                 Some(ChatRunRecoveryMetadata {
+                    connection_id: None,
                     group_id: "group".into(),
                     group_size: 2,
                     active_arm_count: Some(2),

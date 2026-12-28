@@ -1146,6 +1146,7 @@ pub async fn workspace_board_create_workspace(
             cwd: None,
             worktree: Some(worktree),
             bot_id: None,
+            connection_id: None,
         });
         let reuse_blank = launch.is_none();
         let created = create_chat_conversation_configured(

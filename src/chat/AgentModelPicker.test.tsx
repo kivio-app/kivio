@@ -31,11 +31,11 @@ vi.mock('../api/settingsCache', () => ({
   peekSettingsSnapshot: vi.fn(() => null),
   subscribeSettingsSnapshot: () => () => {},
   getSettingsCached: vi.fn(async () => ({
-    providers: [{ id: 'p1', name: 'Provider One', enabled: true, enabledModels: ['m1', 'm2'], availableModels: [] }],
+    providers: [{ id: 'p1', name: 'Provider One', enabled: true, enabledModels: ['m1', 'm2'], availableModels: [], modelInfo: { m1: { supportsChat: true }, m2: { supportsChat: true } } }],
     favoriteModels: [],
   })),
   subscribeSettings: () => () => {},
-  setFavoriteModelsCached: vi.fn(),
+  updateSettingsCached: vi.fn(),
 }))
 // 'no-brand-model' 代表认不出品牌的模型名。
 vi.mock('../components/ModelIcon', () => ({ ModelIcon: () => null, hasModelIcon: (model: string) => model !== 'no-brand-model' }))
@@ -124,7 +124,7 @@ describe('AgentModelPicker · external CLI models and effort', () => {
       kind: 'external', externalAgentId: 'claude', externalModel: 'old-client',
     }))
     const settings = {
-      providers: [{ id: 'p1', name: 'Windows Provider', enabledModels: ['windows-model'], availableModels: [] }],
+      providers: [{ id: 'p1', name: 'Windows Provider', enabledModels: ['windows-model'], availableModels: [], modelInfo: { 'windows-model': { supportsChat: true } } }],
       chat: { composerDefaults: { byAgent: { claude: { externalModel: 'windows-cli', externalReasoning: 'high' } } } },
     }
     vi.mocked(getSettingsCached).mockResolvedValueOnce(settings as never).mockResolvedValueOnce(settings as never)
@@ -357,11 +357,12 @@ describe('AgentModelPicker · external CLI models and effort', () => {
     expect(screen.queryByRole('menuitemradio')).not.toBeInTheDocument()
   })
 
-  it('换到还在探测的 CLI：弹层定高、底栏先占位，探测提示稍等才出现，不一闪而过', async () => {
+  it('换到还在探测的 CLI：弹层可随内容收缩，底栏先占位，探测提示延迟出现', async () => {
     detectModels.mockImplementation(() => new Promise(() => {}))
     renderPicker({ agentRuntime: runtime })
     openPicker()
-    expect(panel().style.height).not.toBe('')
+    expect(panel().style.height).toBe('')
+    expect(panel().style.maxHeight).not.toBe('')
     expect(panel().querySelector('.kv-effort__track.is-placeholder')).not.toBeNull()
     expect(screen.queryByText('正在探测模型…')).not.toBeInTheDocument()
     expect(await screen.findByText('正在探测模型…')).toBeInTheDocument()
@@ -941,9 +942,31 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
     } finally { selectEnvironmentView('', true) }
   })
 
+  it('shows the saved connection and forwards a different connection for the same model', async () => {
+    const catalog = {
+      providers: [{
+        id: 'p1', name: 'Provider One', enabled: true, enabledModels: [], availableModels: [],
+        connections: ['a', 'b'].map(id => ({
+          id, label: id === 'a' ? 'Personal' : 'Team', enabled: true, availableModels: ['m1'], enabledModels: ['m1'],
+          modelInfo: { m1: { supportsChat: true } },
+        })),
+      }],
+      favoriteModels: [],
+    } as unknown as NonNullable<ReturnType<typeof peekSettings>>
+    vi.mocked(getSettingsCached).mockResolvedValueOnce(catalog)
+    const onModelChange = vi.fn()
+    renderPicker({ connectionId: 'b', onModelChange })
+    await waitFor(() => expect(trigger()).toHaveAccessibleName(/Provider One.*m1.*Team/))
+    openPicker()
+    const provider = within(within(panel()).getByRole('group', { name: 'Provider One' }))
+    expect(provider.getByRole('button', { name: 'm1 Team', current: true })).toBeInTheDocument()
+    fireEvent.click(provider.getByRole('button', { name: 'm1 Personal' }))
+    expect(onModelChange).toHaveBeenCalledWith('p1', 'm1', 'a')
+  })
+
   it('uses the current host settings on the first render without another async lookup', () => {
     const cached = {
-      providers: [{ id: 'win', name: 'Windows', enabled: true, enabledModels: ['m1'], availableModels: [] }],
+      providers: [{ id: 'win', name: 'Windows', enabled: true, enabledModels: ['m1'], availableModels: [], modelInfo: { m1: { supportsChat: true } } }],
       favoriteModels: ['win:m1'],
     } as unknown as NonNullable<ReturnType<typeof peekSettings>>
     vi.mocked(peekSettings).mockReturnValue(cached)

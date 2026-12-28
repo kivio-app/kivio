@@ -119,6 +119,7 @@ type RightDockProps = {
   onSideAskRequestHandled?: (nonce: number) => void
   sideAskProviderId?: string
   sideAskModel?: string
+  sideAskConnectionId?: string | null
   sideAskThinkingLevel?: ThinkingLevel | null
   conversationTitle?: string
   subagent?: DockSubagent | null
@@ -228,6 +229,7 @@ function WorkspaceDock({
   onSideAskRequestHandled,
   sideAskProviderId = '',
   sideAskModel = '',
+  sideAskConnectionId,
   sideAskThinkingLevel = null,
   subagent,
   onBackFromSubagent,
@@ -643,6 +645,7 @@ function WorkspaceDock({
             hasConversationContext={hasConversationContext}
             defaultProviderId={sideAskProviderId}
             defaultModel={sideAskModel}
+            defaultConnectionId={sideAskConnectionId}
             defaultThinkingLevel={sideAskThinkingLevel}
             request={sideAskRequest}
             onRequestHandled={onSideAskRequestHandled}

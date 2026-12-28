@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Sparkles } from 'lucide-react'
 import { api, isTauriRuntime, type ChatToolDefinition } from '../../api/tauri'
-import { FieldBlock, Select, TextArea } from '../../settings/public/controls'
+import { FieldBlock, TextArea } from '../../settings/public/controls'
+import { ModelPairSelect } from '../../settings/public/modelSelection'
 import { useLang, useT } from '../../components/i18n'
 import { AgentIcon } from '../../components/AgentIcon'
 import { BotAvatar, useBotsSnapshot } from '../public/bots'
 import {
-  buildBuiltinCombinedModelOptions,
   ExternalAgentDiscoveryStatus,
   ExternalCliRuntimeFields,
   formatUnavailableAgentLabel,
@@ -137,17 +137,6 @@ export function AgentInspector({
     return () => { cancelled = true }
   }, [])
 
-  const kivioModelValue = agent.providerId && agent.model
-    ? `${agent.providerId}:${agent.model}`
-    : ''
-  const kivioModels = useMemo(
-    () => buildBuiltinCombinedModelOptions(
-      builtinCatalog.providers,
-      kivioModelValue,
-      t.chatAutomationAgentModelDefault,
-    ),
-    [builtinCatalog.providers, kivioModelValue, t.chatAutomationAgentModelDefault],
-  )
   const externalRuntimeConfig = useMemo<AgentRuntimeConfig>(() => ({
     kind: 'external',
     externalAgentId: agent.externalAgentId ?? undefined,
@@ -271,21 +260,20 @@ export function AgentInspector({
           </p>
         ) : agent.runtimeKind !== 'external' ? (
           <FieldBlock label={t.chatAutomationAgentModel}>
-            <Select
-              value={kivioModelValue}
-              onChange={(value) => {
-                if (!value) {
-                  patch(withRuntimeKind({ ...agent, providerId: null, model: null }, agent.runtimeKind))
-                  return
-                }
-                const idx = value.indexOf(':')
-                patch(withRuntimeKind({
-                  ...agent,
-                  providerId: value.slice(0, idx),
-                  model: value.slice(idx + 1),
-                }, agent.runtimeKind))
-              }}
-              options={kivioModels}
+            <ModelPairSelect
+              providerId={agent.providerId ?? ''}
+              model={agent.model ?? ''}
+              connectionId={agent.connectionId}
+              providers={builtinCatalog.providers}
+              purpose="chat"
+              inheritLabel={t.chatAutomationAgentModelDefault}
+              ariaLabel={t.chatAutomationAgentModel}
+              onChange={(providerId, model, connectionId) => patch(withRuntimeKind({
+                ...agent,
+                providerId: providerId || null,
+                model: model || null,
+                connectionId: connectionId ?? null,
+              }, agent.runtimeKind))}
             />
           </FieldBlock>
         ) : (

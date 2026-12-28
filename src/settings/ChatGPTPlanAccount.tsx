@@ -72,10 +72,12 @@ export function ChatGPTPlanAccount({ provider, settings, lang, busy, accountList
 
   const bindings = [
     ...Object.values(settings.defaultModels), settings.lens, settings.screenshotTranslation,
-    { providerId: settings.chatProviderId, model: settings.chatModel },
-    { providerId: settings.translatorProviderId, model: settings.translatorModel },
+    { providerId: settings.chatProviderId, model: settings.chatModel, connectionId: settings.defaultModels.chat.connectionId },
+    { providerId: settings.translatorProviderId, model: settings.translatorModel, connectionId: settings.translatorConnectionId },
   ]
-  const configured = new Set([...provider.enabledModels, ...bindings.filter(binding => binding?.providerId === provider.id).map(binding => binding.model)])
+  // 账号目录只校验账号级绑定，暂存 Key 的显式选择在切回后继续使用。
+  const configured = new Set([...provider.enabledModels, ...bindings
+    .filter(binding => binding?.providerId === provider.id && !binding.connectionId).map(binding => binding.model)])
   const unavailable = catalogChecked ? [...configured].filter(model => model && !provider.availableModels.includes(model)) : []
   const status = account?.connected && !account.planEnabled
     ? (zh ? '已登录。使用模型还需要授权 ChatGPT 套餐。' : 'Signed in. Grant access to your ChatGPT plan to use models.')

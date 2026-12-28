@@ -65,8 +65,9 @@ export function desktopProjectModels(owner: EnvironmentView): ProjectModels {
       const { target } = JSON.parse(read(key) ?? 'null') as ProjectDevelopment
       if (target.kind !== 'newConversation' || !target.agentRuntime || !target.projectId
         || key !== storageKey(owner, target.projectId)) continue
-      const { agentRuntime, providerId, model, thinkingLevel } = target
+      const { agentRuntime, providerId, connectionId, model, thinkingLevel } = target
       projects[target.projectId] = {
+        ...(connectionId ? { connectionId } : {}),
         agentRuntime, providerId: providerId ?? null, model: model ?? null, thinkingLevel: thinkingLevel ?? null,
       }
     } catch { /* Skip malformed preferences for this project only. */ }

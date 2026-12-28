@@ -6,12 +6,14 @@ export function emptyPopoutConversation(
   source?: Conversation | ConversationListItem | null,
 ): Conversation {
   const runtime = source?.agent_runtime ?? source?.agentRuntime
+  const connectionId = source?.connection_id ?? source?.connectionId
   return {
     id,
     revision: source?.revision ?? 0,
     title: source?.title ?? '',
     provider_id: source?.provider_id ?? '',
     model: source?.model ?? '',
+    ...(connectionId ? { connection_id: connectionId, connectionId } : {}),
     messages: [],
     created_at: source?.created_at ?? 0,
     updated_at: source?.updated_at ?? 0,

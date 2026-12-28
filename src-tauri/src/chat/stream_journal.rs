@@ -8,13 +8,14 @@ pub(super) fn new_for_app<R: Runtime>(
     app: &AppHandle<R>,
     conversation: &super::Conversation,
     snapshot: super::protocol::ChatRunSnapshot,
+    selection: Option<crate::settings::SessionModel<'_>>,
     on_failure: impl FnOnce(String) + Send + 'static,
 ) -> Result<StreamJournal, String> {
     let root = app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?;
-    StreamJournal::new(&root, conversation, snapshot, on_failure)
+    StreamJournal::new_with_model(&root, conversation, snapshot, selection, on_failure)
 }
 
 pub(crate) fn clear<R: Runtime>(app: &AppHandle<R>, conversation_id: &str, message_id: &str) {

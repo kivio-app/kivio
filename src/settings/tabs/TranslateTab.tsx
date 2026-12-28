@@ -57,9 +57,10 @@ export function TranslateTab({
           <ModelPairSelect
             providerId={settings.translatorProviderId}
             model={settings.translatorModel}
+            connectionId={settings.translatorConnectionId}
             providers={settings.providers}
-            onChange={(providerId, model) => {
-              onUpdateSettings({ translatorProviderId: providerId, translatorModel: model })
+            onChange={(providerId, model, connectionId) => {
+              onUpdateSettings({ translatorProviderId: providerId, translatorModel: model, translatorConnectionId: connectionId ?? null })
             }}
           />
         </SettingRow>

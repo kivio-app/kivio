@@ -7,6 +7,7 @@ import { KivioBlob } from '../../chat/public/mascot'
 import { PROVIDER_PRESETS } from '../../settings/public/modelSelection'
 import { OnboardingBlock, OnboardingStepFrame } from '../OnboardingStepFrame'
 import { ProviderSetupPanel } from '../ProviderSetupPanel'
+import { onboardingModelCandidates } from '../validation'
 
 type ProviderStepProps = {
   t: I18n
@@ -25,12 +26,13 @@ type OrbitBody = { key: string; name: string; baseUrl: string; live: boolean }
  * 中心状态随启用数量实时更新。
  */
 function ProviderOrbitArt({ t, settings }: { t: I18n; settings: Settings }) {
-  const live = settings.providers.filter((item) => item.enabled !== false && item.enabledModels.length > 0)
-  const modelCount = live.reduce((sum, item) => sum + item.enabledModels.length, 0)
+  const live = settings.providers.map(provider => ({ provider, count: onboardingModelCandidates(provider).length }))
+    .filter(({ count }) => count > 0)
+  const modelCount = live.reduce((sum, { count }) => sum + count, 0)
   const bodies: OrbitBody[] = [
-    ...live.map((item) => ({ key: item.id, name: item.name, baseUrl: item.baseUrl, live: true })),
+    ...live.map(({ provider }) => ({ key: provider.id, name: provider.name, baseUrl: provider.baseUrl, live: true })),
     ...PROVIDER_PRESETS
-      .filter((preset) => !live.some((item) => item.baseUrl === preset.baseUrl))
+      .filter((preset) => !live.some(({ provider }) => provider.baseUrl === preset.baseUrl))
       .map((preset) => ({ key: preset.name, name: preset.name, baseUrl: preset.baseUrl, live: false })),
   ].slice(0, 10)
   const inner = bodies.slice(0, 4)

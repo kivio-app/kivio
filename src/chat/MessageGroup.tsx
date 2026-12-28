@@ -1,5 +1,7 @@
-import { memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { Check, Columns2, Square, Trash2 } from 'lucide-react'
+import { peekSettings, subscribeSettings } from '../api/settingsCache'
+import { modelConnectionLabel } from './builtinModelCatalog'
 import type { ChatMessage, ChatToolArtifact, ModelRef } from './types'
 import type { ForkConversationOptions } from './api'
 import type { ChatReadingBlock } from './chatReadingPosition'
@@ -44,7 +46,7 @@ interface MessageGroupProps {
   onSelectColumn?: (groupId: string, messageId: string) => void
   onUpdateMessage?: (messageId: string, content: string) => Promise<void>
   onRegenerateMessage?: (messageId: string) => Promise<void>
-  onReplyWithModel?: (messageId: string, providerId: string, model: string) => Promise<void>
+  onReplyWithModel?: (messageId: string, providerId: string, model: string, connectionId?: string) => Promise<void>
   replyOccupiedModels?: ModelRef[]
   onForkMessage?: (messageId: string, options?: ForkConversationOptions) => Promise<void>
   onDeleteMessage?: (messageId: string) => Promise<void>
@@ -57,13 +59,13 @@ interface MessageGroupProps {
 interface GroupColumn {
   message: ChatMessage
   streaming: boolean
+  connectionLabel?: string
 }
 
-function columnModelLabel(provider: string | null | undefined, model: string | null | undefined, fallback: string): string {
-  const m = (model ?? '').trim()
-  const p = (provider ?? '').trim()
-  if (m && p) return `${m} | ${p}`
-  return m || p || fallback
+function columnModelLabel({ message, connectionLabel }: GroupColumn, fallback: string): string {
+  const model = message.model?.trim()
+  const provider = (message.provider_id ?? message.providerId)?.trim()
+  return [model, provider, connectionLabel].filter(Boolean).join(' | ') || fallback
 }
 
 function streamColumnToMessage(column: GroupColumnSnapshot): ChatMessage {
@@ -77,6 +79,7 @@ function streamColumnToMessage(column: GroupColumnSnapshot): ChatMessage {
     tool_calls: column.toolCalls,
     segments: column.segments,
     provider_id: column.providerId,
+    connection_id: column.connectionId,
     model: column.model,
     timestamp: Math.floor(Date.now() / 1000),
   }
@@ -136,7 +139,7 @@ function GroupColumnView({
   onSelectColumn?: (groupId: string, messageId: string) => void
   onUpdateMessage?: (messageId: string, content: string) => Promise<void>
   onRegenerateMessage?: (messageId: string) => Promise<void>
-  onReplyWithModel?: (messageId: string, providerId: string, model: string) => Promise<void>
+  onReplyWithModel?: (messageId: string, providerId: string, model: string, connectionId?: string) => Promise<void>
   replyOccupiedModels?: ModelRef[]
   onForkMessage?: (messageId: string, options?: ForkConversationOptions) => Promise<void>
   onDeleteMessage?: (messageId: string) => Promise<void>
@@ -166,8 +169,8 @@ function GroupColumnView({
         <div className="mb-1 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-neutral-500">
             {message.model && <ModelIcon model={message.model} size={14} />}
-            <span className="min-w-0 truncate" title={columnModelLabel(message.provider_id, message.model, t.chatMsgModel)}>
-              {columnModelLabel(message.provider_id, message.model, t.chatMsgModel)}
+            <span className="min-w-0 truncate" title={columnModelLabel(column, t.chatMsgModel)}>
+              {columnModelLabel(column, t.chatMsgModel)}
             </span>
           </div>
           {!live && onSelectColumn && (
@@ -292,16 +295,18 @@ function GroupFooter({
       </div>
       {/* 模型 chip：图标 + 模型名（短，无边框），当前显示/选中的淡绿高亮 */}
       <div className="flex min-w-0 flex-wrap items-center gap-0.5">
-        {columns.map(({ message }) => {
+        {columns.map((column) => {
+          const { message, connectionLabel } = column
           const isActive = message.id === activeMessageId
-          const shortLabel = (message.model ?? '').trim() || columnModelLabel(message.provider_id, message.model, t.chatMsgModel)
+          const shortLabel = [message.model?.trim(), connectionLabel].filter(Boolean).join(' · ')
+            || columnModelLabel(column, t.chatMsgModel)
           return (
             <div key={message.id} className="inline-flex items-center">
               <button
                 type="button"
                 onClick={() => onSelectChip(message.id)}
                 aria-pressed={isActive}
-                title={columnModelLabel(message.provider_id, message.model, t.chatMsgModel)}
+                title={columnModelLabel(column, t.chatMsgModel)}
                 className={`inline-flex max-w-[160px] shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
                   isActive
                     ? 'bg-success-soft text-success'
@@ -367,20 +372,27 @@ function MessageGroupBase({
   // tabs 模式当前显示的列 message id（未显式选 → 跟随选中条 / 第一条）。
   const [tabMessageId, setTabMessageId] = useState<string | null>(null)
 
+  const providers = useSyncExternalStore(subscribeSettings, peekSettings)?.providers
   const columns = useMemo<GroupColumn[]>(() => {
+    const makeColumn = (message: ChatMessage, streaming: boolean): GroupColumn => {
+      const connectionId = message.connection_id ?? message.connectionId
+      const provider = connectionId ? providers?.find(item => item.id === (message.provider_id ?? message.providerId)) : undefined
+      const connectionLabel = modelConnectionLabel(provider, connectionId)?.label ?? connectionId ?? undefined
+      return { message, streaming, connectionLabel }
+    }
     if (live && liveGroup) {
       return liveGroup.columns.flatMap((column, index) => {
         if (column.messageId.startsWith('pending-') && !column.streaming) {
           const persisted = messages[index]
-          return persisted ? [{ message: persisted, streaming: false }] : []
+          return persisted ? [makeColumn(persisted, false)] : []
         }
-        return [{ message: streamColumnToMessage(column), streaming: column.streaming }]
+        return [makeColumn(streamColumnToMessage(column), column.streaming)]
       })
     }
-    return messages.map((message) => ({ message, streaming: false }))
+    return messages.map(message => makeColumn(message, false))
     // groupsVersion：流式列被原地 mutate，靠版本号让 memo 重算（见上方注释）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, liveGroup, messages, groupsVersion])
+  }, [live, liveGroup, messages, groupsVersion, providers])
 
   if (columns.length === 0) return null
 

@@ -150,6 +150,32 @@ it('lists only providers and models that can generate the selected media kind', 
   expect(screen.getByLabelText('模型')).toHaveTextContent('grok-imagine-video')
 })
 
+it('submits the selected connection for same-name image models', async () => {
+  const model = 'gpt-image-1'
+  const makeConnection = (id: string, label: string, apiFormat = 'openai_chat') => ({
+    id, label, apiKey: 'test-key', apiFormat, enabled: true,
+    availableModels: [model], enabledModels: [model],
+  })
+  vi.mocked(getSettingsCached).mockResolvedValue({
+    providers: [{
+      id: 'p', name: 'Provider', enabled: true, enabledModels: [model],
+      connections: [makeConnection('first', 'Primary'), makeConnection('second', 'Secondary'), makeConnection('blocked', 'Blocked', 'anthropic_messages')],
+    }],
+    defaultModels: { imageGeneration: { providerId: 'p', model, connectionId: 'second' } },
+  } as Settings)
+  vi.mocked(mediaStationApi.start).mockResolvedValue(job)
+  render(<MediaStation onOpenSettings={vi.fn()} />)
+  await waitFor(() => expect(screen.getByLabelText('模型')).toHaveTextContent('Secondary'))
+  fireEvent.click(screen.getByLabelText('模型'))
+  expect(screen.queryByRole('option', { name: /Blocked/ })).toBeNull()
+  fireEvent.click(screen.getByRole('option', { name: /Primary/ }))
+  fireEvent.change(screen.getByLabelText('创作描述'), { target: { value: '晨光花瓶' } })
+  fireEvent.click(screen.getByRole('button', { name: '开始生成' }))
+  await waitFor(() => expect(mediaStationApi.start).toHaveBeenCalledWith(expect.objectContaining({
+    providerId: 'p', model, connectionId: 'first',
+  })))
+})
+
 it('fetches an accepted video again instead of submitting a new paid task', async () => {
   const video = { ...job, status: 'failed' as const, error: 'HTTP 502 Bad Gateway', providerTaskId: 'remote-1', request: { ...job.request, kind: 'video' as const, model: 'grok-imagine-video' } }
   vi.mocked(mediaStationApi.list).mockResolvedValue([video])

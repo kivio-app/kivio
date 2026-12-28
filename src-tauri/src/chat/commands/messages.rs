@@ -76,8 +76,9 @@ pub(super) fn history_unchanged(
         .all(|expected| by_id.get(expected.id.as_str()).copied() == Some(expected))
 }
 
-/// 多答组的列标识：(group_id, provider_id, model)。单模型为 None（字段写 None）。
-type AssistantGroupMeta = (String, String, String);
+/// 多答组的列标识：(group_id, provider_id, model, connection_id)。
+/// 单模型为 None；旧调用可传 None 连接来源。
+type AssistantGroupMeta = (String, String, String, Option<String>);
 
 /// 反向对账:给「有工具分段但无对应记录」的孤立 `tool_call_id` 合成一条中断态
 /// (`Cancelled`)占位记录,追加进 `tool_calls`。
@@ -248,9 +249,9 @@ pub(crate) fn build_assistant_message(
         Vec::new()
     };
 
-    let (group_id, provider_id, model) = match group_meta {
-        Some((g, p, m)) => (Some(g), Some(p), Some(m)),
-        None => (None, None, None),
+    let (group_id, provider_id, model, connection_id) = match group_meta {
+        Some((g, p, m, connection_id)) => (Some(g), Some(p), Some(m), connection_id),
+        None => (None, None, None, None),
     };
 
     ChatMessage {
@@ -283,6 +284,7 @@ pub(crate) fn build_assistant_message(
         group_id,
         provider_id,
         model,
+        connection_id,
         timestamp: chrono::Local::now().timestamp(),
         degraded: None,
     }
@@ -313,7 +315,7 @@ pub(super) fn build_error_arm_message(
         None,
         None,
         None,
-        Some((group_id.to_string(), provider_id, model)),
+        Some((group_id.to_string(), provider_id, model, None)),
     )
 }
 
@@ -327,6 +329,7 @@ pub(crate) async fn push_assistant_message(
     state: &State<'_, AppState>,
     settings: &Settings,
     conversation: &mut Conversation,
+    binding: Option<crate::settings::SessionModel<'_>>,
     message_id: String,
     content: String,
     reasoning: Option<String>,
@@ -367,8 +370,12 @@ pub(crate) async fn push_assistant_message(
         None,
     );
     message.run_duration_ms = Some(run_duration_ms);
-    message.provider_id = Some(conversation.provider_id.clone());
-    message.model = Some(conversation.model.clone());
+    // 落盘的是本次内置请求的目标；不改写会话默认值，也不给外部 CLI 附加内置 Key。
+    if let Some(binding) = binding {
+        message.provider_id = Some(binding.provider_id.to_owned());
+        message.model = Some(binding.model.to_owned());
+        message.connection_id = binding.connection_id.map(str::to_owned);
+    }
     message.degraded = degraded;
     message.turn_diff = turn_diff;
     if let Some(delivery) = external_delivery.as_ref() {
@@ -666,6 +673,7 @@ pub(super) fn build_partial_assistant_snapshot(
         group_id: None,
         provider_id: None,
         model: None,
+        connection_id: None,
         timestamp: chrono::Local::now().timestamp(),
         degraded: None,
     };

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { X, RefreshCw, Check } from 'lucide-react'
-import { api } from '../api/tauri'
-import type { ProviderRequestConfig } from '../api/tauri'
+import { api, type ModelProvider } from '../api/tauri'
+import { providerCatalogConnections, providerConnectionInput, providerConnectionLabel, providerModelCandidates, redactProviderKey } from '../data/modelCatalog'
 import { ModelIcon } from '../components/ModelIcon'
 import { Button, IconButton } from '../components/Button'
 import { Modal } from '../components/Modal'
+import type { VerifiedModelIntent } from './providerDraftIntents'
 import { Checkbox } from './components'
 import { MODEL_TEST_CONCURRENCY, runPool } from '../components/providerModelTestPool'
 
@@ -16,29 +17,27 @@ type Result = { status: 'queued' | 'testing' | 'ok' | 'fail'; error?: string }
  * 每个模型发一条短对话请求（后端 test_provider_connection 带 model），
  * 失败时展示后端原始报错（含 404/503 等状态码）。
  */
-export function ProviderModelTestModal({
-  providerId,
-  baseUrl,
-  apiKeys,
-  disabledKeyIndices,
-  apiFormat,
-  request,
-  models,
-  lang,
-  onClose,
-}: {
-  providerId: string
-  baseUrl: string
-  apiKeys: string[]
-  disabledKeyIndices?: number[]
-  apiFormat: string
-  /** 编辑中的请求配置：测试必须和真实聊天带一样的头，否则「测试通过、聊天 403」。 */
-  request?: ProviderRequestConfig
-  models: string[]
+export function ProviderModelTestModal({ provider, lang, onClose, onVerified }: {
+  onVerified?: (intent: VerifiedModelIntent) => void
+  provider: ModelProvider
   lang: Lang
   onClose: () => void
 }) {
-  const [selected, setSelected] = useState<Set<string>>(() => new Set(models))
+  const connections = provider.request?.oauth ? [] : provider.connections ?? []
+  const candidates = providerModelCandidates({ ...provider, enabled: true, connections }, 'chat')
+  const sources = connections.length > 0 ? providerCatalogConnections({ ...provider, connections }) : [undefined]
+  const targets = sources.flatMap(connection => {
+    const sourceLabel = connection ? providerConnectionLabel(connections, connections.indexOf(connection)) : ''
+    const models = candidates.filter(item => item.connectionId === connection?.id)
+    const modelIds: (string | undefined)[] = models.length > 0 ? models.map(item => item.model) : [undefined]
+    return modelIds.map(model => {
+      const name = model ?? (lang === 'zh' ? '检查连接' : 'Check connection')
+      return { key: JSON.stringify([connection?.id, model]), model, connection,
+        label: sourceLabel ? name + ' · ' + sourceLabel : name }
+    })
+  })
+  const targetKeys = targets.map(target => target.key)
+  const [selected, setSelected] = useState(() => new Set(targetKeys))
   const [results, setResults] = useState<Record<string, Result>>({})
   const [running, setRunning] = useState(false)
   const runIdRef = useRef(0)
@@ -50,7 +49,7 @@ export function ProviderModelTestModal({
   const t = {
     title: lang === 'zh' ? '测试模型' : 'Test Models',
     selectAll: lang === 'zh' ? '全选' : 'Select all',
-    empty: lang === 'zh' ? '尚未添加模型，请先「获取模型列表」。' : 'No models yet — use "Fetch Models" first.',
+    empty: lang === 'zh' ? '没有可测试的连接。' : 'No connections available to test.',
     run: lang === 'zh' ? '开始测试' : 'Run test',
     running: lang === 'zh' ? '测试中…' : 'Testing…',
     ok: lang === 'zh' ? '正常' : 'OK',
@@ -61,7 +60,8 @@ export function ProviderModelTestModal({
       lang === 'zh' ? `${done}/${total}` : `${done}/${total}`,
   }
 
-  const allChecked = models.length > 0 && selected.size === models.length
+  const selectedCount = targetKeys.filter(key => selected.has(key)).length
+  const allChecked = targets.length > 0 && selectedCount === targets.length
   const toggle = (m: string) =>
     setSelected((prev) => {
       const next = new Set(prev)
@@ -69,43 +69,45 @@ export function ProviderModelTestModal({
       else next.add(m)
       return next
     })
-  const toggleAll = () => setSelected(allChecked ? new Set() : new Set(models))
+  const toggleAll = () => setSelected(allChecked ? new Set() : new Set(targetKeys))
 
   const finishedCount = Object.values(results).filter(
     (r) => r.status === 'ok' || r.status === 'fail',
   ).length
 
   const runTests = async () => {
-    const targets = models.filter((m) => selected.has(m))
-    if (targets.length === 0 || running) return
+    const selectedTargets = targets.filter(target => selected.has(target.key))
+    if (selectedTargets.length === 0 || running) return
     const runId = ++runIdRef.current
     setRunning(true)
     setResults(
-      Object.fromEntries(targets.map((m) => [m, { status: 'queued' as const }])),
+      Object.fromEntries(selectedTargets.map(({ key }) => [key, { status: 'queued' as const }])),
     )
-    await runPool(targets, MODEL_TEST_CONCURRENCY, async (model) => {
+    await runPool(selectedTargets, MODEL_TEST_CONCURRENCY, async ({ key, model, connection }) => {
       if (runIdRef.current !== runId) return
-      setResults((prev) => ({ ...prev, [model]: { status: 'testing' } }))
+      setResults((prev) => ({ ...prev, [key]: { status: 'testing' } }))
+      const catalogInfo = connection ? connection.modelInfo : provider.modelInfo
+      const input = {
+        ...providerConnectionInput(provider, connection),
+        model,
+        advertisedProtocols: model === undefined ? undefined : catalogInfo?.[model]?.advertisedProtocols,
+        verifiedProtocol: model === undefined ? undefined : catalogInfo?.[model]?.verifiedProtocol,
+      }
       try {
-        const r = await api.testProviderConnection(providerId, {
-          id: providerId,
-          baseUrl,
-          apiKeys,
-          disabledKeyIndices,
-          apiFormat,
-          model,
-          request,
-        })
+        const r = await api.testProviderConnection(provider.id, input)
         if (runIdRef.current !== runId) return
+        if (r.success && model && r.verifiedProtocol) {
+          onVerified?.({ type: 'verified-model', provider, connectionId: connection?.id, model, protocol: r.verifiedProtocol })
+        }
         setResults((prev) => ({
           ...prev,
-          [model]: r.success ? { status: 'ok' } : { status: 'fail', error: r.error },
+          [key]: r.success ? { status: 'ok' } : { status: 'fail', error: r.error && redactProviderKey(r.error, input.apiKeys) },
         }))
       } catch (e) {
         if (runIdRef.current !== runId) return
         setResults((prev) => ({
           ...prev,
-          [model]: { status: 'fail', error: e instanceof Error ? e.message : String(e) },
+          [key]: { status: 'fail', error: redactProviderKey(e instanceof Error ? e.message : String(e), input.apiKeys) },
         }))
       }
     })
@@ -132,37 +134,37 @@ export function ProviderModelTestModal({
           </IconButton>
         </div>
 
-        {models.length === 0 ? (
+        {targets.length === 0 ? (
           <p className="kv-mtest-empty">{t.empty}</p>
         ) : (
           <>
             <div className="kv-mtest-toolbar">
-              <Checkbox checked={allChecked} indeterminate={!allChecked && selected.size > 0} onChange={toggleAll}>
+              <Checkbox checked={allChecked} indeterminate={!allChecked && selectedCount > 0} onChange={toggleAll} disabled={running}>
                 {t.selectAll}
               </Checkbox>
               <span className="kv-row-desc">
                 {running
-                  ? t.progress(finishedCount, selected.size)
-                  : t.selectedCount(selected.size)}
+                  ? t.progress(finishedCount, selectedCount)
+                  : t.selectedCount(selectedCount)}
               </span>
             </div>
 
             <ul className="kv-mtest-list custom-scrollbar">
-              {models.map((model) => {
-                const res = results[model]
+              {targets.map(({ key, model, label }) => {
+                const res = results[key]
                 return (
-                  <li key={model} className="kv-mtest-item">
+                  <li key={key} className="kv-mtest-item">
                     <div className="kv-mtest-row">
                       <input
                         type="checkbox"
                         className="kv-checkbox"
-                        aria-label={model}
-                        checked={selected.has(model)}
-                        onChange={() => toggle(model)}
+                        aria-label={label}
+                        checked={selected.has(key)}
+                        onChange={() => toggle(key)}
                         disabled={running}
                       />
-                      <ModelIcon model={model} size={16} />
-                      <span className="kv-mtest-name" title={model}>{model}</span>
+                      {model && <ModelIcon model={model} size={16} />}
+                      <span className="kv-mtest-name" title={label}>{label}</span>
                       <span className={statusClass(res?.status)}>
                         {res?.status === 'testing' && (
                           <RefreshCw size={12} className="animate-spin" />
@@ -187,11 +189,11 @@ export function ProviderModelTestModal({
 
         <div className="kv-mtest-foot">
           <Button variant="ghost" onClick={onClose} data-tauri-drag-region="false">{t.close}</Button>
-          {models.length > 0 && (
+          {targets.length > 0 && (
             <Button
               variant="primary"
               onClick={runTests}
-              disabled={running || selected.size === 0}
+              disabled={running || selectedCount === 0}
               data-tauri-drag-region="false"
             >
               <RefreshCw size={12} className={running ? 'animate-spin' : ''} />

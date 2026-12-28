@@ -27,13 +27,13 @@ pub trait RetrievalBackend: Sync {
         &'a self,
         provider_id: &'a str,
         model: &'a str,
+        connection_id: Option<&'a str>,
         query: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<f32>, String>> + Send + 'a>>;
 
     fn rerank<'a>(
         &'a self,
-        provider_id: &'a str,
-        model: &'a str,
+        config: &'a RerankConfig,
         query: &'a str,
         documents: &'a [String],
         top_n: usize,
@@ -66,6 +66,7 @@ pub struct RetrievalRequest {
 pub struct RerankConfig {
     pub provider_id: String,
     pub model: String,
+    pub connection_id: Option<String>,
 }
 
 /// Why a candidate did or didn't make the final context.
@@ -196,14 +197,18 @@ pub async fn retrieve_with(
     let libs = super::load_libraries(app)?;
     let root = super::kb_root(app)?;
 
-    // Group libraries by (embedding provider, model) so each group embeds the
-    // query with its own model; fused (cosine) scores merge across groups.
+    // 只有共享同一嵌入来源的库才能复用查询向量。同名模型的不同连接可能生成不同向量。
     let mut warnings = Vec::new();
-    let mut groups: BTreeMap<(String, String), Vec<&super::KnowledgeLibrary>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str, Option<&str>), Vec<&super::KnowledgeLibrary>> =
+        BTreeMap::new();
     for id in &req.kb_ids {
         if let Some(l) = libs.iter().find(|l| &l.id == id) {
             groups
-                .entry((l.embedding_provider_id.clone(), l.embedding_model.clone()))
+                .entry((
+                    l.embedding_provider_id.as_str(),
+                    l.embedding_model.as_str(),
+                    l.embedding_connection_id.as_deref(),
+                ))
                 .or_default()
                 .push(l);
         } else {
@@ -215,10 +220,12 @@ pub async fn retrieve_with(
     let mut embed_ms = 0u64;
     let mut search_ms = 0u64;
     let mut merged: Vec<KbCandidate> = Vec::new();
-    for ((provider_id, model), ids) in groups {
+    for ((provider_id, model, connection_id), ids) in groups {
         let t_embed = Instant::now();
         let qvec = if req.weight_vector > 0.0 {
-            let result = backend.embed_query(&provider_id, &model, &req.query).await;
+            let result = backend
+                .embed_query(provider_id, model, connection_id, &req.query)
+                .await;
             match result {
                 Ok(vector) => vector,
                 Err(error) => {
@@ -347,9 +354,7 @@ pub async fn retrieve_with(
                 .map(|c| c.fused.chunk.text.clone())
                 .collect();
             let t = Instant::now();
-            let result = backend
-                .rerank(&rc.provider_id, &rc.model, &req.query, &docs, send_n)
-                .await;
+            let result = backend.rerank(rc, &req.query, &docs, send_n).await;
             rerank_ms = t.elapsed().as_millis() as u64;
             match result {
                 Ok(scored) if !scored.is_empty() => {
@@ -544,6 +549,99 @@ mod tests {
     use super::*;
     use crate::knowledge_base::store::FusedCandidate;
     use crate::knowledge_base::KnowledgeChunk;
+
+    #[tokio::test]
+    async fn embeds_once_per_connection_and_keeps_legacy_libraries_separate() {
+        use std::path::PathBuf;
+        use std::sync::Mutex;
+
+        struct Root(tempfile::TempDir);
+        impl ChatDataRoot for Root {
+            fn chat_data_root(&self) -> Result<PathBuf, String> {
+                Ok(self.0.path().to_path_buf())
+            }
+        }
+
+        #[derive(Default)]
+        struct Backend(Mutex<Vec<Option<String>>>);
+        impl RetrievalBackend for Backend {
+            fn embed_query<'a>(
+                &'a self,
+                provider_id: &'a str,
+                model: &'a str,
+                connection_id: Option<&'a str>,
+                query: &'a str,
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<f32>, String>> + Send + 'a>> {
+                assert_eq!(
+                    (provider_id, model, query),
+                    ("provider", "shared-model", "sample")
+                );
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(connection_id.map(str::to_owned));
+                Box::pin(async { Ok(vec![1.0, 0.0]) })
+            }
+
+            fn rerank<'a>(
+                &'a self,
+                _: &'a RerankConfig,
+                _: &'a str,
+                _: &'a [String],
+                _: usize,
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<(usize, f32)>, String>> + Send + 'a>>
+            {
+                unreachable!()
+            }
+        }
+
+        let root = Root(tempfile::tempdir().unwrap());
+        let legacy =
+            super::super::create_library(&root, "Legacy", "provider", "shared-model").unwrap();
+        assert!(serde_json::to_value(&legacy)
+            .unwrap()
+            .get("embeddingConnectionId")
+            .is_none());
+        let mut ids = vec![legacy.id];
+        for (name, connection_id) in [
+            ("First", "key-a"),
+            ("Another", "key-a"),
+            ("Second", "key-b"),
+        ] {
+            let library = super::super::create_library_with_connection(
+                &root,
+                name,
+                "provider",
+                "shared-model",
+                Some(connection_id),
+            )
+            .unwrap();
+            ids.push(library.id);
+        }
+        let backend = Backend::default();
+        let response = retrieve_with(
+            &root,
+            &backend,
+            &RetrievalRequest {
+                query: "sample".into(),
+                kb_ids: ids,
+                candidate_k: 5,
+                rerank_top_k: 0,
+                context_top_k: 5,
+                weight_vector: 1.0,
+                weight_keyword: 0.0,
+                rerank: None,
+                min_score: 0.0,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(response.warnings.is_empty(), "{:?}", response.warnings);
+        assert_eq!(
+            backend.0.into_inner().unwrap(),
+            [None, Some("key-a".into()), Some("key-b".into())]
+        );
+    }
 
     fn cand(
         rerank_score: Option<f32>,

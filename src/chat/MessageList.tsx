@@ -161,9 +161,10 @@ export interface MessageListProps {
   assistantStreamStatsByMessageId?: Record<string, AssistantStreamStats>
   onUpdateMessage?: (messageId: string, content: string) => Promise<void>
   onRegenerateMessage?: (messageId: string, newContent?: string) => Promise<void>
-  onReplyWithModel?: (messageId: string, providerId: string, model: string) => Promise<void>
+  onReplyWithModel?: (messageId: string, providerId: string, model: string, connectionId?: string) => Promise<void>
   sessionProviderId?: string
   sessionModel?: string
+  sessionConnectionId?: string | null
   onForkMessage?: (messageId: string, options?: ForkConversationOptions) => Promise<void>
   /** 项目对话的工作目录；非空且为可写 Git 仓库时，建分支按钮提供同步创建独立工作树选项。 */
   forkWorktreeWorkdir?: string
@@ -307,6 +308,7 @@ function MessageListBase({
   onReplyWithModel,
   sessionProviderId = '',
   sessionModel = '',
+  sessionConnectionId,
   onForkMessage,
   forkWorktreeWorkdir = '',
   forkWorktreeRepository = null,
@@ -403,7 +405,7 @@ function MessageListBase({
   // dedicated live-group row.
   const liveGroupModelsKey = liveGroup
     ? `${liveGroup.groupId}\0${liveGroup.columns
-      .map((column) => `${column.providerId ?? ''}:${column.model ?? ''}`)
+      .map((column) => `${column.providerId ?? ''}:${column.connectionId ?? ''}:${column.model ?? ''}`)
       .join('\0')}`
     : ''
   const liveGroupId = liveGroup?.groupId ?? null
@@ -415,6 +417,7 @@ function MessageListBase({
         groupId: liveGroupId,
         labels: liveGroupColumns.map((column) => ({
           providerId: column.providerId,
+          connectionId: column.connectionId,
           model: column.model,
         })),
       }
@@ -786,9 +789,9 @@ function MessageListBase({
     if (!last || !span) return null
     return {
       ids: new Set(span.siblings.map(message => message.id)),
-      occupiedModels: occupiedReplyModels(tail, last.id, sessionProviderId, sessionModel),
+      occupiedModels: occupiedReplyModels(tail, last.id, sessionProviderId, sessionModel, sessionConnectionId),
     }
-  }, [tail, sessionModel, sessionProviderId])
+  }, [tail, sessionConnectionId, sessionModel, sessionProviderId])
 
   const boundaries = useMemo(() => {
     const resolved = resolveCompactionBoundaries(messages, contextState)

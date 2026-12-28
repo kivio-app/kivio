@@ -214,6 +214,7 @@ describe('useConversationMetaMutations: runtime', () => {
         agentRuntime: BUILTIN,
         providerId: 'openai',
         model: 'gpt-4.1',
+        connectionId: 'key-a',
         thinkingLevel: 'medium',
       },
       inheritGlobalL1: true,
@@ -248,12 +249,22 @@ describe('useConversationMetaMutations: runtime', () => {
     expect(getNotices()).toContainEqual(expect.objectContaining({ tone: 'error', message: 'bot sync rejected' }))
 
     for (const notice of getNotices()) dismissNotice(notice.id)
+    // 同名模型只换 Key 时，后续思考档位更新也要沿用已保存的新来源。
+    const selected = { ...sampleBot.runtime, connectionId: 'key-b' }
+    botsUpdateSpy.mockResolvedValueOnce({ ...sampleBot, runtime: selected })
+    mockUpdate.mockResolvedValueOnce({
+      ...botHomeConv, agent_runtime: BUILTIN, model: 'gpt-4.1', connection_id: 'key-b', thinking_level: 'medium',
+    })
+    await act(async () => { await result.current.changeModel('openai', 'gpt-4.1', 'key-b') })
+    expect(botsUpdateSpy).toHaveBeenLastCalledWith('bot_sync', { runtime: selected })
+
     botsUpdateSpy.mockRejectedValueOnce(new Error('thinking sync rejected'))
     mockUpdate.mockResolvedValueOnce(botHomeConv)
 
     await act(async () => { await result.current.changeThinkingLevel('low') })
     expect(botsUpdateSpy).toHaveBeenLastCalledWith('bot_sync', {
       runtime: expect.objectContaining({
+        connectionId: 'key-b',
         thinkingLevel: 'low',
       }),
     })

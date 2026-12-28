@@ -163,11 +163,13 @@ export function createChatRunCommands({
         persistence.regenerateMessage(conversationId, messageId, trimmedContent)
       ))
     },
-    async replyWithModel({ conversation, messageId, providerId, model }: {
+    async replyWithModel({ conversation, messageId, providerId, model, connectionId }: {
       conversation: Conversation | null
       messageId: string
       providerId: string
       model: string
+      /** Stable provider connection identity; omitted for legacy model references. */
+      connectionId?: string | null
     }): Promise<RunCommandResult> {
       if (!conversation) return rejected(null, 'no_conversation')
       const conversationId = conversation.id
@@ -188,6 +190,10 @@ export function createChatRunCommands({
           ...span.siblings.map((message) => ({
             providerId: message.provider_id ?? message.providerId ?? conversation.provider_id ?? '',
             model: message.model ?? conversation.model ?? '',
+            connectionId: message.connection_id ?? message.connectionId ?? (
+              (message.provider_id ?? message.providerId ?? conversation.provider_id) === conversation.provider_id
+                && (message.model ?? conversation.model) === conversation.model
+                ? (conversation.connection_id ?? conversation.connectionId) : undefined),
             messageId: message.id,
             streaming: false,
             content: message.content,
@@ -195,7 +201,7 @@ export function createChatRunCommands({
             toolCalls: message.tool_calls ?? message.toolCalls ?? [],
             segments: message.segments ?? [],
           })),
-          { providerId, model },
+          { providerId, model, connectionId },
         ] },
       })
       if (!lease) return rejected(conversationId, 'busy', '该对话正在生成中，请稍后再试')
@@ -205,9 +211,9 @@ export function createChatRunCommands({
       } catch (error) {
         return abortStart('replyWithModel', conversationId, lease, error)
       }
-      return execute('replyWithModel', conversationId, lease, () => (
-        persistence.replyWithModel(conversationId, messageId, providerId, model, groupId)
-      ))
+      return execute('replyWithModel', conversationId, lease, () => connectionId
+        ? persistence.replyWithModel(conversationId, messageId, providerId, model, connectionId, groupId)
+        : persistence.replyWithModel(conversationId, messageId, providerId, model, groupId))
     },
   }
 }

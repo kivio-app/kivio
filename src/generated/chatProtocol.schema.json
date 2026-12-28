@@ -2582,6 +2582,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "connectionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "groupId": {
           "type": "string"
         },
@@ -3017,9 +3023,23 @@
     "TurnModelSelection": {
       "additionalProperties": false,
       "properties": {
+        "connection_id": {
+          "description": "Stable provider connection identity used for this turn; absent on legacy records.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "effort": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "legacy_unlisted": {
+          "description": "只有未绑定的旧手动模型借用默认来源时才写入。中断后只允许沿用该来源。",
+          "type": [
+            "boolean",
             "null"
           ]
         },

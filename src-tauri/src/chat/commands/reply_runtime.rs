@@ -1,7 +1,7 @@
 use kivio_agent_sdk::agent::{EntryId, SessionHistory};
 use uuid::Uuid;
 
-use crate::settings::{ModelProvider, Settings};
+use crate::settings::{ModelProvider, SessionModel, Settings};
 use crate::state::AppState;
 
 use super::ChatMessage;
@@ -10,32 +10,48 @@ pub(crate) use crate::chat::runtime_state::CHAT_REPLY_BUSY_ERROR;
 /// 多模型一问多答的并排上限（决策 D4）。超过此数不允许发送。
 pub(super) const MAX_REPLY_MODELS: usize = 4;
 
-pub(super) fn resolve_reply_provider<'a>(
-    settings: &'a Settings,
-    provider_id: &str,
-    model: &str,
-) -> Result<&'a ModelProvider, String> {
+pub(crate) fn resolve_reply_provider(
+    settings: &Settings,
+    selection: SessionModel<'_>,
+) -> Result<ModelProvider, String> {
+    resolve_turn_provider(settings, selection, false)
+}
+
+pub(super) fn resolve_turn_provider(
+    settings: &Settings,
+    selection: SessionModel<'_>,
+    resume_unlisted: bool,
+) -> Result<ModelProvider, String> {
     let provider = settings
-        .get_provider(provider_id)
+        .get_provider(selection.provider_id)
         .ok_or_else(|| "Chat provider not found".to_string())?;
-    provider
-        .require_authentication(|| crate::chat::format_chat_login_required_error(&provider.name))?;
-    if model.trim().is_empty() {
+    if selection.model.trim().is_empty() {
         return Err(crate::chat::chat_missing_model_error());
     }
+    let provider = if resume_unlisted {
+        // 旧手动模型不依赖目录，但续跑必须锁定原来的启用连接，不能按新顺序重新选源。
+        let original = selection
+            .connection_id
+            .and_then(|id| provider.connection_by_id(id))
+            .ok_or_else(|| "所选模型来源已停用或不可用，请重新选择".to_string())?;
+        provider.for_connection_with_model(original, Some(selection.model))
+    } else {
+        provider.resolve_chat_connection(selection.model, selection.connection_id)
+    };
+    if !provider.enabled {
+        return Err("所选模型来源已停用或不可用，请重新选择".into());
+    }
+    provider
+        .require_authentication(|| crate::chat::format_chat_login_required_error(&provider.name))?;
     Ok(provider)
 }
 
-/// 由会话级 `reply_models` 解析出本次发送要 fan-out 的「臂」列表。
-/// 返回去重后（按 provider_id+model）、保序的 `(provider_id, model)`。
-/// - 0 或 1 个有效臂 → 返回长度 ≤1（调用方走单模型现状路径，行为不变）。
-/// - ≥2 个 → 多模型 fan-out。
-/// 校验：上限 `MAX_REPLY_MODELS`（超出 `Err`）；provider 必须存在（不存在的臂跳过）；
-/// 空 model 跳过。
+/// 先为旧列解析可显式绑定的来源，再按供应商、模型和连接 ID 保序去重。
+/// 显式来源即使已经失效也保留，由对应列报告错误。旧手动模型仍允许走默认连接。
 pub(super) fn resolve_reply_arms(
     settings: &Settings,
     reply_models: &[crate::chat::ModelRef],
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<(String, String, Option<String>)>, String> {
     if reply_models.len() > MAX_REPLY_MODELS {
         return Err(format!(
             "多模型并行回答最多同时选择 {MAX_REPLY_MODELS} 个模型（当前 {}）。",
@@ -50,12 +66,23 @@ pub(super) fn resolve_reply_arms(
         if provider_id.is_empty() || model.is_empty() {
             continue;
         }
-        if settings.get_provider(provider_id).is_none() {
+        let provider = settings.get_provider(provider_id);
+        let explicit = model_ref
+            .connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        if provider.is_none() && explicit.is_none() {
             continue;
         }
-        let key = format!("{provider_id}\u{0}{model}");
-        if seen.insert(key) {
-            arms.push((provider_id.to_string(), model.to_string()));
+        let connection_id =
+            explicit.or_else(|| provider.and_then(|p| p.legacy_chat_connection_id(model)));
+        if seen.insert((provider_id, model, connection_id)) {
+            arms.push((
+                provider_id.to_owned(),
+                model.to_owned(),
+                connection_id.map(str::to_owned),
+            ));
         }
     }
     Ok(arms)
@@ -160,12 +187,23 @@ impl<'a> ChatReplyGuard<'a> {
         conversation: &super::Conversation,
         message_id: &str,
     ) -> Result<crate::chat::protocol::RegisteredRunGuard<R>, String> {
+        self.register_single_with_model(app, conversation, message_id, None)
+    }
+
+    pub(super) fn register_single_with_model<R: crate::host::Runtime>(
+        &self,
+        app: &crate::host::AppHandle<R>,
+        conversation: &super::Conversation,
+        message_id: &str,
+        selection: Option<SessionModel<'_>>,
+    ) -> Result<crate::chat::protocol::RegisteredRunGuard<R>, String> {
         crate::chat::protocol::register_reply_run(
             app,
             conversation,
             self.run_id(),
             message_id,
             None,
+            selection,
         )?;
         Ok(crate::chat::protocol::RegisteredRunGuard::new(
             app,
@@ -239,6 +277,7 @@ pub(super) struct ReplyArm {
     pub(super) arm_index: usize,
     pub(super) provider_id: String,
     pub(super) model: String,
+    pub(super) connection_id: Option<String>,
     pub(super) run_id: String,
     pub(super) message_id: String,
 }
@@ -252,6 +291,26 @@ impl ReplyArm {
         provider_id: String,
         model: String,
     ) -> Self {
+        Self::new_with_connection(
+            group_id,
+            group_size,
+            active_arm_count,
+            arm_index,
+            provider_id,
+            model,
+            None,
+        )
+    }
+
+    pub(super) fn new_with_connection(
+        group_id: String,
+        group_size: usize,
+        active_arm_count: usize,
+        arm_index: usize,
+        provider_id: String,
+        model: String,
+        connection_id: Option<String>,
+    ) -> Self {
         Self {
             group_id,
             group_size,
@@ -259,6 +318,7 @@ impl ReplyArm {
             arm_index,
             provider_id,
             model,
+            connection_id,
             run_id: format!("chat-run-{}", Uuid::new_v4()),
             message_id: format!("msg_{}", Uuid::new_v4()),
         }
@@ -281,7 +341,9 @@ impl ReplyArm {
                 arm_index: self.arm_index as u32,
                 provider_id: self.provider_id.clone(),
                 model: self.model.clone(),
+                connection_id: self.connection_id.clone(),
             }),
+            None,
         )?;
         Ok(crate::chat::protocol::RegisteredRunGuard::new(
             app,
@@ -314,6 +376,7 @@ impl ReplyArm {
                 active_skill_id,
             );
             message.id.clone_from(&self.message_id);
+            message.connection_id.clone_from(&self.connection_id);
             outcome.message = Some(message);
         }
         outcome
@@ -353,6 +416,134 @@ mod tests {
     use super::*;
 
     #[test]
+    fn conversation_model_only_inherits_a_unique_matching_column() {
+        use super::super::conversation_model;
+
+        let mut conversation: crate::chat::Conversation =
+            serde_json::from_value(serde_json::json!({
+                "id": "conv_model_source", "title": "Fixture", "provider_id": "fixture",
+                "model": "gpt-4o", "created_at": 1, "updated_at": 1, "messages": []
+            }))
+            .unwrap();
+        let matching = crate::chat::ModelRef {
+            provider_id: "fixture".into(),
+            model: "gpt-4o".into(),
+            connection_id: Some("b".into()),
+        };
+        conversation.reply_models.push(matching.clone());
+        assert_eq!(conversation_model(&conversation).connection_id, Some("b"));
+        conversation.connection_id = Some("removed".into());
+        assert_eq!(
+            conversation_model(&conversation).connection_id,
+            Some("removed")
+        );
+        conversation.connection_id = None;
+        conversation.reply_models.push(crate::chat::ModelRef {
+            connection_id: Some("a".into()),
+            ..matching
+        });
+        assert_eq!(conversation_model(&conversation).connection_id, None);
+        conversation.reply_models.truncate(1);
+        conversation.reply_models[0].model = "other".into();
+        assert_eq!(conversation_model(&conversation).connection_id, None);
+    }
+
+    #[test]
+    fn independent_mixer_slot_keeps_its_legacy_order_and_explicit_source() {
+        use super::super::resolve_side_model_provider;
+
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "providers": [{"id": "fixture", "name": "Fixture", "baseUrl": "http://127.0.0.1:9/v1",
+                "connections": [
+                    {"id": "a", "availableModels": ["gpt-4o"], "enabledModelsConfigured": true},
+                    {"id": "b", "enabledModels": ["gpt-4o"]}
+                ]}],
+            "defaultModels": {"promptOptimize": {"providerId": "fixture", "model": "gpt-4o"}}
+        }))
+        .unwrap();
+        let session = SessionModel {
+            provider_id: "fixture",
+            model: "gpt-4o",
+            connection_id: Some("b"),
+        };
+        let resolve = |settings: &Settings| {
+            let selection = settings.effective_prompt_optimize_selection_for_session(Some(session));
+            resolve_side_model_provider(
+                settings,
+                &settings.default_models.prompt_optimize,
+                &selection,
+            )
+            .unwrap()
+        };
+        assert_eq!(resolve(&settings).connections[0].id, "a");
+        settings.default_models.prompt_optimize.connection_id = Some("b".into());
+        assert_eq!(resolve(&settings).connections[0].id, "b");
+        settings.default_models.prompt_optimize.connection_id = Some("removed".into());
+        assert!(!resolve(&settings).enabled);
+    }
+
+    #[test]
+    fn legacy_reply_columns_deduplicate_after_source_resolution_and_keep_stale_explicit_ids() {
+        let settings = Settings {
+            providers: vec![serde_json::from_value(serde_json::json!({
+                "id": "fixture", "name": "Fixture", "baseUrl": "https://fixture.invalid/v1",
+                "connections": [
+                    {"id": "live", "availableModels": ["same-name"]},
+                    {"id": "disabled", "enabled": false, "availableModels": ["same-name"]}
+                ]
+            }))
+            .unwrap()],
+            ..Default::default()
+        };
+        let reference = |id: Option<&str>| crate::chat::ModelRef {
+            provider_id: "fixture".into(),
+            model: "same-name".into(),
+            connection_id: id.map(str::to_owned),
+        };
+        let models = [
+            reference(None),
+            reference(Some("live")),
+            reference(Some("disabled")),
+            reference(Some("removed")),
+        ];
+        let arms = resolve_reply_arms(&settings, &models).unwrap();
+        let sources: Vec<_> = arms.iter().map(|arm| arm.2.as_deref()).collect();
+        assert_eq!(sources, [Some("live"), Some("disabled"), Some("removed")]);
+        for (index, (provider_id, model, connection_id)) in arms.into_iter().enumerate() {
+            let arm = ReplyArm::new_with_connection(
+                "group".into(),
+                3,
+                3,
+                index,
+                provider_id,
+                model,
+                connection_id,
+            );
+            let provider = resolve_reply_provider(
+                &settings,
+                SessionModel {
+                    provider_id: &arm.provider_id,
+                    model: &arm.model,
+                    connection_id: arm.connection_id.as_deref(),
+                },
+            );
+            if index == 0 {
+                assert_eq!(provider.unwrap().connections[0].id, "live");
+            } else {
+                let Err(error) = provider else {
+                    panic!("无效来源不能启动回答")
+                };
+                let message = arm
+                    .normalize_outcome(Err(error), "send", None)
+                    .message
+                    .unwrap();
+                assert_eq!(message.stream_outcome.as_deref(), Some("error"));
+                assert_eq!(message.connection_id, arm.connection_id);
+            }
+        }
+    }
+
+    #[test]
     fn preflight_failure_finishes_the_registered_arm_without_losing_its_error_column() {
         use crate::host::Manager;
 
@@ -385,7 +576,14 @@ mod tests {
         .unwrap();
         let _guard = arm.register(&app, &conversation).unwrap();
         let _sibling_guard = sibling.register(&app, &conversation).unwrap();
-        let failure = match resolve_reply_provider(&settings, &arm.provider_id, &arm.model) {
+        let failure = match resolve_reply_provider(
+            &settings,
+            SessionModel {
+                provider_id: &arm.provider_id,
+                model: &arm.model,
+                connection_id: None,
+            },
+        ) {
             Ok(_) => panic!("an unsigned provider must fail preflight"),
             Err(error) => error,
         };

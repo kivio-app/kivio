@@ -4,17 +4,19 @@ import { describe, expect, it, vi } from 'vitest'
 import { TranslateTab } from './TranslateTab'
 import { makeSettings, makeProvider } from './testFixtures'
 import { i18n } from '../../components/i18n'
+import type { Settings } from '../../api/tauri'
 
 const t = i18n.zh
 
 /** 回归重点：目标语言 / 模型对 / 提示词各写对 settings 顶层字段。 */
-function renderTab() {
+function renderTab(settingsOverrides: Partial<Settings> = {}) {
   const props = {
     settings: makeSettings({
       providers: [makeProvider()],
       targetLang: 'en',
       readingTargetLang: 'zh',
       translatorPrompt: '自定义翻译提示',
+      ...settingsOverrides,
     }),
     t,
     lang: 'zh' as const,
@@ -44,6 +46,25 @@ describe('TranslateTab', () => {
     await userEvent.click(screen.getByText('泰语'))
     expect(props.onUpdateSettings).toHaveBeenCalledTimes(1)
     expect(props.onUpdateSettings).toHaveBeenCalledWith({ readingTargetLang: 'th' })
+  })
+
+  it('显示输入翻译已保存的模型来源，重新选同名模型时保存新连接', async () => {
+    const model = 'gpt-4o'
+    const first = {
+      id: 'key-a', label: '账号 A', apiKey: '', enabled: true, apiFormat: 'openai_chat' as const,
+      availableModels: [model], enabledModels: [model],
+    }
+    const second = { ...first, id: 'key-b', label: '账号 B', apiFormat: 'gemini' as const }
+    const local = makeProvider({ id: 'local', name: 'Local', apiKeys: [] })
+    const props = renderTab({ providers: [makeProvider({ connections: [first, second] }), local], translatorConnectionId: second.id })
+    const select = screen.getByRole('button', { name: t.sectionModel })
+    expect(select).toHaveTextContent('账号 B')
+    await userEvent.click(select)
+    await userEvent.click(screen.getByRole('option', { name: /账号 A.*gpt-4o/i }))
+    expect(props.onUpdateSettings).toHaveBeenLastCalledWith({ translatorProviderId: 'p1', translatorModel: model, translatorConnectionId: first.id })
+    await userEvent.click(select)
+    await userEvent.click(screen.getByRole('option', { name: /Local.*gpt-4o/i }))
+    expect(props.onUpdateSettings).toHaveBeenLastCalledWith({ translatorProviderId: 'local', translatorModel: model, translatorConnectionId: null })
   })
 
   it('提示词回显 translatorPrompt 而非默认模板', async () => {

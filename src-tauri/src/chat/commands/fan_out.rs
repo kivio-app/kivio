@@ -13,7 +13,7 @@ use super::{agent_run_entry_label, complete_assistant_reply_inner, Conversation}
 
 /// 多模型一问多答（任务 06-30 步骤 3）的协调者。
 ///
-/// 对每个臂 `(provider_id, model)`：在会话的**独立克隆**上并发跑一次 agent loop
+/// 对每个臂 `(provider_id, model, connection_id)`：在会话的**独立克隆**上并发跑一次 agent loop
 /// （`complete_assistant_reply_inner` 的 arm 模式），各臂自带 message_id/run_id/generation +
 /// 共享 `group_id`，工具自动批准、**不直接落盘**。全部臂结束后，把各臂产出的 assistant
 /// 消息按 id 一次性 `upsert` 进最新会话，再统一计算并提交上下文，
@@ -29,7 +29,7 @@ pub(super) async fn run_reply_fan_out(
     app: &AppHandle,
     state: &State<'_, AppState>,
     conversation: &mut Conversation,
-    arms: &[(String, String)],
+    arms: &[(String, String, Option<String>)],
     group_id: &str,
     last_user_api_content: Option<&str>,
     last_user_image_paths: &[PathBuf],
@@ -47,14 +47,15 @@ pub(super) async fn run_reply_fan_out(
     let registered: Vec<_> = arms
         .iter()
         .enumerate()
-        .map(|(arm_index, (provider_id, model))| {
-            let arm = ReplyArm::new(
+        .map(|(arm_index, (provider_id, model, connection_id))| {
+            let arm = ReplyArm::new_with_connection(
                 group_id.to_string(),
                 arms.len(),
                 arms.len(),
                 arm_index,
                 provider_id.clone(),
                 model.clone(),
+                connection_id.clone(),
             );
             let guard = arm.register(app, conversation)?;
             Ok((arm, guard))

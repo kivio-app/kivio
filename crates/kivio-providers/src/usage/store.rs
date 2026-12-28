@@ -26,17 +26,17 @@ pub(super) fn open(dir: &Path) -> Result<Connection, String> {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(db_error)?;
-    if version > 4 {
+    if version > 5 {
         return Err("usage database version is newer than this application".into());
     }
-    if version < 4 {
+    if version < 5 {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let mut current: i64 = tx
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(db_error)?;
-        if current > 4 {
+        if current > 5 {
             return Err("usage database version is newer than this application".into());
         }
         if current == 0 {
@@ -103,6 +103,20 @@ pub(super) fn open(dir: &Path) -> Result<Connection, String> {
             )
             .map_err(db_error)?;
         }
+        // 与 v4 使用同一事务和写锁；并发启动时不能覆盖更新版本或留下半迁移的库。
+        let present: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('records') WHERE name='connection_id')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        if !present {
+            tx.execute_batch("ALTER TABLE records ADD COLUMN connection_id TEXT")
+                .map_err(db_error)?;
+        }
+        tx.execute_batch("PRAGMA user_version=5")
+            .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
     }
     Ok(db)
@@ -117,6 +131,7 @@ first_token_ms INTEGER,
 source TEXT NOT NULL,
 operation TEXT NOT NULL,
 provider_id TEXT NOT NULL,
+connection_id TEXT,
 provider_name TEXT NOT NULL,
 model TEXT NOT NULL,
 api_format TEXT NOT NULL,
@@ -149,7 +164,7 @@ fn insert(db: &Connection, record: &UsageRecord) -> Result<(), String> {
         return Err("usage cost must be finite".into());
     }
     let mut stmt = db
-        .prepare_cached("INSERT INTO records (id,created_at,completed_at,duration_ms,first_token_ms,source,operation,provider_id,provider_name,model,api_format,status,status_code,usage_source,input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_creation_input_tokens,cache_creation_input_tokens_long,reasoning_tokens,reasoning_effort,cost_usd,cost_source,conversation_id,message_id,error_kind,service_tier) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) ON CONFLICT(id) DO NOTHING")
+        .prepare_cached("INSERT INTO records (id,created_at,completed_at,duration_ms,first_token_ms,source,operation,provider_id,connection_id,provider_name,model,api_format,status,status_code,usage_source,input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_creation_input_tokens,cache_creation_input_tokens_long,reasoning_tokens,reasoning_effort,cost_usd,cost_source,conversation_id,message_id,error_kind,service_tier) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29) ON CONFLICT(id) DO NOTHING")
         .map_err(db_error)?;
     stmt.execute(params![
         record.id,
@@ -164,6 +179,7 @@ fn insert(db: &Connection, record: &UsageRecord) -> Result<(), String> {
         record.source,
         record.operation,
         record.provider_id,
+        record.connection_id,
         record.provider_name,
         record.model,
         record.api_format,
@@ -229,6 +245,7 @@ pub(super) fn read_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageReco
         source: row.get("source")?,
         operation: row.get("operation")?,
         provider_id: row.get("provider_id")?,
+        connection_id: row.get("connection_id")?,
         provider_name: row.get("provider_name")?,
         model: row.get("model")?,
         api_format: row.get("api_format")?,
@@ -360,21 +377,25 @@ fn groups(
     models: bool,
 ) -> Result<Vec<UsageGroupStats>, String> {
     let group = if models {
-        "provider_id, model"
+        "provider_id, connection_id, model"
     } else {
         "provider_id"
     };
     // The bare name/model belong to the newest row selected by SQLite's single max().
-    let mut stmt = db.prepare_cached(&format!("SELECT {TOTALS}, provider_id, provider_name, model, max(created_at) FROM accounted{filter} GROUP BY {group} ORDER BY 5 DESC, provider_id, model")).map_err(db_error)?;
+    let mut stmt = db.prepare_cached(&format!("SELECT {TOTALS}, provider_id, provider_name, model, connection_id, max(created_at) FROM accounted{filter} GROUP BY {group} ORDER BY 5 DESC, provider_id, model, connection_id")).map_err(db_error)?;
     let rows = stmt
         .query_map(params_from_iter(values), |r| {
             let totals = summary_row(r)?;
             let provider_id: String = r.get(14)?;
             let provider_name: String = r.get(15)?;
             let model: String = r.get(16)?;
+            let connection_id: Option<String> = r.get(17)?;
             Ok(UsageGroupStats {
                 id: if models {
-                    format!("{provider_id}::{model}")
+                    match connection_id.as_deref().filter(|id| !id.is_empty()) {
+                        Some(id) => format!("{provider_id}::{id}::{model}"),
+                        None => format!("{provider_id}::{model}"),
+                    }
                 } else {
                     provider_id.clone()
                 },
@@ -386,6 +407,7 @@ fn groups(
                     provider_name.clone()
                 },
                 provider_id: Some(provider_id),
+                connection_id: models.then_some(connection_id).flatten(),
                 provider_name: Some(provider_name),
                 model: models.then_some(model),
                 session_count: totals.session_count,
@@ -399,7 +421,7 @@ fn groups(
                 cache_creation_input_tokens: totals.cache_creation_input_tokens,
                 cost_usd: totals.total_cost_usd,
                 average_duration_ms: totals.average_duration_ms,
-                last_used_at: r.get(17)?,
+                last_used_at: r.get(18)?,
             })
         })
         .map_err(db_error)?;
@@ -835,6 +857,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v4_upgrade_preserves_history_and_v5_distinguishes_the_actual_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("usage.sqlite3");
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(&SCHEMA.replace("connection_id TEXT,", ""))
+            .unwrap();
+        db.execute_batch("PRAGMA user_version=4;
+            INSERT INTO records (id,created_at,completed_at,duration_ms,source,operation,provider_id,provider_name,model,api_format,status,usage_source,cost_source,service_tier)
+            VALUES ('old',1,1,0,'chat','test','p','P','m','openai_chat','success','missing','unavailable','priority');").unwrap();
+        drop(db);
+        let db = open(dir.path()).unwrap();
+        let mut record = db
+            .query_row("SELECT * FROM records", [], read_record)
+            .unwrap();
+        assert_eq!(record.connection_id, None);
+        assert_eq!(record.service_tier.as_deref(), Some("priority"));
+        for id in ["a", "b"] {
+            record.id = id.into();
+            record.connection_id = Some(id.into());
+            insert(&db, &record).unwrap();
+        }
+        drop(db);
+        let db = open(dir.path()).unwrap();
+        let rows = groups(&db, "", &[], true).unwrap();
+        assert_eq!(rows.len(), 3);
+        for id in ["p::m", "p::a::m", "p::b::m"] {
+            assert!(rows.iter().any(|r| r.id == id));
+        }
+        assert_eq!(groups(&db, "", &[], false).unwrap()[0].request_count, 3);
+        assert_eq!(
+            db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        db.execute_batch("PRAGMA user_version=6").unwrap();
+        drop(db);
+        assert!(open(dir.path()).is_err());
+        let db = Connection::open(file).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
+    }
+
+    #[test]
     fn rolling_stats_drop_expired_records_without_a_ledger_write() {
         let dir = tempfile::tempdir().unwrap();
         let mut reader = StatsReader {
@@ -890,6 +958,7 @@ mod tests {
             source: "cli".into(),
             operation: "chat".into(),
             provider_id: "cli:test".into(),
+            connection_id: None,
             provider_name: "Test".into(),
             model: "test-model".into(),
             api_format: "openai_chat".into(),

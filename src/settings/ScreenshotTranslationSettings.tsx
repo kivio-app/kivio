@@ -91,12 +91,14 @@ export function ScreenshotTranslationSettings({
                   <ModelPairSelect
                     providerId={screenshot.providerId}
                     model={screenshot.model}
+                    connectionId={screenshot.connectionId}
                     providers={settings.providers}
-                    onChange={(providerId, model) => onUpdate({ providerId, model, thinkingLevel: '' })}
+                    onChange={(providerId, model, connectionId) => onUpdate({ providerId, model, connectionId: connectionId ?? null, thinkingLevel: '' })}
                   />
                   <ModelEffortSelect
                     providerId={screenshot.providerId}
                     model={screenshot.model}
+                    connectionId={screenshot.connectionId}
                     providers={settings.providers}
                     value={screenshot.thinkingLevel ?? (screenshot.thinkingEnabled ? '' : 'off')}
                     onChange={(thinkingLevel) => onUpdate({ thinkingLevel })}

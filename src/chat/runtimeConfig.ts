@@ -91,6 +91,7 @@ export function useBuiltinThinkingField({
   enabled,
   value,
   providerId,
+  connectionId,
   model,
   onChange,
   lang,
@@ -98,6 +99,7 @@ export function useBuiltinThinkingField({
   enabled: boolean
   value: ThinkingLevel | null
   providerId: string
+  connectionId?: string | null
   model: string
   onChange: (level: ThinkingLevel) => void
   lang: Lang
@@ -116,6 +118,7 @@ export function useBuiltinThinkingField({
     enabled,
     value,
     currentProviderId: enabled ? providerId : '',
+    currentConnectionId: enabled ? connectionId : null,
     currentModel: enabled ? model : '',
     onChange: handleConverge,
     lang,

@@ -2,6 +2,8 @@ import { Profiler, StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { api } from '../api/tauri'
+import * as settingsCache from '../api/settingsCache'
+import { makeProvider, makeSettings } from '../settings/tabs/testFixtures'
 import { ConnectionTransientError } from '../environment-runtime/public/index'
 import type { ChatContextPayload, ChatStreamPayload } from '../api/tauri'
 import { CHAT_PROTOCOL_VERSION, type ChatHistoryCursor } from '../generated/chatProtocol'
@@ -14,6 +16,7 @@ import { openChatImageViewer } from './imageViewer'
 import { LAST_AGENT_RUNTIME_KEY } from './lastAgentRuntime'
 import { draftKey, getComposerDraft, setComposerDraft, updateComposerDraft } from './composerDraft'
 import { getSnapshot, reset } from './streamingStore'
+import { getActiveGroup } from './groupStreamingStore'
 import type { Conversation } from './types'
 
 vi.mock('@xterm/xterm', () => ({ Terminal: class {} }))
@@ -90,6 +93,60 @@ it.each(['sonnet', 'default'])('keeps the picked model for new chats after visit
   } finally {
     view.unmount()
     localStorage.removeItem(LAST_AGENT_RUNTIME_KEY)
+  }
+})
+
+it('在乙主动选择同名 Key B 后切回甲，展示和直接发送仍使用甲的 Key A', async () => {
+  const { conversations } = mockConversationPair()
+  const [a, b] = conversations
+  const models = ['M', 'N']
+  const provider = makeProvider({
+    availableModels: models, enabledModels: models,
+    connections: ['A', 'B'].map(id => ({
+      id, label: `Source ${id}`, enabled: true, apiKey: '', apiFormat: 'openai_chat',
+      availableModels: models, enabledModels: models, enabledModelsConfigured: true,
+      modelInfo: { M: { supportsChat: true }, N: { supportsChat: true } },
+    })),
+  })
+  vi.spyOn(settingsCache, 'getSettingsCached').mockResolvedValue(makeSettings({ providers: [provider] }))
+  const arm = (model: string, source: string) => ({ provider_id: provider.id, model, connection_id: source })
+  Object.assign(a, arm('M', 'A'), { reply_models: [arm('M', 'A'), arm('N', 'A')] })
+  Object.assign(b, arm('M', 'B'))
+  const update = vi.spyOn(chatApi, 'updateConversation').mockImplementation(async (id, patch) => {
+    const target = conversations.find(c => c.id === id)!
+    return { ...target, revision: ++target.revision, reply_models: patch.replyModels ?? target.reply_models }
+  })
+  const submitted = vi.fn()
+  vi.spyOn(chatApi, 'sendMessage').mockImplementation(async (id, content) => {
+    submitted(id, content, getActiveGroup(id)?.columns.map(col => [col.model, col.connectionId]))
+    return { ...a, revision: 2 }
+  })
+  window.history.replaceState(null, '', '#chat/switch-a')
+  const view = render(<Chat onSettingsChange={() => {}} />)
+  try {
+    await act(async () => { await vi.dynamicImportSettled() })
+    await screen.findByText('switch-a question')
+    fireEvent.click(await screen.findByRole('button', { name: 'switch-b' }))
+    await screen.findByText('switch-b question')
+    fireEvent.click(screen.getByRole('button', { name: /多模型一问多答|Multi-model answers/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'M Source B' }))
+    await screen.findByRole('button', { name: 'M Source B', pressed: true })
+    fireEvent.click(screen.getByRole('button', { name: 'N Source A' }))
+    await screen.findByRole('button', { name: 'N Source A', pressed: true })
+    expect(update).toHaveBeenLastCalledWith(b.id, { replyModels: [arm('M', 'B'), arm('N', 'A')] })
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'switch-a' }))
+    await screen.findByText('switch-a question')
+    await waitFor(() => expect(screen.getByRole('button', { name: /Kivio Agent.*Source A/ })).toBeEnabled())
+    expect(screen.getByRole('button', { name: /M · OpenAI · Source A/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /M · OpenAI · Source B/ })).toBeNull()
+    act(() => updateComposerDraft(draftKey(a.id), current => ({ ...current, input: '继续' })))
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    await waitFor(() => expect(submitted).toHaveBeenCalledWith(a.id, '继续', [['M', 'A'], ['N', 'A']]))
+    expect(update).not.toHaveBeenCalledWith(a.id, expect.objectContaining({ replyModels: expect.anything() }))
+  } finally {
+    view.unmount()
+    updateComposerDraft(draftKey(a.id), current => ({ ...current, input: '' }))
   }
 })
 

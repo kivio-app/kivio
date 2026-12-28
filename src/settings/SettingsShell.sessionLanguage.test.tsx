@@ -6,7 +6,7 @@ import { setEnvironmentCapabilities } from '../api/environmentView'
 import type { SettingsSnapshot } from '../api/tauri'
 import * as dialogQueue from '../components/dialogQueue'
 import { __resetLazyLocalesForTest, ensureLocale, i18n, isLocaleLoaded } from '../components/i18n'
-import { makeSettings } from './tabs/testFixtures'
+import { makeProvider, makeSettings } from './tabs/testFixtures'
 import { SettingsShell, type SettingsShellHandle } from './SettingsShell'
 
 const canonical: SettingsSnapshot = {
@@ -140,6 +140,26 @@ describe('SettingsShell session center language slot', () => {
     await user.keyboard('{Escape}')
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByTestId('session-language')).toHaveTextContent('en')
+  })
+
+  it('reads the chat output limit from the selected Key, not another source with the same model', async () => {
+    render(<SettingsShell variant="embedded" initialTab="chat" onClose={vi.fn()} onSettingsChange={vi.fn()} renderReleaseNotes={() => null} />)
+    await screen.findByText(i18n.zh.chatMaxOutputTokens)
+    const provider = makeProvider({
+      modelOverrides: { shared: { maxOutput: 1000 } },
+      connections: ['First', 'Second'].map((id, index) => ({
+        id, label: id, apiKey: id, enabled: true, apiFormat: 'auto', availableModels: ['shared'], enabledModels: ['shared'],
+        modelInfo: { shared: { supportsChat: true } }, modelOverrides: { shared: { maxOutput: 2000 + index } },
+      })),
+    })
+    act(() => snapshotListener?.({
+      settings: { ...canonical.settings, providers: [provider], defaultModels: {
+        ...canonical.settings.defaultModels, chat: { providerId: provider.id, connectionId: 'Second', model: 'shared' },
+      } },
+      version: { epoch: 'test', revision: 2 },
+    }))
+    expect(screen.getByText(/OpenAI \/ Second \/ shared/)).toBeVisible()
+    expect(screen.getByText(`${(2001).toLocaleString()} tokens`)).toBeVisible()
   })
 
   it('switches tabs directly without section entrance animation classes', async () => {

@@ -24,22 +24,37 @@ pub(crate) async fn kb_create_library(
     name: String,
     provider_id: String,
     model: String,
+    connection_id: Option<String>,
 ) -> Result<KnowledgeLibrary, String> {
     let op = super::operation_guard().await;
     crate::host::async_runtime::spawn_blocking(move || {
         let _op = op;
         // 防呆：库引用的 embedding 供应商必须已保存（存在于运行时设置）。否则会留下
         // 悬空 provider 引用 —— 检索时静默查不到模型（代码审查发现的根因）。
+        let connection_id = connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
         {
             let state = app.state::<crate::state::AppState>();
             let settings = state.settings_read();
-            if settings.get_provider(&provider_id).is_none() {
+            let Some(provider) = settings.get_provider(&provider_id) else {
                 return Err(format!(
                     "供应商「{provider_id}」尚未保存或不存在，请先在「设置」中保存该供应商再建库。"
                 ));
+            };
+            if let Some(connection_id) = connection_id {
+                if provider
+                    .connection_for_model_id(&model, connection_id)
+                    .is_none()
+                {
+                    return Err(format!(
+                        "供应商连接「{connection_id}」不存在、未启用或未提供模型「{model}」。"
+                    ));
+                }
             }
         }
-        super::create_library(&app, &name, &provider_id, &model)
+        super::create_library_with_connection(&app, &name, &provider_id, &model, connection_id)
     })
     .await
     .map_err(|error| format!("kb_create_library failed: {error}"))?
@@ -133,12 +148,7 @@ pub(crate) async fn kb_retrieval_test(
     } else {
         (1.0, 0.0)
     };
-    let rerank = (!kbcfg.rerank_provider_id.trim().is_empty()
-        && !kbcfg.rerank_model.trim().is_empty())
-    .then(|| super::retrieval::RerankConfig {
-        provider_id: kbcfg.rerank_provider_id.clone(),
-        model: kbcfg.rerank_model.clone(),
-    });
+    let rerank = super::retrieval::rerank_config(kbcfg);
     let req = super::retrieval::RetrievalRequest {
         query,
         kb_ids,

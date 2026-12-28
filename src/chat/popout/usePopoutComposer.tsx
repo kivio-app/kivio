@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   api,
-  builtinWebSearchSupported,
   isTauriRuntime,
   resolveProviderWebSearchMode,
 } from '../../api/tauri'
@@ -10,7 +9,7 @@ import { notifyError } from '../../components/appNoticeStore'
 import { botDirectMessageRef, isBotSyntheticUserMessage } from '../../api/botContracts'
 import { chatApi, type AgentRuntimeConfig } from '../api'
 import { loadLastWebSearchMode } from '../composer/composerPreferences'
-import { isPlainBlankConversation } from '../conversationFields'
+import { conversationConnectionId, isPlainBlankConversation } from '../conversationFields'
 import { ContextIndicator } from '../ContextIndicator'
 import { isPartialConversation, mergeConversationMetadata } from '../conversationHistoryWindow'
 import { useChatToolIndicator } from '../hooks/useChatToolIndicator'
@@ -90,13 +89,14 @@ type UsePopoutComposerArgs = {
 }
 
 export type UsePopoutComposerResult = InputBarProps & {
+  activeConnectionId?: string
   contextCompressing: boolean
   animateClearBoundaryId: string | null
   projectName: string | null
   approvalPolicy: string
   setApprovalPolicy: (policy: string) => Promise<void>
   savingSelection: boolean
-  changeModel: (providerId: string, model: string) => Promise<void>
+  changeModel: (providerId: string, model: string, connectionId?: string) => Promise<void>
   changeThinkingLevel: (level: import('../types').ThinkingLevel | null) => Promise<void>
   changeRuntime: (runtime: AgentRuntimeConfig) => Promise<void>
   changeExternalModel: (model: string, reasoning?: string | null, serviceTier?: string | null) => Promise<void>
@@ -171,7 +171,8 @@ export function usePopoutComposer({
     webSearchEnabled,
     providerApiFormats,
     providerOAuthTypes,
-    providerBaseUrls,
+    chatProviders,
+    supportsBuiltinWebSearch,
     enabledToolCount,
     toolDiscoveryPending,
     toolsDisabledReason,
@@ -393,6 +394,7 @@ export function usePopoutComposer({
 
   const conversationBlank = isPlainBlankConversation(conversation)
   const activeProviderId = conversation?.provider_id ?? ''
+  const activeConnectionId = useMemo(() => conversationConnectionId(conversation, chatProviders), [conversation, chatProviders])
   const explicitWebSearch = conversation?.webSearchMode ?? conversation?.web_search_mode
   const requestedWebSearchMode: WebSearchMode = explicitWebSearch
     || loadLastWebSearchMode()
@@ -402,12 +404,8 @@ export function usePopoutComposer({
     providerOAuthTypes[activeProviderId],
   )
   const activeBuiltinWebSearchSupported = useMemo(
-    () => builtinWebSearchSupported(
-      providerApiFormats[activeProviderId],
-      providerBaseUrls[activeProviderId],
-      providerOAuthTypes[activeProviderId],
-    ),
-    [activeProviderId, providerApiFormats, providerBaseUrls, providerOAuthTypes],
+    () => supportsBuiltinWebSearch(activeProviderId, conversation?.model, activeConnectionId),
+    [supportsBuiltinWebSearch, activeProviderId, conversation?.model, activeConnectionId],
   )
   const currentAssistant = assistantSnapshot
     ? { id: assistantSnapshot.id, name: assistantSnapshot.name }
@@ -481,6 +479,7 @@ export function usePopoutComposer({
   )
 
   return {
+    activeConnectionId,
     contextCompressing,
     animateClearBoundaryId,
     projectName: projectId ? conversation?.folder ?? boundProject?.name ?? null : null,

@@ -67,7 +67,40 @@ describe('LensTab', () => {
     expect(modelSelect).toHaveTextContent(t.lensLanguageInherit)
     await userEvent.click(modelSelect)
     await userEvent.click(screen.getByRole('option', { name: /gpt-4o/ }))
-    expect(props.onUpdateLens).toHaveBeenCalledWith({ providerId: 'p1', model: 'gpt-4o', thinkingLevel: '' })
+    expect(props.onUpdateLens).toHaveBeenCalledWith({ providerId: 'p1', model: 'gpt-4o', connectionId: null, thinkingLevel: '' })
+  })
+
+  it('继承输入翻译的 Key，选择同名模型后可清除独立来源', async () => {
+    const model = 'gpt-4o'
+    const first = {
+      id: 'key-a', label: '账号 A', apiKey: '', enabled: true, apiFormat: 'openai_chat' as const,
+      availableModels: [model], enabledModels: [model],
+    }
+    const second = { ...first, id: 'key-b', label: '账号 B', apiFormat: 'gemini' as const }
+    const lens = { enabled: true, hotkey: '', providerId: '', model: '' }
+    const settings = makeSettings({
+      lens, translatorConnectionId: first.id,
+      providers: [makeProvider({ connections: [first, second] })],
+    })
+    const onUpdateLens = vi.fn()
+    const props = { t, lang: 'zh' as const, lensDefaults: undefined, onUpdateLens, onUpdateSettings: vi.fn() }
+    const { rerender } = render(<LensTab {...props} settings={settings} />)
+    await screen.findByRole('button', { name: t.reasoningEffort })
+    expect(api.thinkingCapabilitiesForModel).toHaveBeenLastCalledWith(model, 'p1', first.id)
+
+    const select = screen.getByRole('button', { name: '模型' })
+    await userEvent.click(select)
+    await userEvent.click(screen.getByRole('option', { name: /账号 B.*gpt-4o/i }))
+    expect(onUpdateLens).toHaveBeenLastCalledWith({ providerId: 'p1', model, connectionId: second.id, thinkingLevel: '' })
+
+    rerender(<LensTab {...props} settings={{ ...settings, lens: { ...lens, providerId: 'p1', model, connectionId: second.id } }} />)
+    expect(select).toHaveTextContent('账号 B')
+    await screen.findByRole('button', { name: t.reasoningEffort })
+    expect(api.thinkingCapabilitiesForModel).toHaveBeenLastCalledWith(model, 'p1', second.id)
+
+    await userEvent.click(select)
+    await userEvent.click(screen.getByRole('option', { name: t.lensLanguageInherit }))
+    expect(onUpdateLens).toHaveBeenLastCalledWith({ providerId: '', model: '', connectionId: null, thinkingLevel: '' })
   })
 
   it('enabled 关闭时隐藏下游全部分组（三层嵌套条件）', () => {

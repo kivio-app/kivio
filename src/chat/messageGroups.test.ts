@@ -111,4 +111,19 @@ describe('assistantTurnSpan', () => {
       { provider_id: 'p0', model: 'm0' },
     ])
   })
+
+  it('distinguishes same-name models by connection and aligns the legacy source with the session pair', () => {
+    const messages = [
+      msg('question', 'user'),
+      { ...msg('legacy', 'assistant', 'g1'), providerId: 'p', model: 'same' },
+      { ...msg('second', 'assistant', 'g1'), provider_id: 'p', model: 'same', connection_id: 'key-2' },
+      { ...msg('duplicate', 'assistant', 'g1'), providerId: 'p', model: 'same', connectionId: 'key-2' },
+      { ...msg('other', 'assistant', 'g1'), provider_id: 'p', model: 'other' },
+    ]
+    expect(occupiedReplyModels(messages, 'other', 'p', 'same', 'key-1')).toEqual([
+      { provider_id: 'p', model: 'same', connection_id: 'key-1' },
+      { provider_id: 'p', model: 'same', connection_id: 'key-2' },
+      { provider_id: 'p', model: 'other' },
+    ])
+  })
 })

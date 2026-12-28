@@ -21,7 +21,9 @@ use super::fan_out::run_reply_fan_out;
 use super::interaction::mark_unanswered_stop;
 pub(crate) use super::reply::ReplyOptions;
 use super::reply::{is_no_change, SilentReplyTerminal};
-use super::reply_runtime::{resolve_reply_arms, ChatSendReservation, CHAT_REPLY_BUSY_ERROR};
+use super::reply_runtime::{
+    resolve_reply_arms, resolve_turn_provider, ChatSendReservation, CHAT_REPLY_BUSY_ERROR,
+};
 use super::title::{generate_title, is_placeholder_title};
 use super::turn_model::emit_turn_model;
 #[cfg(test)]
@@ -1019,6 +1021,48 @@ struct MainRecovery<'a> {
     child_calls: Vec<(String, String)>,
 }
 
+impl<'a> MainRecovery<'a> {
+    fn reply_options(&self) -> ReplyOptions<'a> {
+        let turn = self
+            .user
+            .turn_model
+            .as_deref()
+            .map(|turn| &turn.current)
+            .filter(|turn| !turn.provider.starts_with("cli:") && turn.model.is_some());
+        let saved = self
+            .checkpoint
+            .provider_id
+            .as_deref()
+            .zip(self.checkpoint.model.as_deref())
+            .filter(|(provider, model)| !provider.starts_with("cli:") && !model.is_empty());
+        // 检查点记录了实际执行的模型。较早的记录缺少身份时，使用对应用户轮次的快照。
+        if let Some((provider_id, model)) = saved {
+            let connection_id = self.checkpoint.connection_id.as_deref();
+            let matching = turn.filter(|turn| {
+                turn.provider == provider_id
+                    && turn.model.as_deref() == Some(model)
+                    && turn.connection_id.as_deref() == connection_id
+            });
+            return ReplyOptions {
+                provider_id: Some(provider_id),
+                model: Some(model),
+                connection_id,
+                resume_unlisted: matching.is_some_and(|turn| turn.legacy_unlisted == Some(true)),
+                thinking_level: matching.and_then(|turn| turn.effort.as_deref()),
+                ..Default::default()
+            };
+        }
+        turn.map_or_else(ReplyOptions::default, |turn| ReplyOptions {
+            provider_id: Some(&turn.provider),
+            model: turn.model.as_deref(),
+            connection_id: turn.connection_id.as_deref(),
+            resume_unlisted: turn.legacy_unlisted == Some(true),
+            thinking_level: turn.effort.as_deref(),
+            ..Default::default()
+        })
+    }
+}
+
 fn main_recovery(conversation: &Conversation) -> Option<MainRecovery<'_>> {
     if conversation.agent_runtime.kind != crate::chat::types::AgentRuntimeKind::Builtin {
         return None;
@@ -1173,6 +1217,7 @@ fn prepared_user_fact(
 
 #[cfg(test)]
 mod recovery_tests {
+    use super::super::reply_runtime::resolve_reply_provider;
     use super::*;
     use serde_json::{json, Value};
 
@@ -1294,6 +1339,202 @@ mod recovery_tests {
         assert_eq!(chat.provider_id, "interactive");
         assert_eq!(chat.model, "gpt-5");
         assert_eq!(chat.thinking_level.as_deref(), Some("high"));
+    }
+
+    fn settings_with_two_connections() -> crate::settings::Settings {
+        crate::settings::Settings {
+            providers: vec![serde_json::from_value(json!({
+                "id": "provider", "name": "Fixture", "baseUrl": "https://fixture.invalid/v1",
+                "connections": [
+                    {"id": "connection-a", "baseUrl": "https://a.invalid/v1", "availableModels": ["model"]},
+                    {"id": "connection-b", "baseUrl": "https://b.invalid/v1", "availableModels": ["model"]}
+                ]
+            })).unwrap()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn single_reply_model_uses_its_connection_in_both_turn_metadata_and_request() {
+        let mut chat = conversation(vec![user("user")]);
+        chat.reply_models.push(crate::chat::ModelRef {
+            provider_id: chat.provider_id.clone(),
+            model: chat.model.clone(),
+            connection_id: Some("connection-b".into()),
+        });
+        let settings = settings_with_two_connections();
+        record_turn_model(&mut chat, 0, &settings);
+        let turn = &chat.messages[0].turn_model.as_ref().unwrap().current;
+        assert_eq!(turn.connection_id.as_deref(), Some("connection-b"));
+        let options = ReplyOptions::default();
+        let routed = resolve_reply_provider(&settings, options.selection(&chat)).unwrap();
+        assert_eq!(routed.base_url, "https://b.invalid/v1");
+        assert!(chat.connection_id.is_none());
+    }
+
+    #[test]
+    fn legacy_chat_matches_the_checked_source_for_send_and_regenerate() {
+        let mut settings = settings_with_two_connections();
+        let mut chat = conversation(vec![user("user")]);
+        let options = ReplyOptions::default();
+        let sources = &mut settings.providers[0].connections;
+        for source in sources.iter_mut() {
+            source.enabled_models_configured = true;
+            source
+                .model_info
+                .entry("model".into())
+                .or_default()
+                .supports_chat = Some(true);
+        }
+        sources[1].enabled_models.push("model".into());
+        let arm = |id: &str| crate::chat::ModelRef {
+            provider_id: "provider".into(),
+            model: "model".into(),
+            connection_id: Some(id.into()),
+        };
+        // A 仅在目录里，B 已勾选；多答首列的显式 A 不能抢占主会话。
+        for columns in [vec![], vec![arm("connection-a"), arm("connection-b")]] {
+            chat.reply_models = columns;
+            record_turn_model(&mut chat, 0, &settings);
+            let turn = &chat.messages[0].turn_model.as_ref().unwrap().current;
+            assert_eq!(turn.connection_id.as_deref(), Some("connection-b"));
+            let provider = resolve_reply_provider(&settings, options.selection(&chat)).unwrap();
+            assert_eq!(provider.base_url, "https://b.invalid/v1");
+        }
+        chat.messages.push(
+            serde_json::from_value(json!({
+                "id":"answer", "role":"assistant", "timestamp":2, "content":"done"
+            }))
+            .unwrap(),
+        );
+        let retry = |source| {
+            super::super::mutations::prepare_reply_with_model_for_connection(
+                &chat,
+                "answer",
+                "provider",
+                "model",
+                Some(source),
+                settings.providers[0].legacy_chat_connection_id("model"),
+                None,
+            )
+        };
+        assert!(matches!(retry("connection-b"), Err(message) if message.contains("已经回答")));
+        assert!(retry("connection-a").is_ok());
+        chat.reply_models = vec![arm("connection-b")];
+        chat.connection_id = Some("connection-a".into());
+        let provider = resolve_reply_provider(&settings, options.selection(&chat)).unwrap();
+        assert_eq!(provider.base_url, "https://a.invalid/v1");
+        settings.providers[0].connections[0].enabled = false;
+        assert!(resolve_reply_provider(&settings, options.selection(&chat)).is_err());
+        chat.connection_id = None;
+        chat.reply_models = vec![arm("connection-a")];
+        assert!(resolve_reply_provider(&settings, options.selection(&chat)).is_err());
+    }
+
+    fn reopen_interrupted_reply(
+        mut chat: Conversation,
+        settings: &crate::settings::Settings,
+        options: ReplyOptions<'_>,
+    ) -> Conversation {
+        use crate::chat::protocol::{empty_run_snapshot, ChatRunEvent};
+        use kivio_chat_core::stream_journal::{pending_paths, read, StreamJournal};
+
+        super::super::turn_model::record_turn_model_with_options(&mut chat, 0, settings, options);
+        crate::chat::session_history::ensure_migrated(&mut chat).unwrap();
+        let selection = options.selection(&chat);
+        let projected = resolve_reply_provider(settings, selection).unwrap();
+        let actual = crate::settings::SessionModel {
+            connection_id: projected.connections.first().map(|c| c.id.as_str()),
+            ..selection
+        };
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().to_path_buf();
+        let snapshot = empty_run_snapshot(&chat.id, "scheduled-run", "msg_scheduled", 1, None);
+        let mut journal =
+            StreamJournal::new_with_model(&root_path, &chat, snapshot, Some(actual), |_| {})
+                .unwrap();
+        journal
+            .record_event(&ChatRunEvent::TextDelta {
+                delta: "partial answer".into(),
+                segment: None,
+            })
+            .unwrap();
+        drop(journal);
+        let (_, journal_path) = pending_paths(&root_path).unwrap().pop().unwrap();
+        let mut reopened: Conversation =
+            serde_json::from_slice(&serde_json::to_vec(&chat).unwrap()).unwrap();
+        assert!(read(&reopened.id, &journal_path)
+            .unwrap()
+            .merge(&mut reopened)
+            .unwrap());
+        reopened
+    }
+
+    #[test]
+    fn reopened_legacy_manual_model_keeps_only_its_original_source() {
+        let mut settings = settings_with_two_connections();
+        let mut chat = conversation(vec![user("user")]);
+        chat.id = "conv_unlisted_checkpoint".into();
+        chat.model = "unlisted".into();
+        let mut reopened = reopen_interrupted_reply(chat, &settings, ReplyOptions::default());
+        settings.providers[0].connections.swap(0, 1);
+        let recovery = main_recovery(&reopened).unwrap();
+        assert!(resumable_checkpoint(&reopened, recovery.checkpoint));
+        let options = recovery.reply_options();
+        let selection = options.selection(&reopened);
+        assert_eq!(selection.connection_id, Some("connection-a"));
+        assert!(options.resume_unlisted);
+        // 普通显式选择不享受目录外兼容。即使连接重排，恢复也只能使用最初的 A。
+        assert!(resolve_reply_provider(&settings, selection).is_err());
+        let resume = |settings: &crate::settings::Settings| {
+            resolve_turn_provider(settings, selection, options.resume_unlisted)
+        };
+        let provider = resume(&settings).unwrap();
+        assert_eq!(provider.base_url, "https://a.invalid/v1");
+        assert_eq!(provider.connections.len(), 1);
+        settings.providers[0].connections[1].enabled = false;
+        assert!(resume(&settings).is_err());
+        settings.providers[0].connections.pop();
+        assert!(resume(&settings).is_err());
+        reopened.messages.last_mut().unwrap().connection_id = Some("connection-b".into());
+        assert!(
+            !main_recovery(&reopened)
+                .unwrap()
+                .reply_options()
+                .resume_unlisted
+        );
+    }
+
+    #[test]
+    fn reopened_scheduled_checkpoint_can_only_continue_on_its_original_connection() {
+        let mut settings = settings_with_two_connections();
+        let mut chat = conversation(vec![user("user")]);
+        chat.id = "conv_scheduled_checkpoint".into();
+        chat.connection_id = Some("connection-a".into());
+        let scheduled = ReplyOptions {
+            connection_id: Some("connection-b"),
+            ..Default::default()
+        };
+        let reopened = reopen_interrupted_reply(chat, &settings, scheduled);
+        let recovery = main_recovery(&reopened).unwrap();
+        assert!(resumable_checkpoint(&reopened, recovery.checkpoint));
+        assert_eq!(
+            recovery.checkpoint.connection_id.as_deref(),
+            Some("connection-b")
+        );
+        let options = recovery.reply_options();
+        assert!(options.requires_single_reply());
+        assert!(!options.resume_unlisted);
+        let selection = options.selection(&reopened);
+        assert_eq!(
+            resolve_reply_provider(&settings, selection)
+                .unwrap()
+                .base_url,
+            "https://b.invalid/v1"
+        );
+        settings.providers[0].connections[1].enabled = false;
+        assert!(resolve_reply_provider(&settings, selection).is_err());
+        assert_eq!(reopened.connection_id.as_deref(), Some("connection-a"));
     }
 
     #[test]
@@ -1701,18 +1942,21 @@ async fn send_reserved(
         crate::chat::draft_journal::stop_fences_user_turn(&app, &conversation_id, &scope.user.id)
             .is_ok_and(|stopped| !stopped)
     })
-    .filter(|_| {
+    .filter(|scope| {
         let settings = state.settings_read();
-        !conversation.model.trim().is_empty()
-            && settings
-                .get_provider(&conversation.provider_id)
-                .is_some_and(|provider| {
-                    provider.authentication_ready()
-                        && !crate::chat::model_metadata::model_can_generate_images_directly(
-                            provider,
-                            &conversation.model,
-                        )
-                })
+        let recovery_options = scope.reply_options();
+        let selection = recovery_options.selection(&conversation);
+        match resolve_turn_provider(&settings, selection, recovery_options.resume_unlisted) {
+            Ok(provider) => !crate::chat::model_metadata::model_can_generate_images_directly(
+                &provider,
+                selection.model,
+            ),
+            // 失效的已保存绑定仍进入续跑，由生成入口返回错误，避免变成用当前模型发送的新问题。
+            Err(_) => {
+                recovery_options.overrides_model()
+                    && scope.checkpoint.stream_outcome.as_deref() == Some("interrupted")
+            }
+        }
     });
     let continue_requested = (content.trim() == "继续"
         || content.trim().eq_ignore_ascii_case("continue"))
@@ -1726,6 +1970,12 @@ async fn send_reserved(
             && scope.user.attachments.is_empty()
             && resumable_checkpoint(&conversation, scope.checkpoint)
     }) {
+        let recovery_options = scope.reply_options();
+        let resume_unlisted = recovery_options.resume_unlisted;
+        let provider_id = recovery_options.provider_id.map(str::to_owned);
+        let model = recovery_options.model.map(str::to_owned);
+        let connection_id = recovery_options.connection_id.map(str::to_owned);
+        let thinking_level = recovery_options.thinking_level.map(str::to_owned);
         let outcome = if state
             .sub_agents
             .resume_user_turn(&conversation_id, interruption_epoch)
@@ -1747,7 +1997,14 @@ async fn send_reserved(
                 None,
                 crate::chat::agent::AgentRunEntry::Send,
                 Some(&restored),
-                Default::default(),
+                ReplyOptions {
+                    provider_id: provider_id.as_deref(),
+                    model: model.as_deref(),
+                    connection_id: connection_id.as_deref(),
+                    resume_unlisted,
+                    thinking_level: thinking_level.as_deref(),
+                    ..Default::default()
+                },
             )
             .await
         } else {
@@ -1947,6 +2204,7 @@ async fn send_reserved(
         cache_pair_read: None,
         run_duration_ms: None,
         group_id: group_id.clone(),
+        connection_id: None,
         provider_id: None,
         model: None,
         timestamp: chrono::Local::now().timestamp(),

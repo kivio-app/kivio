@@ -4,12 +4,17 @@
   body { margin: 0; background: var(--theme-surface); }
   #root.chat-main-pane { position: absolute; inset: 0 0 0 240px; }
   .fixture-titlebar { display: flex; align-items: center; gap: 4px; height: 52px; padding: 8px 12px 0 96px; }
+  @media (max-width: 480px) {
+    #root.chat-main-pane { left: 0; }
+    .fixture-titlebar { padding-inline-start: 12px; }
+  }
 </style>
 </head>
 <body><div id="root" class="chat-main-pane"></div><script type="module">
 // Synthetic data only. Renders the real titlebar picker with a stubbed Tauri bridge so the
 // popover, rail, model list and effort slider can be inspected and screenshotted in a browser.
 const params = new URLSearchParams(location.search);
+const smallCatalog = params.get('catalog') === 'short';
 
 const providers = [
   { id: 'loki', name: 'Loki qwen', enabled: true, apiKeys: [], baseUrl: '', apiFormat: 'openai_chat',
@@ -19,6 +24,20 @@ const providers = [
   { id: 'dsivio', name: 'Dsivio API', enabled: true, apiKeys: [], baseUrl: '', apiFormat: 'openai_chat',
     enabledModels: ['gpt-6-luna', 'grok-imagine-image-2.0', 'kimi-k3'], availableModels: [] },
 ];
+for (const provider of providers) {
+  provider.modelInfo = Object.fromEntries(provider.enabledModels.map(model => [model, {
+    supportsChat: model !== 'grok-imagine-image-2.0',
+  }]));
+}
+if (smallCatalog) {
+  providers.splice(1);
+  providers[0].enabledModels = providers[0].enabledModels.slice(0, 1);
+}
+const duplicateLabel = 'An intentionally long connection label shared by both keys in the provider';
+providers[0].connections = ['first', 'second'].map(id => ({
+  id, label: duplicateLabel, enabled: true, apiFormat: 'openai_chat', apiKey: '',
+  enabledModels: providers[0].enabledModels, availableModels: [], modelInfo: providers[0].modelInfo,
+}));
 const agents = [
   ['claude', 'Claude Code'], ['codex', 'Codex CLI'], ['opencode', 'OpenCode'], ['pi', 'Pi'],
   ['grok', 'Grok CLI'], ['dsh', 'DeepSeek Harness'], ['antigravity', 'Antigravity CLI'],
@@ -35,7 +54,7 @@ window.__TAURI_INTERNALS__ = {
       case 'chat_thinking_capabilities_for_model':
         return { levels: ['low', 'medium', 'xhigh'], offMode: 'unknown' };
       case 'chat_detect_external_agents':
-        return { success: true, agents };
+        return { success: true, agents: smallCatalog ? [] : agents };
       case 'chat_detect_external_agent_models':
         return {
           models: [{ id: 'default', label: 'Default' }, { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol',
@@ -65,7 +84,7 @@ function Fixture() {
   const [runtime, setRuntime] = React.useState(external
     ? { kind: 'external', externalAgentId: external, externalModel: 'default', externalReasoning: null }
     : { kind: 'builtin', externalAgentId: null, externalModel: null, externalReasoning: null });
-  const [selection, setSelection] = React.useState({ providerId: 'loki', model: 'qwen3.8-flash-next' });
+  const [selection, setSelection] = React.useState({ providerId: 'loki', model: 'qwen3.8-flash-next', connectionId: 'first' });
   const [level, setLevel] = React.useState('xhigh');
   return React.createElement(LangContext.Provider, { value: 'zh' },
     React.createElement('div', { className: 'chat-titlebar-strip-content fixture-titlebar' },
@@ -77,9 +96,10 @@ function Fixture() {
         locked: params.get('locked') === '1',
         providerId: selection.providerId,
         model: selection.model,
+        connectionId: selection.connectionId,
         thinkingLevel: level,
         onRuntimeChange: setRuntime,
-        onModelChange: (providerId, model) => setSelection({ providerId, model }),
+        onModelChange: (providerId, model, connectionId) => setSelection({ providerId, model, connectionId }),
         onExternalModelChange: (model, reasoning, serviceTier) => setRuntime(current => ({
           ...current, externalModel: model,
           ...(reasoning !== undefined ? { externalReasoning: reasoning } : {}),

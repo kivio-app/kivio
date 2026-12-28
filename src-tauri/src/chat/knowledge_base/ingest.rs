@@ -103,13 +103,14 @@ async fn build_doc_index(
     };
     let mut vectors: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
     for batch in texts.chunks(batch) {
-        let mut got = embeddings::embed_batch(
+        let mut got = embeddings::embed_batch_with_connection(
             state,
             &provider,
             &lib.embedding_model,
             batch,
             embeddings::EmbeddingRole::Document,
             attempts,
+            lib.embedding_connection_id.as_deref(),
         )
         .await?;
         vectors.append(&mut got);
@@ -475,19 +476,33 @@ pub(crate) async fn kb_update_embedding(
     kb_id: String,
     provider_id: String,
     model: String,
+    connection_id: Option<String>,
 ) -> Result<(), String> {
     let provider_id = provider_id.trim().to_string();
     let model = model.trim().to_string();
+    let connection_id = connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
     if provider_id.is_empty() || model.is_empty() {
         return Err("Embedding provider and model are required".to_string());
     }
-    if app
-        .state::<AppState>()
-        .settings_read()
-        .get_provider(&provider_id)
-        .is_none()
     {
-        return Err("Embedding provider is unavailable".to_string());
+        let app_state = app.state::<AppState>();
+        let settings = app_state.settings_read();
+        let provider = settings
+            .get_provider(&provider_id)
+            .ok_or_else(|| "Embedding provider is unavailable".to_string())?;
+        if let Some(connection_id) = connection_id {
+            if provider
+                .connection_for_model_id(&model, connection_id)
+                .is_none()
+            {
+                return Err(format!(
+                    "Embedding connection '{connection_id}' is unavailable for model '{model}'"
+                ));
+            }
+        }
     }
     let _op = super::operation_guard().await;
     super::heal_stale_indexing_once(&app);
@@ -495,7 +510,10 @@ pub(crate) async fn kb_update_embedding(
     let _guard = lock.lock().await;
     let root = super::kb_root(&app)?;
     let mut next = super::get_library_at(&root, &kb_id)?;
-    if next.embedding_provider_id == provider_id && next.embedding_model == model {
+    if next.embedding_provider_id == provider_id
+        && next.embedding_model == model
+        && next.embedding_connection_id.as_deref() == connection_id
+    {
         return Ok(());
     }
     let (docs, web_versions) = {
@@ -515,6 +533,7 @@ pub(crate) async fn kb_update_embedding(
     };
     next.embedding_provider_id = provider_id;
     next.embedding_model = model;
+    next.embedding_connection_id = connection_id.map(str::to_owned);
     next.embedding_dim = 0;
     next.index_generation = Some(uuid::Uuid::new_v4());
     let path = super::kb_db_path(&root, &next)?;

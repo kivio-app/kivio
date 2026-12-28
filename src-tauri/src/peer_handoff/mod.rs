@@ -559,6 +559,7 @@ impl HandoffHostBackend for AppHandoffHostBackend {
                     group_id: None,
                     provider_id: None,
                     model: None,
+                    connection_id: None,
                     timestamp: m.timestamp,
                 });
             }
@@ -593,6 +594,8 @@ impl HandoffHostBackend for AppHandoffHostBackend {
                 title: arriving.title,
                 provider_id: arriving.provider_id,
                 model: arriving.model,
+                // 连接标识只在各自设备的供应商配置中有效。
+                connection_id: None,
                 messages: chat_messages,
                 active_skill_id: None,
                 assistant_id: None,

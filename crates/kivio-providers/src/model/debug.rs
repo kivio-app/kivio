@@ -43,6 +43,21 @@ pub struct DebugCaptureArgs<'a> {
     pub response: DebugResponseCapture<'a>,
 }
 
+/// 调试记录保留服务地址和模型路径。查询参数及 URL 凭据可能包含鉴权信息。
+pub(super) fn sanitize_url(raw: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(raw) else {
+        return String::new();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    let gemini_sse = url
+        .query_pairs()
+        .any(|(key, value)| key == "alt" && value == "sse");
+    url.set_query(gemini_sse.then_some("alt=sse"));
+    url.set_fragment(None);
+    url.into()
+}
+
 /// Return a copy of `headers` with credential values masked. Non-sensitive headers pass
 /// through unchanged. Comparison is case-insensitive on the header name.
 pub fn sanitize_headers(headers: BTreeMap<String, String>) -> BTreeMap<String, String> {

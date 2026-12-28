@@ -81,6 +81,7 @@ mod tests {
                             precheck: None,
                             provider_id_override: None,
                             model_override: None,
+                            connection_id_override: None,
                             thinking_level_override: None,
                             silent_on_no_change: None,
                         },

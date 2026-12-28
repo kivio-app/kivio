@@ -9,7 +9,7 @@ use crate::types::ChatMessage;
 use kivio_agent_sdk::agent::history::RuntimeMessage;
 use kivio_agent_sdk::context::estimate_tokens;
 use kivio_agent_sdk::model::types::{MessagePart, ModelRole};
-use kivio_host_core::settings::{ModelProvider, SessionModel, Settings};
+use kivio_host_core::settings::{ModelProvider, ModelSelection, SessionModel, Settings};
 
 pub use kivio_agent_sdk::context::{
     estimate_message_tokens, estimate_messages_tokens, estimate_model_messages_tokens,
@@ -169,25 +169,33 @@ pub fn is_reasoning_parameter_rejection(message: &str) -> bool {
     lower.contains("reasoning") || lower.contains("thinking")
 }
 
-pub fn compression_target_fingerprint(
+/// 手动、自动与预压缩共用同一来源。会话供应商可能是只含当前 Key 的投影，
+/// 必须先在完整配置中查找，否则同供应商下独立指定的压缩 Key 会被忽略。
+pub fn resolve_compression_target(
     settings: &Settings,
-    session_provider: &ModelProvider,
-    session_model: &str,
+    session: SessionModel<'_>,
+    session_provider: Option<&ModelProvider>,
+) -> (ModelSelection, Option<ModelProvider>) {
+    let selection = settings.effective_compression_selection_for_session(Some(session));
+    let provider = settings
+        .get_provider(&selection.provider_id)
+        .or_else(|| session_provider.filter(|p| p.id == selection.provider_id))
+        .map(|p| {
+            p.resolve_connection_for_model_id(&selection.model, selection.connection_id.as_deref())
+        })
+        .filter(|p| p.enabled);
+    (selection, provider)
+}
+
+pub fn compression_target_fingerprint(
+    selection: &ModelSelection,
+    provider: Option<&ModelProvider>,
 ) -> String {
     use std::hash::{Hash, Hasher};
-    let (provider_id, model) =
-        settings.effective_compression_model_for_session(Some(SessionModel {
-            provider_id: &session_provider.id,
-            model: session_model,
-        }));
-    let provider = if provider_id == session_provider.id {
-        Some(session_provider)
-    } else {
-        settings.get_provider(&provider_id)
-    };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    provider_id.hash(&mut hasher);
-    model.hash(&mut hasher);
+    selection.connection_id.hash(&mut hasher);
+    selection.provider_id.hash(&mut hasher);
+    selection.model.hash(&mut hasher);
     if let Some(provider) = provider {
         provider.api_format.hash(&mut hasher);
         provider.base_url.hash(&mut hasher);
@@ -198,7 +206,9 @@ pub fn compression_target_fingerprint(
         if let Ok(request_bytes) = serde_json::to_vec(&provider.request) {
             request_bytes.hash(&mut hasher);
         }
-        if let Ok(override_bytes) = serde_json::to_vec(&provider.model_overrides.get(&model)) {
+        if let Ok(override_bytes) =
+            serde_json::to_vec(&provider.model_overrides.get(&selection.model))
+        {
             override_bytes.hash(&mut hasher);
         }
     }
@@ -462,6 +472,7 @@ mod tests {
 
     fn chat_msg(id: &str, role: &str, content: &str) -> ChatMessage {
         ChatMessage {
+            connection_id: None,
             turn_model: None,
             turn_diff: None,
             delegation_task_id: None,

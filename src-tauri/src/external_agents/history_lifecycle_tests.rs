@@ -76,6 +76,7 @@ async fn save_answer(
         &app.state(),
         &crate::settings::Settings::default(),
         conversation,
+        None,
         id.into(),
         "collected answer".into(),
         None,

@@ -1,4 +1,4 @@
-import { providerModelLabel } from '../data/modelCatalog'
+import { providerModelCandidates, providerModelLabel, type ProviderModelCandidate } from '../data/modelCatalog'
 import { type ModelProvider } from '../api/tauri'
 import { i18n, type Lang } from '../components/i18n'
 
@@ -109,12 +109,15 @@ export const formatHotkey = (hotkey: string, platform: 'macos' | 'windows' | 'li
   })
 }
 
-export const modelPairValue = (providerId: string, model: string) =>
-  JSON.stringify([providerId, model])
+export const modelPairValue = (providerId: string, model: string, connectionId?: string | null) =>
+  JSON.stringify(connectionId ? [providerId, connectionId, model] : [providerId, model])
 
-export const parseModelPairValue = (value: string): [string, string] => {
+export const parseModelPairValue = (value: string): [string, string, string?] => {
   try {
     const parsed = JSON.parse(value)
+    if (Array.isArray(parsed) && parsed.length >= 3) {
+      return [String(parsed[0] || ''), String(parsed[2] || ''), String(parsed[1] || '') || undefined]
+    }
     if (Array.isArray(parsed) && parsed.length >= 2) {
       return [String(parsed[0] || ''), String(parsed[1] || '')]
     }
@@ -130,19 +133,19 @@ export const isProviderEnabled = (provider: ModelProvider) => provider.enabled !
 
 export const buildModelPairOptions = (
   providers: ModelProvider[],
-  filterModel?: (provider: ModelProvider, model: string) => boolean,
-): SelectOption[] =>
-  providers
-    .filter(provider => isProviderEnabled(provider))
-    .flatMap(provider =>
-      provider.enabledModels
-        .filter(model => !filterModel || filterModel(provider, model))
-        .map(model => ({
-          value: modelPairValue(provider.id, model),
-          label: `${provider.name} - ${providerModelLabel(model, provider)}`,
-          title: `${provider.name} - ${model}`,
-        })),
-    )
+  filterModel?: (provider: ModelProvider, model: string, candidate: ProviderModelCandidate) => boolean,
+  purpose?: 'chat',
+): SelectOption[] => providers.flatMap(provider => providerModelCandidates(provider, purpose)
+  .filter(candidate => !filterModel || filterModel(provider, candidate.model, candidate))
+  .map(({ model, connectionId, connectionLabel, info }) => {
+    const source = connectionLabel ? provider.name + ' (' + connectionLabel + ')' : provider.name
+    const displayName = (connectionId ? info.displayName : undefined) || providerModelLabel(model, provider)
+    return {
+      value: modelPairValue(provider.id, model, connectionId),
+      label: source + ' - ' + displayName,
+      title: source + ' - ' + model,
+    }
+  }))
 
 /**
  * 与 JSON.stringify 等价但对对象 key 做递归排序,用于 dirty diff:

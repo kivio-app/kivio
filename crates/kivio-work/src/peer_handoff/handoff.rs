@@ -505,6 +505,7 @@ pub struct RemoteImportRequest {
     #[serde(default)]
     pub preferred_project_name: Option<String>,
     pub title: String,
+    /// 交接携带服务商与模型。连接标识由目标设备的本机设置解释，不随协议传输。
     pub provider_id: String,
     pub model: String,
     pub agent_runtime: kivio_chat_core::types::AgentRuntimeConfig,

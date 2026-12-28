@@ -6,7 +6,8 @@ import { getSettingsCached, peekSettings, refreshSettings, subscribeSettings, up
 import { useChatToolIndicator } from './useChatToolIndicator'
 import { DEFAULT_APPROVAL_POLICY } from '../approvalPolicies'
 
-vi.mock('../../api/tauri', () => ({
+vi.mock('../../api/tauri', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../api/tauri')>(),
   isTauriRuntime: () => true,
   api: {
     chatMcpListTools: vi.fn(),
@@ -110,7 +111,7 @@ describe('useChatToolIndicator: snapshot', () => {
       disabledSkillIds: ['s1'],
       webSearchEnabled: false,
       providerApiFormats: { p1: 'openai_responses', p2: 'anthropic' },
-      providerBaseUrls: { p1: 'https://a', p2: 'https://b' },
+      chatProviders: settings.providers,
       providerOAuthTypes: { p1: 'chatgpt', p2: '' },
     })
     expect(result.current.mcpServers.map((server) => server.id)).toEqual(['srv', 'plugin-office'])
@@ -167,6 +168,31 @@ describe('useChatToolIndicator: reactions', () => {
     expect(mockList).toHaveBeenCalledTimes(1)
     await act(async () => { serverStateListener?.({ state: { kind: 'connected' } }) })
     expect(mockList).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the source snapshot for the selected model and refreshes it when settings change', () => {
+    const model = 'selected-model'
+    settings = makeSettings({ providers: [{
+      id: 'p', enabled: true, apiFormat: 'openai_chat', baseUrl: 'https://relay.example/v1', request: {},
+      connections: [
+        { id: 'chat', enabled: true, apiFormat: 'openai_chat', availableModels: [model], enabledModels: [] },
+        { id: 'responses', enabled: true, apiFormat: 'auto', availableModels: [model], enabledModels: [],
+          modelInfo: { [model]: { verifiedProtocol: 'openai_responses' } } },
+      ],
+    }] })
+    mockPeek.mockReturnValue(settings)
+    const { result } = renderHook(() => useChatToolIndicator({ onSettingsChange: vi.fn() }))
+    expect(result.current.chatProviders).toBe(settings.providers)
+    expect(result.current.supportsBuiltinWebSearch('p', model, 'chat')).toBe(false)
+    expect(result.current.supportsBuiltinWebSearch('p', model, 'responses')).toBe(true)
+
+    const [provider] = settings.providers
+    const connections = provider.connections?.map(connection => connection.id === 'responses'
+      ? { ...connection, enabled: false } : connection)
+    const next = { ...settings, providers: [{ ...provider, connections }] }
+    act(() => { settingsListener?.(next) })
+    expect(result.current.chatProviders).toBe(next.providers)
+    expect(result.current.supportsBuiltinWebSearch('p', model, 'responses')).toBe(false)
   })
 
   it('mirrors server list changes from the settings subscription immediately', async () => {

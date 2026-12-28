@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 
-interface DrawerModel { providerId: string; model: string }
+interface DrawerModel { providerId: string; model: string; connectionId?: string }
 
 /** Provider selection and modal lifecycle, validated against the current provider set. */
 export function useProviderModalController(providerIds: readonly string[]) {

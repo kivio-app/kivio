@@ -237,6 +237,9 @@ pub struct ChatRunRecoveryMetadata {
     pub arm_index: u32,
     pub provider_id: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub connection_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS, PartialEq, Eq)]

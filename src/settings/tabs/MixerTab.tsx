@@ -6,7 +6,7 @@ import { Toggle, SettingRow, SettingsGroup } from '../components'
 import { Button } from '../../components/Button'
 import { ModelPairSelect } from '../ModelPairSelect'
 import { PromptField } from '../ScreenshotTranslationSettings'
-import { resolveModelInfo } from '../../data/modelMatching'
+import { providerModelCandidates } from '../../data/modelCatalog'
 import type { I18n, Lang } from '../../components/i18n'
 import type { Settings as SettingsData, ChatToolsConfig } from '../../api/tauri'
 
@@ -22,6 +22,7 @@ interface MixerTabProps {
     key: keyof SettingsData['defaultModels'],
     providerId: string,
     model: string,
+    connectionId?: string,
   ) => void
   onUpdateChatTools: (updates: Partial<ChatToolsConfig> | ((current: ChatToolsConfig) => Partial<ChatToolsConfig>)) => void
   onUpdateChat: (updates: Partial<NonNullable<SettingsData['chat']>>) => void
@@ -70,12 +71,11 @@ export function MixerTab({
             model={settings.defaultModels.vision.model || ''}
             providers={settings.providers}
             inheritLabel={t.mixerAutoVisionModel}
-            filterModel={(provider, model) =>
-              resolveModelInfo(model, provider.modelOverrides, provider).capabilities?.vision === true
+            filterModel={(_provider, _model, { info }) =>
+              info.capabilities?.vision === true && info.capabilities.imageGeneration !== true
             }
-            onChange={(providerId, model) => {
-              onUpdateDefaultModel('vision', providerId, model)
-            }}
+            connectionId={settings.defaultModels.vision.connectionId}
+            onChange={(...selection) => onUpdateDefaultModel('vision', ...selection)}
           />
         </SettingRow>
         <SettingRow label={t.videoAnalysisModel} description={t.videoAnalysisModelHint}>
@@ -89,11 +89,10 @@ export function MixerTab({
               selected: settings.chat?.videoAnalysisEnabled === false,
               onSelect: () => onUpdateChat({ videoAnalysisEnabled: false }),
             }}
-            filterModel={(provider, model) =>
-              resolveModelInfo(model, provider.modelOverrides, provider).capabilities?.videoInput === true
-            }
-            onChange={(providerId, model) => {
-              onUpdateDefaultModel('videoAnalysis', providerId, model)
+            filterModel={(_provider, _model, { info }) => info.capabilities?.videoInput === true}
+            connectionId={settings.defaultModels.videoAnalysis?.connectionId}
+            onChange={(...selection) => {
+              onUpdateDefaultModel('videoAnalysis', ...selection)
               onUpdateChat({ videoAnalysisEnabled: true })
             }}
           />
@@ -107,9 +106,9 @@ export function MixerTab({
             model={settings.defaultModels.titleSummary.model || ''}
             providers={settings.providers}
             inheritLabel={t.mixerAutoModel}
-            onChange={(providerId, model) => {
-              onUpdateDefaultModel('titleSummary', providerId, model)
-            }}
+            connectionId={settings.defaultModels.titleSummary.connectionId}
+            purpose="chat"
+            onChange={(...selection) => onUpdateDefaultModel('titleSummary', ...selection)}
           />
         </SettingRow>
         <SettingRow
@@ -120,9 +119,9 @@ export function MixerTab({
             model={settings.defaultModels.compression.model || ''}
             providers={settings.providers}
             inheritLabel={t.mixerAutoModel}
-            onChange={(providerId, model) => {
-              onUpdateDefaultModel('compression', providerId, model)
-            }}
+            connectionId={settings.defaultModels.compression.connectionId}
+            purpose="chat"
+            onChange={(...selection) => onUpdateDefaultModel('compression', ...selection)}
           />
         </SettingRow>
         <SettingRow
@@ -134,12 +133,9 @@ export function MixerTab({
             model={settings.defaultModels.imageGeneration.model || ''}
             providers={settings.providers}
             inheritLabel={t.mixerNoImageGenerationModel}
-            filterModel={(provider, model) =>
-              resolveModelInfo(model, provider.modelOverrides, provider).capabilities?.imageGeneration === true
-            }
-            onChange={(providerId, model) => {
-              onUpdateDefaultModel('imageGeneration', providerId, model)
-            }}
+            filterModel={(_provider, _model, { info }) => info.capabilities?.imageGeneration === true}
+            connectionId={settings.defaultModels.imageGeneration.connectionId}
+            onChange={(...selection) => onUpdateDefaultModel('imageGeneration', ...selection)}
           />
         </SettingRow>
         <SettingRow
@@ -151,9 +147,9 @@ export function MixerTab({
             model={settings.defaultModels.promptOptimize?.model || ''}
             providers={settings.providers}
             inheritLabel={t.mixerAutoModel}
-            onChange={(providerId, model) => {
-              onUpdateDefaultModel('promptOptimize', providerId, model)
-            }}
+            connectionId={settings.defaultModels.promptOptimize?.connectionId}
+            purpose="chat"
+            onChange={(...selection) => onUpdateDefaultModel('promptOptimize', ...selection)}
           />
         </SettingRow>
         <PromptField
@@ -205,15 +201,17 @@ export function MixerTab({
           <Toggle
             checked={Boolean(settings.defaultModels.advisor.providerId)}
             onChange={(on) => {
-              if (on) {
-                // 开启：若尚未选过模型，默认落到第一个可用供应商的首个模型，用户可再改。
-                if (!settings.defaultModels.advisor.providerId) {
-                  const p = settings.providers.find(
-                    (pp) => pp.enabled && (pp.enabledModels?.length ?? 0) > 0,
-                  )
-                  onUpdateDefaultModel('advisor', p?.id ?? '', p?.enabledModels[0] ?? '')
+              if (!on) {
+                onUpdateDefaultModel('advisor', '', '')
+              } else if (!settings.defaultModels.advisor.providerId) {
+                // 开启时直接绑定第一个符合顾问用途的可用模型及其来源。
+                for (const provider of settings.providers) {
+                  const [candidate] = providerModelCandidates(provider, 'chat')
+                  if (!candidate) continue
+                  if (candidate.connectionId) onUpdateDefaultModel('advisor', provider.id, candidate.model, candidate.connectionId)
+                  else onUpdateDefaultModel('advisor', provider.id, candidate.model)
+                  return
                 }
-              } else {
                 onUpdateDefaultModel('advisor', '', '')
               }
             }}
@@ -224,10 +222,10 @@ export function MixerTab({
             <ModelPairSelect
               providerId={settings.defaultModels.advisor.providerId || ''}
               model={settings.defaultModels.advisor.model || ''}
+              connectionId={settings.defaultModels.advisor.connectionId}
               providers={settings.providers}
-              onChange={(providerId, model) => {
-                onUpdateDefaultModel('advisor', providerId, model)
-              }}
+              purpose="chat"
+              onChange={(...selection) => onUpdateDefaultModel('advisor', ...selection)}
             />
           </SettingRow>
         )}
@@ -246,23 +244,27 @@ function SubAgentRoleSelect({ value, providers, lang, role, inheritLabel, onChan
   onChange: (value: SubAgentModelSelection) => void
 }) {
   const [capability, setCapability] = useState<{ key: string; capabilities: ThinkingCapabilities } | null>(null)
-  const key = JSON.stringify([value.providerId, value.model, providers])
+  const { providerId, model, connectionId } = value
+  const key = JSON.stringify([providerId, model, connectionId, providers])
   useEffect(() => {
     let active = true
-    if (value.providerId && value.model) {
-      void api.thinkingCapabilitiesForModel(value.model, value.providerId).then((capabilities) => {
+    if (providerId && model) {
+      const request = connectionId
+        ? api.thinkingCapabilitiesForModel(model, providerId, connectionId)
+        : api.thinkingCapabilitiesForModel(model, providerId)
+      void request.then((capabilities) => {
         if (active) setCapability({ key, capabilities })
       }).catch(() => {
         if (active) setCapability(null)
       })
     }
     return () => { active = false }
-  }, [key, value.providerId, value.model])
+  }, [key, providerId, model, connectionId])
   const current = capability?.key === key ? capability.capabilities : null
   const levels = current?.levels
   const supportsOff = current && current.offMode !== 'unsupported' && current.offMode !== 'not_applicable'
   const canClearOverride = Boolean(current && value.thinkingLevel)
-  const selected = Boolean(value.providerId && value.model)
+  const selected = Boolean(providerId && model)
   const options = [
     { value: '', label: lang === 'zh' ? '模型设置' : 'Model setting' },
     ...(supportsOff ? [{ value: 'off', label: current.offMode === 'upfront_only' ? 'Off (up-front)' : 'Off' }] : []),
@@ -274,11 +276,15 @@ function SubAgentRoleSelect({ value, providers, lang, role, inheritLabel, onChan
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <ModelPairSelect
-        providerId={value.providerId}
-        model={value.model}
+        providerId={providerId}
+        model={model}
+        connectionId={connectionId}
         providers={providers}
         inheritLabel={inheritLabel}
-        onChange={(providerId, model) => onChange({ providerId, model, thinkingLevel: null })}
+        purpose="chat"
+        onChange={(providerId, model, connectionId) => onChange({
+          providerId, model, ...(connectionId ? { connectionId } : {}), thinkingLevel: null,
+        })}
       />
       {selected && (
         <Select

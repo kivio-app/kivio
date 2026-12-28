@@ -13,6 +13,18 @@ vi.mock('../../api/tauri', async (importOriginal) => ({
 }))
 
 const t = i18n.zh
+const chat = { supportsChat: true }
+const shared = 'shared-model'
+const sourceA = {
+  id: 'key-a', label: '账号 A', apiKey: '', enabled: true, apiFormat: 'openai_chat' as const,
+  availableModels: [shared, 'image-model'], enabledModels: [shared, 'image-model'], modelInfo: {
+    [shared]: { ...chat, capabilities: { vision: true, videoInput: false } },
+    'image-model': { supportsChat: false, capabilities: { vision: true, imageGeneration: true } },
+  },
+}
+const sourceB = { ...sourceA, id: 'key-b', label: '账号 B', modelInfo: {
+  ...sourceA.modelInfo, [shared]: { ...chat, capabilities: { vision: false, videoInput: true } },
+} }
 
 /**
  * 回归重点：六个模型槽位各自写对 defaultModels 的 key。
@@ -21,7 +33,7 @@ const t = i18n.zh
 function renderTab(overrides: Record<string, unknown> = {}) {
   const props = {
     settings: makeSettings({
-      providers: [makeProvider()],
+      providers: [makeProvider({ modelInfo: { 'gpt-4o': chat } })],
       chatProviderId: 'p1',
       ...overrides,
     } as never),
@@ -40,7 +52,9 @@ function renderTab(overrides: Record<string, unknown> = {}) {
 describe('MixerTab', () => {
   it('按角色保存模型与推理强度，换模型清除旧档位且保留其他角色', async () => {
     const saved = vi.fn()
-    const settings = makeSettings({ providers: [makeProvider({ enabledModels: ['gpt-5.5', 'gpt-4o'] })] })
+    const settings = makeSettings({ providers: [makeProvider({
+      enabledModels: ['gpt-5.5', 'gpt-4o'], modelInfo: { 'gpt-5.5': chat, 'gpt-4o': chat },
+    })] })
     function Harness() {
       const [tools, setTools] = useState<ChatToolsConfig>({ ...settings.chatTools, subAgentModels: {
         slow: { providerId: 'p1', model: 'gpt-5.5', thinkingLevel: 'high' },
@@ -112,6 +126,26 @@ describe('MixerTab', () => {
     expect(next.subAgentModels.task.thinkingLevel).toBeNull()
   })
 
+  it('按角色保存和读取同名模型的连接，使用该来源查询推理档位', async () => {
+    const settings = makeSettings({ providers: [makeProvider({ connections: [sourceA, sourceB] })] })
+    const update = vi.fn()
+    const selection = { providerId: 'p1', model: shared, connectionId: sourceB.id }
+    const props = {
+      settings, t, lang: 'zh' as const, chatTools: settings.chatTools, hasChatProvider: true,
+      onUpdateChatTools: update, onUpdateDefaultModel: vi.fn(), onUpdateChat: vi.fn(),
+    }
+    const { rerender } = render(<MixerTab {...props} />)
+    const trigger = screen.getByRole('button', { name: 'TASK' })
+    await userEvent.click(trigger)
+    await userEvent.click(screen.getByRole('option', { name: /账号 B.*shared-model/ }))
+    expect(update.mock.lastCall?.[0](settings.chatTools).subAgentModels.task)
+      .toEqual({ ...selection, thinkingLevel: null })
+    rerender(<MixerTab {...props} chatTools={{ ...settings.chatTools, subAgentModels: { task: selection } }} />)
+    expect(trigger).toHaveTextContent('账号 B')
+    await screen.findByRole('button', { name: 'TASK 推理强度' })
+    expect(api.thinkingCapabilitiesForModel).toHaveBeenLastCalledWith(shared, 'p1', sourceB.id)
+  })
+
   it('可以关闭视频分析，且不清空已选模型', async () => {
     const props = renderTab()
     expect(screen.queryByText('启用视频分析')).toBeNull()
@@ -149,6 +183,20 @@ describe('MixerTab', () => {
     expect(props.onUpdateDefaultModel).toHaveBeenCalledWith('videoAnalysis', 'p1', 'custom-video')
   })
 
+  it.each([
+    [t.auxiliaryVisionModel, 'vision', sourceA, shared, ['OpenAI (账号 B) - shared-model', 'OpenAI (账号 A) - image-model']],
+    [t.videoAnalysisModel, 'videoAnalysis', sourceB, shared, ['OpenAI (账号 A) - shared-model']],
+    [t.defaultImageGenerationModel, 'imageGeneration', sourceB, 'image-model', ['OpenAI (账号 A) - shared-model']],
+    [t.defaultTitleSummaryModel, 'titleSummary', sourceB, shared, ['OpenAI (账号 B) - image-model']],
+    [t.defaultCompressionModel, 'compression', sourceB, shared, ['OpenAI (账号 B) - image-model']],
+    [t.defaultPromptOptimizeModel, 'promptOptimize', sourceB, shared, ['OpenAI (账号 B) - image-model']],
+  ] as const)('%s 按连接能力筛选并保存实际来源', async (label, slot, source, model, excluded) => {
+    const props = renderTab({ providers: [makeProvider({ connections: [sourceA, sourceB] })] })
+    await userEvent.click(screen.getByRole('button', { name: label }))
+    for (const title of excluded) expect(screen.queryByTitle(title)).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTitle('OpenAI (' + source.label + ') - ' + model))
+    expect(props.onUpdateDefaultModel).toHaveBeenCalledWith(slot, 'p1', model, source.id)
+  })
 
   it('「全部恢复自动」一次重置六个槽位（不含 advisor）', async () => {
     const props = renderTab()
@@ -203,6 +251,14 @@ describe('MixerTab', () => {
     const row = screen.getByText(t.defaultAdvisorModel).closest('.kv-row')!
     await userEvent.click(within(row as HTMLElement).getByRole('switch'))
     expect(props.onUpdateDefaultModel).toHaveBeenCalledWith('advisor', 'p1', 'gpt-4o')
+  })
+
+  it('打开顾问时跳过专用模型和停用连接，并保存聊天模型来源', async () => {
+    const props = renderTab({ providers: [makeProvider({ connections: [
+      { ...sourceA, enabled: false }, { ...sourceB, enabledModels: ['image-model', shared] },
+    ] })] })
+    await userEvent.click(within(screen.getByText(t.defaultAdvisorModel).closest('.kv-row') as HTMLElement).getByRole('switch'))
+    expect(props.onUpdateDefaultModel).toHaveBeenCalledWith('advisor', 'p1', shared, sourceB.id)
   })
 
   it('优化提示词写入 chat.promptOptimizePrompt', async () => {

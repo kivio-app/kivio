@@ -174,6 +174,7 @@ pub(crate) async fn chat_generate_commit_message(
         .map(|(provider_id, model)| SessionModel {
             provider_id: provider_id.as_str(),
             model: model.as_str(),
+            connection_id: None,
         });
     let (provider_id, model) = settings.effective_title_summary_model_for_session(session);
     let provider = settings

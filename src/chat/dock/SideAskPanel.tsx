@@ -28,7 +28,8 @@ import type { Settings } from '../../api/tauri'
 import { i18n, type Lang } from '../../components/i18n'
 import { Button, IconButton } from '../../components/Button'
 import { Select } from '../../settings/public/controls'
-import { isProviderEnabled } from '../../settings/public/providers'
+import type { ChatModelBinding } from '../../data/chatModelPreference'
+import { providerModelCandidates } from '../../data/modelCatalog'
 import { copyToClipboard } from '../../utils/clipboard'
 import { chatApi, type SideAskTurnInput } from '../api'
 import { ChatMarkdown } from '../ChatMarkdown'
@@ -58,21 +59,15 @@ import {
 
 export type { DockSideAskRequest, SideAskMessage } from './sideAskStore'
 
-function resolveFallbackChatModel(settings: Settings | null): { providerId: string; model: string } {
-  if (!settings) return { providerId: '', model: '' }
-  const providers = settings.providers ?? []
-  const enabledProviders = providers.filter(isProviderEnabled)
-  const chatDefault = settings.defaultModels?.chat
-  if (chatDefault?.providerId && chatDefault?.model) {
-    const matched = enabledProviders.find((p) => p.id === chatDefault.providerId)
-    if (matched) return { providerId: matched.id, model: chatDefault.model }
+function resolveFallbackChatModel(settings: Settings | null): ChatModelBinding {
+  const chatDefault = settings?.defaultModels?.chat
+  if (chatDefault?.providerId && chatDefault.model && chatDefault.connectionId) {
+    return { providerId: chatDefault.providerId, model: chatDefault.model, connectionId: chatDefault.connectionId }
   }
-  for (const provider of enabledProviders) {
-    const models = provider.enabledModels.length > 0 ? provider.enabledModels : provider.availableModels
-    const first = models.find((m) => m.trim().length > 0)
-    if (first) return { providerId: provider.id, model: first }
-  }
-  return { providerId: '', model: '' }
+  const candidates = (settings?.providers ?? []).flatMap(provider => providerModelCandidates(provider, 'chat')
+    .map(candidate => ({ providerId: provider.id, model: candidate.model, connectionId: candidate.connectionId })))
+  return candidates.find(candidate => candidate.providerId === chatDefault?.providerId && candidate.model === chatDefault.model)
+    ?? candidates[0] ?? { providerId: '', model: '' }
 }
 
 function deriveSideAskTitle(messages: readonly SideAskMessage[], pendingQuote: string | null, fallback: string): string {
@@ -155,6 +150,7 @@ interface SideAskPanelProps {
   hasConversationContext?: boolean
   defaultProviderId: string
   defaultModel: string
+  defaultConnectionId?: string | null
   defaultThinkingLevel?: ThinkingLevel | null
   request: DockSideAskRequest
   /** 消费完单次划词/快捷键请求后通知宿主清空，防止面板卸载重挂或切会话时重放旧引用。 */
@@ -170,6 +166,7 @@ export const SideAskPanel = memo(function SideAskPanel({
   hasConversationContext,
   defaultProviderId,
   defaultModel,
+  defaultConnectionId,
   defaultThinkingLevel = null,
   draftScope,
   request,
@@ -204,27 +201,24 @@ export const SideAskPanel = memo(function SideAskPanel({
     setManualState((prev) => (prev.revision === envRevision ? prev : { revision: envRevision, value: loadLastSideAskModel() }))
   }, [envRevision])
 
-  const mainModel = defaultProviderId && defaultModel
-    ? { providerId: defaultProviderId, model: defaultModel }
-    : resolveFallbackChatModel(settings)
-  const savedProvider = settings?.providers?.find((provider) => provider.id === manualModel?.providerId)
-  const savedProviderModels = savedProvider
-    ? (savedProvider.enabledModels.length > 0 ? savedProvider.enabledModels : savedProvider.availableModels)
-    : []
-  const savedModelSelectable = Boolean(
-    savedProvider
-    && isProviderEnabled(savedProvider)
-    && manualModel
-    && savedProviderModels.includes(manualModel.model),
-  )
-  const selectedModel = !settings || savedModelSelectable ? manualModel : null
-  const { providerId: effectiveProviderId, model: effectiveModel } = selectedModel ?? mainModel
+  const mainModel = useMemo(() => defaultProviderId && defaultModel
+    ? { providerId: defaultProviderId, model: defaultModel, connectionId: defaultConnectionId }
+    : resolveFallbackChatModel(settings), [defaultConnectionId, defaultModel, defaultProviderId, settings])
+  const selectedModel = useMemo(() => {
+    // 显式来源失效时仍保留绑定，让宿主报告错误。旧偏好没有来源，可沿用主模型回落。
+    if (!settings || !manualModel || manualModel.connectionId) return manualModel
+    const provider = settings.providers?.find(candidate => candidate.id === manualModel.providerId)
+    return provider && providerModelCandidates(provider, 'chat').some(candidate => candidate.model === manualModel.model)
+      ? manualModel : null
+  }, [manualModel, settings])
+  const { providerId: effectiveProviderId, model: effectiveModel, connectionId: effectiveConnectionId } = selectedModel ?? mainModel
   const requestedThinkingLevel = selectedModel ? selectedModel.thinkingLevel : defaultThinkingLevel
   const thinking = useThinkingLevel({
     enabled: active && Boolean(effectiveModel),
     value: requestedThinkingLevel,
     currentProviderId: effectiveProviderId,
     currentModel: effectiveModel,
+    currentConnectionId: effectiveConnectionId,
     coerceUnavailable: true,
     lang,
   })
@@ -360,7 +354,11 @@ export const SideAskPanel = memo(function SideAskPanel({
     { id: 'summary', label: t.sideAskQuickSummary, prompt: t.sideAskQuickSummaryPrompt, icon: ListTree },
   ]), [t])
 
-  const submitQuestion = useCallback(async (overrideQuestion?: string, retryFromHistory?: SideAskMessage[]) => {
+  const submitQuestion = useCallback(async (
+    overrideQuestion?: string,
+    retryFromHistory?: SideAskMessage[],
+    retryModel?: SideAskModelPreference,
+  ) => {
     const current = getOrCreateSideAskSession(sessionKey)
     if (current.activeRequestId) return
 
@@ -394,11 +392,18 @@ export const SideAskPanel = memo(function SideAskPanel({
       .find((m) => m.role === 'user')
       ?.sourceMessageId ?? null
 
+    const requestModel = retryModel ?? {
+      providerId: effectiveProviderId,
+      model: effectiveModel,
+      connectionId: effectiveConnectionId,
+      thinkingLevel: effectiveThinkingLevel,
+    }
     const assistantPlaceholder: SideAskMessage = {
       id: assistantId,
       role: 'assistant',
       content: '',
       streaming: true,
+      requestModel,
     }
 
     bindSideAskRequest(requestId, sessionKey, assistantId)
@@ -437,9 +442,10 @@ export const SideAskPanel = memo(function SideAskPanel({
         conversationId,
         includeConversationContext: canUseConversationContext && current.includeContext,
         sourceMessageId: requestSourceMessageId,
-        providerId: effectiveProviderId || null,
-        model: effectiveModel || null,
-        thinkingLevel: effectiveThinkingLevel,
+        providerId: requestModel.providerId || null,
+        model: requestModel.model || null,
+        ...(requestModel.connectionId ? { connectionId: requestModel.connectionId } : {}),
+        thinkingLevel: requestModel.thinkingLevel,
         messages: turns,
       })
 
@@ -452,6 +458,7 @@ export const SideAskPanel = memo(function SideAskPanel({
           reasoning: result.reasoning,
           providerId: result.providerId,
           model: result.model,
+          ...(result.connectionId ? { connectionId: result.connectionId } : {}),
         })
       }
     } catch (err) {
@@ -477,7 +484,7 @@ export const SideAskPanel = memo(function SideAskPanel({
         error: message,
       })
     }
-  }, [canUseConversationContext, conversationId, effectiveModel, effectiveProviderId, effectiveThinkingLevel, sessionKey, t.sideAskFailedFallback])
+  }, [canUseConversationContext, conversationId, effectiveConnectionId, effectiveModel, effectiveProviderId, effectiveThinkingLevel, sessionKey, t.sideAskFailedFallback])
 
   const handleStop = useCallback(() => {
     const activeId = getOrCreateSideAskSession(sessionKey).activeRequestId
@@ -518,7 +525,7 @@ export const SideAskPanel = memo(function SideAskPanel({
       ? current.messages.slice(0, -1)
       : current.messages
     if (history.length === 0) return
-    void submitQuestion(undefined, history)
+    void submitQuestion(undefined, history, last.requestModel)
   }, [sessionKey, submitQuestion])
 
   const handleCopy = useCallback(async (msg: SideAskMessage) => {
@@ -858,7 +865,10 @@ export const SideAskPanel = memo(function SideAskPanel({
                   size="sm"
                   currentProviderId={effectiveProviderId}
                   currentModel={effectiveModel}
-                  onModelChange={(providerId, model) => rememberModel({ providerId, model, thinkingLevel: effectiveThinkingLevel })}
+                  currentConnectionId={effectiveConnectionId}
+                  onModelChange={(providerId, model, connectionId) => rememberModel({
+                    providerId, model, connectionId, thinkingLevel: effectiveThinkingLevel,
+                  })}
                 />
               </div>
               {thinking.loaded && !thinking.hidden && (
@@ -873,6 +883,7 @@ export const SideAskPanel = memo(function SideAskPanel({
                     onChange={(value) => rememberModel({
                       providerId: effectiveProviderId,
                       model: effectiveModel,
+                      connectionId: effectiveConnectionId,
                       thinkingLevel: asThinkingLevel(value),
                     })}
                   />

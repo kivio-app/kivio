@@ -251,3 +251,14 @@ describe('groupStreamingStore', () => {
     expect(getGroupVersion('c-sub')).toBe(0)
   })
 })
+
+it('restores same-name arms by connection even when the second arm resumes first', () => {
+  const arms = ['a', 'b'].map(connectionId => ({ providerId: 'p', model: 'm', connectionId }))
+  beginGroup('c', 'g', arms)
+  expect(getActiveGroup('c')?.columns.map(column => column.connectionId)).toEqual(['a', 'b'])
+  resetGroups()
+  restoreGroupArm('c', 'g', 2, 1, 'second', 'p', 'm', 2, 'b')
+  restoreGroupArm('c', 'g', 2, 0, 'first', 'p', 'm', 2, 'a')
+  expect(ensureGroupColumn('c', 'second')?.connectionId).toBe('b')
+  expect(ensureGroupColumn('c', 'first')?.connectionId).toBe('a')
+})

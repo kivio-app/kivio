@@ -70,6 +70,13 @@ describe('persistLastChatModelToSettings', () => {
     })
   })
 
+  it('preserves an explicit provider connection when mirroring the chat default', async () => {
+    await persistLastChatModelToSettings('p', 'm', 'connection-b')
+    const mutate = mockUpdate.mock.calls[0][0]
+    expect(mutate({ defaultModels: { chat: { providerId: 'old', model: 'old-model' } } } as never))
+      .toMatchObject({ defaultModels: { chat: { providerId: 'p', model: 'm', connectionId: 'connection-b' } } })
+  })
+
   it('returns the same settings object when nothing changes', async () => {
     await persistLastChatModelToSettings('old', 'old-model')
     const mutate = mockUpdate.mock.calls[0][0]

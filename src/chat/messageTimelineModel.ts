@@ -17,7 +17,7 @@ import type { ChatMessage, Conversation, DegradedAnswer } from './types'
 
 export const MAX_RETAINED_HTML_FRAMES = 2
 
-export type GroupModelLabel = { providerId: string | null; model: string | null }
+export type GroupModelLabel = { providerId: string | null; model: string | null; connectionId?: string | null }
 
 export type HistoryRenderItem =
   | { kind: 'spacer'; key: 'padding-top' | 'padding-bottom'; size: number }
@@ -198,6 +198,7 @@ export function rowRevision(item: RenderItem, messageRevision: (message: ChatMes
     return `${readingRowKey(item)}:${item.messages.map((message) => [
       message.id,
       message.provider_id ?? message.providerId ?? '',
+      message.connection_id ?? message.connectionId ?? '',
       message.model ?? '',
       messageRevision(message),
     ].join(':')).join('|')}`
@@ -243,6 +244,7 @@ export function collectSentModelsByGroup(
         item.groupId,
         item.messages.map((m) => ({
           providerId: m.provider_id ?? m.providerId ?? null,
+          connectionId: m.connection_id ?? m.connectionId ?? null,
           model: m.model ?? null,
         })),
       )

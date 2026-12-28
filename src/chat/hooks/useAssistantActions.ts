@@ -12,6 +12,7 @@ type ChatNavigationController = ReturnType<typeof createChatNavigationController
 export interface AssistantActionIdentity {
   activeProviderId: string
   activeModel: string
+  activeConnectionId?: string
   projectId: string | null | undefined
   projectName: string | undefined
   setId: string | null | undefined
@@ -66,6 +67,7 @@ export function useAssistantActions({
         identity.projectId ?? null,
         assistant.id,
         identity.setId ?? null,
+        ...(!assistantProviderId && !assistantModel && identity.activeConnectionId ? [identity.activeConnectionId] as const : []),
       )
       if (target !== environmentView()) return
       if (draftIds.length) {
@@ -92,6 +94,7 @@ export function useAssistantActions({
         identity.activeProviderId || undefined,
         identity.activeModel || undefined,
         identity.projectId ?? null,
+        ...(identity.activeConnectionId ? [identity.activeConnectionId] as const : []),
       )
       refreshSidebar()
       if (navigation.commitCreatedConversation(creation, conv)) {

@@ -26,7 +26,7 @@ pub(super) fn record_turn_model_with_options(
     {
         let definition = crate::external_agents::registry::get_agent_def(id);
         let model = options
-            .model
+            .cli_model_override()
             .or(runtime.external_model.as_deref())
             .filter(|id| !id.is_empty() && *id != "default");
         let model_name = definition.and_then(|def| {
@@ -38,6 +38,8 @@ pub(super) fn record_turn_model_with_options(
         TurnModelSelection {
             provider: format!("cli:{id}"),
             provider_name: definition.map(|agent| agent.name).unwrap_or(id).to_owned(),
+            connection_id: None,
+            legacy_unlisted: None,
             model: model.map(str::to_owned),
             model_name,
             effort: runtime
@@ -46,8 +48,20 @@ pub(super) fn record_turn_model_with_options(
                 .filter(|value| !value.is_empty() && value != "default"),
         }
     } else {
-        let (provider_id, model) = options.selection(conversation);
-        let provider = settings.get_provider(provider_id);
+        let crate::settings::SessionModel {
+            provider_id,
+            model,
+            connection_id,
+        } = options.selection(conversation);
+        let projected = settings
+            .get_provider(provider_id)
+            .map(|provider| provider.resolve_chat_connection(model, connection_id));
+        let provider = projected.as_ref();
+        // 仅对本轮实际采用了默认连接的目录外模型记录兼容来源。显式来源失效不能走此路径。
+        let legacy_unlisted = connection_id.is_none()
+            && provider.is_some_and(|p| {
+                p.enabled && !p.connections.is_empty() && p.connection_for_model(model).is_none()
+            });
         let effort = options
             .thinking(conversation, settings, provider, model)
             .ok()
@@ -57,6 +71,12 @@ pub(super) fn record_turn_model_with_options(
             provider_name: provider
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| provider_id.to_owned()),
+            connection_id: connection_id.map(str::to_owned).or_else(|| {
+                provider
+                    .and_then(|p| p.connections.first())
+                    .map(|c| c.id.clone())
+            }),
+            legacy_unlisted: legacy_unlisted.then_some(true),
             model: Some(model.to_owned()),
             model_name: None,
             effort,
@@ -82,6 +102,7 @@ pub(super) fn record_turn_model_with_options(
         .filter(|last| {
             last.provider != current.provider
                 || last.model != current.model
+                || last.connection_id != current.connection_id
                 || last.effort != current.effort
         })
         .cloned();

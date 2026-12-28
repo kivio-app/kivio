@@ -11,10 +11,20 @@ const google = { providerId: 'google', model: 'models/gemini-3.1-flash-lite' }
 const deepseek = { providerId: 'ds', model: 'deepseek-v4-flash' }
 const lens = { providerId: 'google', model: 'gemini-flash' }
 const translator = { providerId: 'google', model: 'gemini-flash-lite' }
+const empty = { providerId: '', model: '' }
+const chat = { supportsChat: true }
 const providers = [
-  { id: 'google', enabledModels: [google.model, lens.model, translator.model] },
-  { id: 'ds', enabledModels: [deepseek.model] },
+  { id: 'google', enabledModels: [google.model, lens.model, translator.model], modelInfo: {
+    [google.model]: chat, [lens.model]: chat, [translator.model]: chat,
+  } },
+  { id: 'ds', enabledModels: [deepseek.model], modelInfo: { [deepseek.model]: chat } },
 ]
+const source = {
+  id: 'connection-a', enabledModels: [google.model], availableModels: [google.model],
+  modelInfo: { [google.model]: chat },
+}
+const connected = { ...providers[0], connections: [source, { ...source, id: 'connection-b' }] }
+const noPreferences = { last: null, storedChat: empty, legacyChat: empty, lens: empty, translator: empty }
 
 describe('resolvePreferredChatModel', () => {
   it('优先用聊天界面上次选的模型，而不是 settings 里的 defaultModels.chat', () => {
@@ -76,6 +86,47 @@ describe('resolvePreferredChatModel', () => {
     expect(resolvePreferredChatModel({ ...input, providers: [providers[1]] })).toEqual(deepseek)
     expect(resolvePreferredChatModel({ ...input, providers: [] })).toEqual({ providerId: '', model: '' })
   })
+
+  it('fills a legacy binding from the first available connection and keeps explicit sources', () => {
+    expect(resolvePreferredChatModel({ ...noPreferences, providers: [connected], storedChat: google }))
+      .toEqual({ ...google, connectionId: 'connection-a' })
+    const pinned = { ...google, connectionId: 'connection-b' }
+    expect(resolvePreferredChatModel({ ...noPreferences, providers: [connected], last: pinned })).toEqual(pinned)
+    expect(resolvePreferredChatModel({ ...noPreferences, providers: [{
+      ...connected, connections: [{ ...source, enabled: false }, connected.connections[1]],
+    }] })).toEqual(pinned)
+  })
+
+  it.each([
+    { ...source, enabled: false },
+    { ...source, enabledModels: [], enabledModelsConfigured: true },
+    { ...source, id: 'different-id' },
+    { ...source, modelInfo: { [google.model]: { supportsChat: false } } },
+  ])('leaves a stale explicit source empty even with another compatible Key ($id)', (unavailable) => {
+    expect(resolvePreferredChatModel({
+      ...noPreferences,
+      providers: [{ ...connected, connections: [unavailable, connected.connections[1]] }],
+      last: { ...google, connectionId: source.id },
+      storedChat: google,
+      lens: google,
+    })).toEqual(empty)
+  })
+
+  it('filters unselected and non-chat models before applying legacy preferences or a fallback', () => {
+    const provider = {
+      ...providers[0], enabledModels: ['embedding', 'unknown', google.model],
+      availableModels: ['embedding', 'unknown', google.model, lens.model],
+      modelInfo: { ...providers[0].modelInfo, embedding: { supportsChat: false } },
+    }
+    expect(resolvePreferredChatModel({
+      ...noPreferences, providers: [provider], last: lens,
+      storedChat: { providerId: 'google', model: 'embedding' },
+      translator: { providerId: 'google', model: 'unknown' },
+    })).toEqual(google)
+    expect(resolvePreferredChatModel({
+      ...noPreferences, providers: [{ ...provider, enabledModels: [], enabledModelsConfigured: true }], last: google,
+    })).toEqual(empty)
+  })
 })
 
 describe('loadLastModel / saveLastModel', () => {
@@ -120,5 +171,10 @@ describe('loadLastModel / saveLastModel', () => {
   it('垃圾数据返回 null', () => {
     memory.set(LAST_MODEL_KEY, '{')
     expect(loadLastModel()).toBeNull()
+  })
+
+  it('preserves an explicit connection source in the last-model preference', () => {
+    saveLastModel('google', google.model, 'connection-b')
+    expect(loadLastModel()).toEqual({ ...google, connectionId: 'connection-b' })
   })
 })

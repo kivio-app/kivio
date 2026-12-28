@@ -36,6 +36,7 @@ const DEFAULT_RUNTIME_SELECTION: BotRuntimeSelection = {
   agentRuntime: { kind: 'builtin' },
   providerId: null,
   model: null,
+  connectionId: null,
   thinkingLevel: null,
 }
 

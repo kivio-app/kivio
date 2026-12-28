@@ -16,12 +16,13 @@ import type { AgentRuntimeConfig, Conversation, DetectedExternalAgent, ThinkingL
 
 type PopoutTitlebarProps = {
   conversation: Conversation | null
+  activeConnectionId?: string
   runtime: AgentRuntimeConfig
   externalAgent?: DetectedExternalAgent
   usesExternalRuntime: boolean
   approvalPolicy: string
   onRuntimeChange: (runtime: AgentRuntimeConfig) => void | Promise<void>
-  onModelChange: (providerId: string, model: string) => void | Promise<void>
+  onModelChange: (providerId: string, model: string, connectionId?: string) => void | Promise<void>
   onExternalModelChange: ExternalModelChange
   onThinkingLevelChange: (level: ThinkingLevel | null) => void | Promise<void>
   onApprovalPolicyChange: (policy: string) => void | Promise<void>
@@ -37,6 +38,7 @@ type PopoutTitlebarProps = {
 
 function TitlebarPills({
   conversation,
+  activeConnectionId,
   runtime,
   externalAgent,
   usesExternalRuntime,
@@ -62,6 +64,7 @@ function TitlebarPills({
   const title = displayConversationTitle(conversation?.title, titleFallback) || 'Kivio'
   const providerId = conversation?.provider_id ?? ''
   const model = conversation?.model ?? ''
+  const connectionId = activeConnectionId ?? conversation?.connection_id ?? conversation?.connectionId ?? undefined
   const showWorkspace = runtime.kind !== 'chat'
   const botId = conversation?.bot_id ?? conversation?.botId ?? null
   const { bots } = useBotsSnapshot()
@@ -113,6 +116,7 @@ function TitlebarPills({
                 busy={busy}
                 providerId={providerId}
                 model={model}
+                connectionId={connectionId}
                 thinkingLevel={conversation?.thinking_level ?? conversation?.thinkingLevel ?? null}
                 onRuntimeChange={onRuntimeChange}
                 onModelChange={onModelChange}

@@ -232,3 +232,66 @@ describe('prepare conversation for send', () => {
     first.release()
   })
 })
+
+it('requires a valid builtin selection before creation but lets CLI choose its own model', async () => {
+  const persisted = {
+    createConversation: vi.fn().mockResolvedValue(conversation('c')),
+    setAgentRuntime: vi.fn().mockResolvedValue(conversation('c')), updateConversation: vi.fn(), createConversationWorktree: vi.fn(),
+  }
+  const missing = intent({ providerId: '', model: '', draft: { ...intent().draft, knowledgeBaseIds: [] } })
+  await expect(prepareConversationForSend(missing, persisted, vi.fn())).resolves.toMatchObject({ ok: false, stage: 'create' })
+  expect(persisted.createConversation).not.toHaveBeenCalled()
+  const external = intent({ ...missing, draft: { ...missing.draft, agentRuntime: { kind: 'external', agentId: 'codex' } } })
+  await expect(prepareConversationForSend(external, persisted, vi.fn())).resolves.toMatchObject({ ok: true })
+  expect(persisted.createConversation).toHaveBeenCalledOnce()
+})
+
+it('does not reuse a blank conversation on a different connection with the same model', async () => {
+  const persisted = {
+    createConversation: vi.fn().mockResolvedValue({ ...conversation('new'), connection_id: 'b' }),
+    setAgentRuntime: vi.fn(), updateConversation: vi.fn(), createConversationWorktree: vi.fn(),
+  }
+  const selected = intent({ conversation: { ...conversation('old'), connection_id: 'a' }, connectionId: 'b',
+    draft: { ...intent().draft, knowledgeBaseIds: [] } })
+  const outcome = await prepareConversationForSend(selected, persisted, vi.fn())
+  expect(outcome).toMatchObject({ ok: true, created: true, conversation: { connection_id: 'b' } })
+  expect(persisted.createConversation.mock.calls[0].at(-1)).toBe('b')
+})
+
+describe('多答模型随发送目标确定', () => {
+  const other = { provider_id: 'provider', model: 'N' }
+  const saved = [{ provider_id: 'provider', model: 'M', connection_id: 'A' }, other]
+  const selected = [{ provider_id: 'provider', model: 'M', connection_id: 'B' }, other]
+  const draft = { ...intent().draft, knowledgeBaseIds: [], replyModels: selected }
+  const existing: Conversation = {
+    ...conversation('a'), reply_models: saved,
+    messages: [{ id: 'u', role: 'user', content: '第一轮', timestamp: 1 }],
+  }
+
+  it.each([
+    { scenario: '切回甲后直接发送', target: existing, override: false },
+    { scenario: '指定其他窗口的历史会话', target: { ...conversation('a'), history_total: 2, replyModels: saved }, override: true },
+    { scenario: '甲为单答', target: { ...existing, reply_models: [] }, override: false },
+  ])('$scenario，不把乙的同名 Key B 多答草稿写入甲', async ({ target, override }) => {
+    const updateConversation = vi.fn().mockResolvedValue({ ...target, reply_models: selected })
+    const result = await prepareConversationForSend(intent({ conversation: target, override, draft }), {
+      createConversation: vi.fn(), setAgentRuntime: vi.fn(), updateConversation,
+    }, vi.fn())
+    expect(updateConversation).not.toHaveBeenCalled()
+    expect(result).toEqual({ ok: true, conversation: target, created: false })
+  })
+
+  it.each([
+    { scenario: '从已有会话强制新建', target: existing, forceNew: true },
+    { scenario: '复用空白会话', target: { ...conversation('blank'), reply_models: saved }, forceNew: false },
+  ])('$scenario，保留草稿中主动选择的 Key B', async ({ target, forceNew }) => {
+    const blank = forceNew ? conversation('new') : target
+    const updated = { ...blank, reply_models: selected }
+    const updateConversation = vi.fn().mockResolvedValue(updated)
+    const result = await prepareConversationForSend(intent({ conversation: target, forceNew, draft }), {
+      createConversation: vi.fn().mockResolvedValue(blank), setAgentRuntime: vi.fn(), updateConversation,
+    }, vi.fn())
+    expect(updateConversation).toHaveBeenCalledWith(blank.id, { replyModels: selected })
+    expect(result).toEqual({ ok: true, conversation: updated, created: forceNew })
+  })
+})

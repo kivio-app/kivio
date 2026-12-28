@@ -32,6 +32,7 @@ import {
 import {
   api,
   type ModelProvider,
+  type ProviderConnection,
   type Settings,
   type UsageGroupStats,
   type UsageRange,
@@ -44,6 +45,7 @@ import {
 import { AgentIcon } from '../components/AgentIcon'
 import { Button, IconButton } from '../components/Button'
 import { ModelIcon, ProviderIcon } from '../components/ModelIcon'
+import { providerConnectionLabel } from '../data/modelCatalog'
 import { SearchInput, Select } from './components'
 import { confirmDialog } from '../components/dialogQueue'
 import { useDocumentDark } from '../theme/useDocumentDark'
@@ -55,15 +57,19 @@ type UsageMetric = 'cost' | 'tokens'
 type ChartMode = 'bar' | 'area'
 type GroupSortKey = 'cost' | 'tokens' | 'requests' | 'sessions'
 type SortDir = 'desc' | 'asc'
+type UsageProvider = Pick<ModelProvider, 'id' | 'name' | 'baseUrl'> & {
+  connections?: Pick<ProviderConnection, 'id' | 'label'>[]
+}
 type UsageSourceRow = UsageGroupStats & {
   provider?: Pick<ModelProvider, 'name' | 'baseUrl'>
   iconKey?: string
+  connectionLabel?: string
 }
 
 export type UsageStatsPanelProps = {
   lang: string
   view: 'app' | 'calls'
-  providers: readonly Pick<ModelProvider, 'id' | 'name' | 'baseUrl'>[]
+  providers: readonly UsageProvider[]
   providerIcons?: Settings['providerIcons']
 }
 
@@ -1596,6 +1602,11 @@ function GroupTable({
                       </span>
                     )}
                   </div>
+                  {row.connectionLabel && (
+                    <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]" title={row.connectionLabel}>
+                      {row.connectionLabel}
+                    </div>
+                  )}
                   <div className={`mt-1.5 h-[3px] rounded-full ${TRACK}`} aria-hidden="true">
                     <div
                       className="h-full rounded-full opacity-80"
@@ -1625,7 +1636,25 @@ function GroupTable({
   )
 }
 
-const LogsTable = memo(function LogsTable({ logs, lang, emptyAction }: { logs: UsageRecord[]; lang: string; emptyAction?: ReactNode }) {
+function usageConnectionLabel(
+  providersById: ReadonlyMap<string, UsageProvider>,
+  providerId: string | null | undefined,
+  connectionId: string | null | undefined,
+  zh: boolean,
+) {
+  if (!connectionId) return undefined
+  const connections = providersById.get(providerId ?? '')?.connections ?? []
+  const index = connections.findIndex(connection => connection.id === connectionId)
+  const name = index >= 0 ? providerConnectionLabel(connections, index) : (zh ? '历史连接' : 'Historical connection')
+  return zh ? '实际连接：' + name : 'Actual connection: ' + name
+}
+
+const LogsTable = memo(function LogsTable({ logs, lang, providersById, emptyAction }: {
+  logs: UsageRecord[]
+  lang: string
+  providersById: ReadonlyMap<string, UsageProvider>
+  emptyAction?: ReactNode
+}) {
   const zh = lang === 'zh'
   if (logs.length === 0) return <EmptyRows action={emptyAction}>{zh ? '暂无请求日志' : 'No request logs'}</EmptyRows>
   return (
@@ -1648,6 +1677,7 @@ const LogsTable = memo(function LogsTable({ logs, lang, emptyAction }: { logs: U
             record.operation,
             formatReasoningEffort(record.reasoningEffort),
           ].filter(Boolean).join(' · ')
+          const connection = usageConnectionLabel(providersById, record.providerId, record.connectionId, zh)
           return (
             <div key={record.id} className="usage-logs-row">
               <div className="flex items-center gap-2 tabular-nums text-[var(--text-muted)]" title={status}>
@@ -1665,6 +1695,7 @@ const LogsTable = memo(function LogsTable({ logs, lang, emptyAction }: { logs: U
                   {record.usageSource === 'missing' && <span className="kv-tag warn shrink-0">{zh ? 'Usage 缺失' : 'Usage missing'}</span>}
                 </div>
                 <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]" title={meta}>{meta}</div>
+                {connection && <div className="truncate text-[11px] text-[var(--text-muted)]" title={connection}>{connection}</div>}
               </div>
               <div className="grid grid-cols-[66px_58px_90px] items-center gap-x-1.5 text-[11px] tabular-nums text-[var(--text-muted)]">
                 <span className="inline-flex items-center gap-1" title={zh ? '输入 Token' : 'Input tokens'}>
@@ -1901,13 +1932,13 @@ export function UsageStatsPanel({ lang, view, providers, providerIcons }: UsageS
     })
   }, [metric])
 
+  const providersById = useMemo(() => new Map(providers.map(provider => [provider.id, provider])), [providers])
   const providerRows = useMemo<UsageSourceRow[]>(() => {
-    const providersById = new Map(providers.map(provider => [provider.id, provider]))
     return sortByMetric(stats?.providerStats, metric).map(row => {
       const id = row.providerId ?? row.id
       return { ...row, provider: providersById.get(id), iconKey: providerIcons?.[id] }
     })
-  }, [metric, providers, providerIcons, stats?.providerStats])
+  }, [metric, providersById, providerIcons, stats?.providerStats])
 
   const providerColorById = useMemo(() => {
     const map = new Map<string, string>()
@@ -1921,9 +1952,12 @@ export function UsageStatsPanel({ lang, view, providers, providerIcons }: UsageS
     () => sortGroupRows(providerRows, effectiveSortKey, effectiveSortDir),
     [effectiveSortDir, effectiveSortKey, providerRows],
   )
-  const sortedModelRows = useMemo(
-    () => sortGroupRows(stats?.modelStats ?? [], effectiveSortKey, effectiveSortDir),
-    [effectiveSortDir, effectiveSortKey, stats?.modelStats],
+  const sortedModelRows = useMemo<UsageSourceRow[]>(
+    () => sortGroupRows(stats?.modelStats ?? [], effectiveSortKey, effectiveSortDir).map(row => ({
+      ...row,
+      connectionLabel: usageConnectionLabel(providersById, row.providerId, row.connectionId, zh),
+    })),
+    [effectiveSortDir, effectiveSortKey, providersById, stats?.modelStats, zh],
   )
 
   const trend = stats?.trend ?? []
@@ -2208,7 +2242,7 @@ export function UsageStatsPanel({ lang, view, providers, providerIcons }: UsageS
       </div>
 
       <div className={`usage-table-surface ${busy ? 'usage-busy' : ''}`}>
-        {viewMode === 'logs' && <LogsTable logs={stats?.logs ?? []} lang={lang} emptyAction={emptyAction} />}
+        {viewMode === 'logs' && <LogsTable logs={stats?.logs ?? []} lang={lang} providersById={providersById} emptyAction={emptyAction} />}
         {viewMode === 'providers' && (
           <GroupTable
             rows={sortedProviderRows}

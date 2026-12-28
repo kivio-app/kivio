@@ -11,6 +11,7 @@ import type {
 export interface ComposerDraft {
   providerId: string
   model: string
+  connectionId?: string | null
   knowledgeBaseIds: string[]
   forceKnowledgeSearch: boolean
   additionalDirectories: AdditionalDirectory[]
@@ -24,7 +25,7 @@ export interface ComposerDraft {
 
 type ComposerDraftInitial = Pick<
   ComposerDraft,
-  'providerId' | 'model' | 'thinkingLevel' | 'agentRuntime'
+  'providerId' | 'model' | 'connectionId' | 'thinkingLevel' | 'agentRuntime'
 >
 
 export function useComposerDraft(initial: ComposerDraftInitial | (() => ComposerDraftInitial), project?: ProjectDevelopment | null) {
@@ -52,7 +53,9 @@ export function useComposerDraft(initial: ComposerDraftInitial | (() => Composer
   const value = target ? {
     ...base,
     ...(!choices.runtime && target.agentRuntime ? { agentRuntime: target.agentRuntime } : {}),
-    ...(!choices.model && target.model && target.providerId ? { model: target.model, providerId: target.providerId } : {}),
+    ...(!choices.model && target.model && target.providerId
+      ? { model: target.model, providerId: target.providerId, connectionId: target.connectionId || undefined }
+      : {}),
     ...(!choices.thinking && target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}),
     worktree: choices.worktree ? base.worktree : Boolean(project?.worktree),
   } : base
@@ -66,9 +69,10 @@ export function useComposerDraft(initial: ComposerDraftInitial | (() => Composer
       const thinkingLevel = explicit.thinking ? current.thinkingLevel : defaults.thinkingLevel
       const model = explicit.model ? current.model : defaults.model
       const providerId = explicit.model ? current.providerId : defaults.providerId
-      if (current.model === model && current.providerId === providerId && current.thinkingLevel === thinkingLevel &&
+      const connectionId = explicit.model ? current.connectionId : defaults.connectionId
+      if (current.connectionId === connectionId && current.model === model && current.providerId === providerId && current.thinkingLevel === thinkingLevel &&
         (current.agentRuntime === agentRuntime || JSON.stringify(current.agentRuntime) === JSON.stringify(agentRuntime))) return current
-      return { ...current, agentRuntime, thinkingLevel, model, providerId }
+      return { ...current, agentRuntime, thinkingLevel, model, providerId, connectionId }
     })
   }, [])
 
@@ -81,10 +85,10 @@ export function useComposerDraft(initial: ComposerDraftInitial | (() => Composer
     setValue((current) => ({ ...current, [key]: next }))
   }, [])
 
-  const setProviderModel = useCallback((providerId: string, model: string) => {
+  const setProviderModel = useCallback((providerId: string, model: string, connectionId?: string | null) => {
     picked.current.model = true
     setChoices(current => ({ ...current, model: true }))
-    setValue((current) => ({ ...current, providerId, model }))
+    setValue((current) => ({ ...current, providerId, model, connectionId: connectionId || undefined }))
   }, [])
 
   const resetConversationContext = useCallback(() => {

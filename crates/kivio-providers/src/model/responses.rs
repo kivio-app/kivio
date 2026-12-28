@@ -15,7 +15,7 @@ use super::{ModelTransport, ProviderConfig};
 use reqwest::header::ACCEPT_ENCODING;
 use serde_json::Value;
 
-use crate::api::{send_model_with_failover, with_chat_request_timeout};
+use crate::api::with_chat_request_timeout;
 use crate::usage::{
     chat_usage_source_for_label, error_kind_from_message, operation_from_label, UsageRecordInput,
 };
@@ -68,6 +68,9 @@ impl OpenAiResponsesProvider<'_> {
             return result;
         }
         if let Err(ref err) = result {
+            if super::is_client_or_group_restriction(&err.message) {
+                return result;
+            }
             let mut learned = false;
             if body.get("prompt_cache_key").is_some()
                 && super::openai::error_rejects_prompt_cache_key(&err.message)
@@ -124,13 +127,8 @@ impl OpenAiResponsesProvider<'_> {
         stream: bool,
         label: &str,
     ) -> Result<reqwest::Response, ModelError> {
-        send_model_with_failover(
-            self.transport.runtime,
-            label,
-            self.transport.retry_attempts,
-            self.config.id,
-            self.config.api_keys,
-            |key| {
+        self.transport
+            .send(self.config, label, |key| {
                 let mut req = self
                     .transport
                     .client
@@ -152,9 +150,8 @@ impl OpenAiResponsesProvider<'_> {
                     with_chat_request_timeout(req)
                 };
                 req.send()
-            },
-        )
-        .await
+            })
+            .await
     }
 
     async fn generate_inner(&self, request: GenerateRequest) -> Result<GenerateOutput, ModelError> {
@@ -175,6 +172,7 @@ impl OpenAiResponsesProvider<'_> {
             .send_responses_body(&request, &mut body, false, &label)
             .await
             .map_err(|err| {
+                let err = super::error::normalize_client_restriction(err);
                 self.record_usage_failure(
                     &request,
                     &label,
@@ -214,6 +212,7 @@ impl OpenAiResponsesProvider<'_> {
             Some(&response_endpoint),
         )
         .map_err(|err| {
+            let err = super::error::normalize_client_restriction(err);
             self.record_usage_failure(
                 &request,
                 &label,
@@ -274,6 +273,7 @@ impl OpenAiResponsesProvider<'_> {
             .send_responses_body(&request, &mut body, stream, &label)
             .await
             .map_err(|err| {
+                let err = super::error::normalize_client_restriction(err);
                 self.record_usage_failure(
                     &request,
                     &label,
@@ -301,6 +301,7 @@ impl OpenAiResponsesProvider<'_> {
                 .await
         }
         .map_err(|err| {
+            let err = super::error::normalize_client_restriction(err);
             self.record_usage_failure(
                 &request,
                 &label,
@@ -339,24 +340,12 @@ impl OpenAiResponsesProvider<'_> {
     }
 
     fn responses_url(&self) -> String {
-        let base = self.config.base_url.trim_end_matches('/');
-        // 官方 DeepSeek 文档是 `POST https://api.deepseek.com/responses`。
-        // Chat Completions 预设常带 `/v1`，直接拼接会打到 `/v1/responses`；剥掉 `/v1`。
-        // `/anthropic` 不能走这条（那边是 Messages，不是 Responses）。
-        if crate::util::is_official_deepseek_api(base)
-            && !crate::util::is_official_deepseek_anthropic_api(base)
-        {
-            let origin = if base.to_ascii_lowercase().ends_with("/v1") {
-                base[..base.len() - 3].trim_end_matches('/')
-            } else {
-                base
-            };
-            if origin.ends_with("/responses") {
-                return origin.to_string();
-            }
-            return format!("{origin}/responses");
-        }
-        format!("{base}/responses")
+        crate::provider_request::model_generation_url(
+            self.config.api_format,
+            self.config.base_url,
+            "",
+            false,
+        )
     }
 
     fn responses_format(&self) -> ResponsesFormat {
@@ -604,8 +593,9 @@ impl OpenAiResponsesProvider<'_> {
             .usage_operation
             .clone()
             .unwrap_or_else(|| operation_from_label(label));
+        let provider = self.transport.usage_provider(self.config.source);
         (self.transport.record_usage)(UsageRecordInput {
-            provider: self.config.source,
+            provider: &provider,
             model: &request.model,
             source: &source,
             operation: &operation,
@@ -641,8 +631,9 @@ impl OpenAiResponsesProvider<'_> {
             .usage_operation
             .clone()
             .unwrap_or_else(|| operation_from_label(label));
+        let provider = self.transport.usage_provider(self.config.source);
         (self.transport.record_usage)(UsageRecordInput {
-            provider: self.config.source,
+            provider: &provider,
             model: &request.model,
             source: &source,
             operation: &operation,
@@ -737,6 +728,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let request = GenerateRequest {
             model: model.into(),
@@ -793,6 +787,9 @@ mod tests {
                 request: Default::default(),
                 active_key_index: 0,
                 disabled_key_indices: Vec::new(),
+                connections: Vec::new(),
+                enabled_models_configured: false,
+                model_info: Default::default(),
             };
             let request = GenerateRequest {
                 model: model.into(),
@@ -850,6 +847,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         provider.request.cli_identity = cli_identity.into();
         provider.request.prompt_caching = Some(true);
@@ -918,6 +918,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let adapter = OpenAiResponsesProvider::new(
             ModelTransport::for_test(&state, &provider),
@@ -996,6 +999,9 @@ mod tests {
                 },
                 active_key_index: 0,
                 disabled_key_indices: Vec::new(),
+                connections: Vec::new(),
+                enabled_models_configured: false,
+                model_info: Default::default(),
             };
             let request = GenerateRequest {
                 model: "gpt-5.5".into(),
@@ -1052,6 +1058,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let request = GenerateRequest {
             model: request_model.into(),
@@ -1221,6 +1230,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         };
         let request = GenerateRequest {
             model: "gpt-6.3-astra".into(),

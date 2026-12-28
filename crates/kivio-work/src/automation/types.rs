@@ -64,7 +64,7 @@ Node data:\n\
 - logic.if: data.if {{op: contains|equals|notEmpty, value}}; outgoing sourceHandle true|false\n\
 - logic.switch: data.switch {{cases:[{{id, op, value}}]}}; handles = case ids + default\n\
 - logic.delay: data.delay {{seconds>=1}}\n\
-- agent.runtime: data.agent {{runtimeKind: builtin|chat|external|bot, botId, providerId, model, externalAgentId}}\n\
+- agent.runtime: data.agent {{runtimeKind: builtin|chat|external|bot, botId, providerId, model, connectionId?, externalAgentId}}\n\
 - agent.context: data.agent {{prompt}}  agent.tool: data.agent {{toolIds}}  agent.skill: data.agent {{skillIds}}\n\
 Main edges: {{id, source, target}}. Templates: {{{{output}}}} previous text; {{{{json.path}}}} previous JSON; {{{{nodes.<nodeId>#/json/path}}}} upstream node JSON pointer; automation action=run input is {{{{json.input.*}}}}.\n\
 Omit node positions (auto-layout). Leave enabled=false until the user wants schedule/hotkey live. PDF/Word/Excel output = action.agent; attach an installed document skill with agent.skill if one exists — there is no dedicated output node.\n\

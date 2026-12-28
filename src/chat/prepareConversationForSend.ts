@@ -20,6 +20,7 @@ export interface SendPreparationIntent {
   forceNew: boolean
   providerId: string
   model: string
+  connectionId?: string | null
   groupOwner?: string | null
   projectName: string | null
   projectId: string | null
@@ -74,7 +75,9 @@ export async function prepareConversationForSend(
     conversation
     && !intent.override
     && isPlainBlankConversation(conversation)
-    && (conversation.provider_id !== intent.providerId || conversation.model !== intent.model)
+    && (conversation.provider_id !== intent.providerId
+      || conversation.model !== intent.model
+      || (conversation.connection_id ?? conversation.connectionId ?? null) !== (intent.connectionId ?? null))
   ) conversation = null
 
   const failed = (stage: Stage, value: unknown): SendPreparationResult => ({
@@ -82,6 +85,10 @@ export async function prepareConversationForSend(
   })
 
   if (!conversation) {
+    // 无效来源被选择器清空后，不能让创建命令悄悄继承宿主的另一把 Key。
+    if (intent.draft.agentRuntime.kind !== 'external' && (!intent.providerId || !intent.model)) {
+      return failed('create', new Error('请先选择可用的聊天模型和来源'))
+    }
     try {
       onCreating?.()
       requireCurrentView(target)
@@ -92,6 +99,7 @@ export async function prepareConversationForSend(
         intent.projectId,
         undefined,
         intent.setId,
+        intent.connectionId,
       )
       requireCurrentView(target)
       created = true
@@ -176,11 +184,13 @@ export async function prepareConversationForSend(
     if (error) return error
   }
   const replies = conversation.reply_models ?? conversation.replyModels ?? []
-  if (draft.replyModels.length > 0 && (
+  // 已有对话的主动选模由 changeReplyModels 持久化。不能把其他对话留下的草稿写回发送目标（含 override）。
+  if ((created || isPlainBlankConversation(conversation)) && draft.replyModels.length > 0 && (
     replies.length !== draft.replyModels.length
     || !replies.every((ref, index) => (
       ref.provider_id === draft.replyModels[index]?.provider_id
       && ref.model === draft.replyModels[index]?.model
+      && (ref.connection_id ?? ref.connectionId ?? null) === (draft.replyModels[index]?.connection_id ?? draft.replyModels[index]?.connectionId ?? null)
     ))
   )) {
     const error = await apply('replyModels', () => persistence.updateConversation(conversation!.id, {

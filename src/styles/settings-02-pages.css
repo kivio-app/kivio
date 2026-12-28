@@ -690,17 +690,180 @@ summary.kv-group-title {
 }
 .kv-path-row .kv-input { flex: 1; }
 
+.kv-provider-key-list {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kv-provider-key-row {
+  display: grid;
+  grid-template-areas: "drag label value protocol enabled more";
+  grid-template-columns: auto minmax(4.5rem, 8rem) minmax(6rem, 1fr) minmax(0, 12.5rem) auto auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.kv-provider-key-drag { grid-area: drag; }
+.kv-provider-key-label { grid-area: label; }
+.kv-provider-key-value { grid-area: value; }
+.kv-provider-key-protocol { grid-area: protocol; }
+.kv-provider-key-enabled { grid-area: enabled; }
+.kv-provider-key-more { grid-area: more; }
+
+.kv-provider-key-label,
+.kv-provider-key-protocol {
+  min-width: 0;
+}
+
+.kv-provider-key-value {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kv-provider-key-enabled,
+.kv-provider-key-more {
+  display: flex;
+  align-items: center;
+}
+
+.kv-provider-key-more {
+  min-width: 36px;
+  justify-content: flex-end;
+  gap: 2px;
+  color: var(--text-muted);
+}
+
+@container (max-width: 29rem) {
+  .kv-provider-key-row {
+    grid-template-areas:
+      "drag label value value value"
+      ". protocol protocol enabled more";
+    grid-template-columns: auto minmax(3.5rem, 0.65fr) minmax(0, 1fr) auto auto;
+  }
+}
+
+.kv-modal.kv-provider-key-advanced {
+  max-width: min(390px, calc(100vw - 24px));
+}
+
+.kv-provider-key-advanced-header,
+.kv-provider-key-advanced-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kv-provider-key-advanced-header h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.kv-provider-key-advanced-actions {
+  flex-wrap: wrap;
+}
+
 .kv-provider-endpoint-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   width: 100%;
   min-width: 0;
 }
 .kv-provider-endpoint-row .kv-input {
-  flex: 1 1 auto;
+  flex: 1 1 12rem;
   min-width: 0;
 }
+
+/* 基础弹窗与列表由 settings-03-tabs.css 提供。多来源共用一个滚动区，组内列表按内容展开。 */
+.kv-modal.kv-model-picker.kv-model-picker--sources {
+  max-width: min(560px, calc(100vw - 24px));
+  height: auto;
+  max-height: min(78vh, 480px);
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.kv-model-picker--sources .kv-model-picker-manual {
+  flex-wrap: wrap;
+}
+
+.kv-model-picker--sources .kv-model-picker-body {
+  overflow: auto;
+}
+
+.kv-model-picker-group {
+  flex: none;
+  min-width: 0;
+}
+
+.kv-model-picker-group + .kv-model-picker-group {
+  border-top: 1px solid var(--divider);
+}
+
+.kv-model-picker-group .kv-model-picker-group-head {
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: none;
+}
+
+.kv-model-picker-group .kv-model-picker-group-toggle,
+.kv-model-picker-group .kv-model-picker-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kv-model-picker-group .kv-model-picker-group-name {
+  min-width: min(11ch, 100%);
+  overflow-wrap: anywhere;
+}
+
+.kv-model-picker-group .kv-model-picker-list {
+  overflow: visible;
+  padding: 2px 4px;
+}
+
+.kv-model-picker-group .kv-model-picker-row {
+  padding: 2px 4px;
+}
+
+.kv-model-picker-group .kv-model-picker-row-name,
+.kv-enabled-model-row .kv-enabled-model-name {
+  min-width: min(10ch, 100%);
+}
+
+.kv-model-picker--sources .kv-model-picker-empty {
+  margin: 0;
+  padding: 12px 8px;
+}
+
+.kv-model-picker-status {
+  margin: 0;
+  padding: 5px 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.kv-model-picker-status--error { color: var(--danger); }
+
+.kv-tag.kv-model-picker-protocol,
+.kv-tag.kv-enabled-model-source {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.kv-tag.kv-enabled-model-source {
+  max-width: 28%;
+}
+
 .kv-field {
   display: block;
   margin-bottom: 8px;

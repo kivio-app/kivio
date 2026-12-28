@@ -91,6 +91,8 @@ const CONFIG_FILES: [&str; 3] = [
     "conversations/sets.json",
 ];
 const MAX_CONFIG_BYTES: u64 = 64 * 1024 * 1024;
+/// Version of the portable settings backup envelope shared by JSON and ZIP imports.
+pub(crate) const CONFIGURATION_BACKUP_VERSION: u32 = 1;
 
 pub(crate) fn export_configuration(root: &Path, path: &Path) -> Result<(), String> {
     let _catalog = crate::chat::storage::catalog_mutation_lock();
@@ -151,12 +153,14 @@ pub(crate) fn read_configuration(path: &Path) -> Result<serde_json::Value, Strin
     let mut signature = [0; 2];
     file.read_exact(&mut signature).map_err(|e| e.to_string())?;
     if signature != *b"PK" {
-        return serde_json::from_reader(
+        let value: serde_json::Value = serde_json::from_reader(
             fs::File::open(path)
                 .map_err(|e| e.to_string())?
                 .take(MAX_CONFIG_BYTES),
         )
-        .map_err(|e| e.to_string());
+        .map_err(|e| e.to_string())?;
+        validate_configuration_envelope(&value)?;
+        return Ok(value);
     }
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     let mut remaining = MAX_CONFIG_BYTES;
@@ -172,16 +176,51 @@ pub(crate) fn read_configuration(path: &Path) -> Result<serde_json::Value, Strin
             .ok_or("配置备份超过 64 MiB")?;
         serde_json::from_slice(&bytes).map_err(|e| format!("{name}: {e}"))
     };
+    let settings_document = read("settings.json")?;
+    let settings = settings_document
+        .get("settings")
+        .cloned()
+        .ok_or("settings.json 缺少 settings 字段")?;
+    validate_settings_schema_value(&settings)?;
     // Read only fixed entries; archive paths are never extracted onto the filesystem.
     Ok(serde_json::json!({
-        "app": "kivio", "type": "settings-backup", "version": 1,
-        "settings": read("settings.json")?["settings"],
+        "app": "kivio", "type": "settings-backup", "version": CONFIGURATION_BACKUP_VERSION,
+        "settings": settings,
         "sets": {
             "assistants": read("conversations/assistants.json")?["assistants"],
             "sets": read("conversations/sets.json")?["sets"],
         },
         "providerOAuth": read("provider-oauth.json")?,
     }))
+}
+
+fn validate_configuration_envelope(value: &serde_json::Value) -> Result<(), String> {
+    let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) else {
+        return Ok(());
+    };
+    if version > CONFIGURATION_BACKUP_VERSION as u64 {
+        return Err(format!(
+            "不支持的配置备份版本 {version}；当前版本最高支持 {}，原文件未修改",
+            CONFIGURATION_BACKUP_VERSION
+        ));
+    }
+    Ok(())
+}
+
+fn validate_settings_schema_value(value: &serde_json::Value) -> Result<(), String> {
+    let Some(version) = value
+        .get("settingsSchemaVersion")
+        .and_then(serde_json::Value::as_u64)
+    else {
+        return Ok(());
+    };
+    if version > crate::settings::CURRENT_SETTINGS_SCHEMA_VERSION as u64 {
+        return Err(format!(
+            "备份包含不支持的 settings schema 版本 {version}；当前版本最高支持 {}，原备份未修改",
+            crate::settings::CURRENT_SETTINGS_SCHEMA_VERSION
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn recover_at_startup(root: &Path) -> Result<(), String> {
@@ -244,6 +283,180 @@ mod tests {
         fs::write(root.path().join("settings.json"), b"broken").unwrap();
         assert!(export_configuration(root.path(), &path).is_err());
         assert_eq!(read_configuration(&path).unwrap(), imported);
+    }
+
+    #[test]
+    fn configuration_zip_and_separate_usage_copy_preserve_connection_identity() {
+        use crate::settings::{settings_for_persistence, write_settings_document, Settings};
+        use crate::usage::{UsageLedger, UsageRecord, UsageStatsQuery};
+        use kivio_providers::usage::usage_dir_from_app_data;
+        use serde_json::json;
+
+        const PROVIDER: &str = "backup-fixture-provider";
+        const MODEL: &str = "gpt-4o";
+        const CONNECTION_A: &str = "connection-a";
+        const CONNECTION_B: &str = "connection-b";
+        const KEY_A: &str = "synthetic-backup-key-a";
+        const KEY_B: &str = "synthetic-backup-key-b";
+        const USAGE_DB: &str = "usage.sqlite3";
+
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let favorite = json!([PROVIDER, CONNECTION_B, MODEL]).to_string();
+        let settings: Settings = serde_json::from_value(json!({
+            "providers": [{
+                "id": PROVIDER, "name": "Backup fixture", "baseUrl": "https://example.test/v1",
+                "connections": [
+                    {"id": CONNECTION_A, "apiKey": KEY_A, "apiFormat": "openai_chat",
+                        "enabled": true, "enabledModels": [MODEL]},
+                    {"id": CONNECTION_B, "apiKey": KEY_B, "apiFormat": "openai_responses",
+                        "enabled": true, "enabledModels": [MODEL]}
+                ]
+            }],
+            "defaultModels": {"chat": {"providerId": PROVIDER, "model": MODEL, "connectionId": CONNECTION_B}},
+            "favoriteModels": [&favorite],
+            "favoriteProviders": [PROVIDER]
+        }))
+        .unwrap();
+
+        // 复用宿主的设置规范化和原子写盘，避免调用外部 CLI 配置恢复。
+        let persist = |root: &Path, settings: &Settings| {
+            let (_, on_disk) = settings_for_persistence(settings);
+            let document = serde_json::Map::from_iter([(
+                "settings".into(),
+                serde_json::to_value(on_disk).unwrap(),
+            )]);
+            write_settings_document(&root.join(crate::settings::SETTINGS_STORE), &document)
+                .unwrap();
+        };
+        persist(source.path(), &settings);
+
+        let source_usage = usage_dir_from_app_data(source.path()).unwrap();
+        let record: UsageRecord = serde_json::from_value(json!({
+            "id": "backup-fixture-usage-b", "createdAt": 1_700_000_000_i64,
+            "completedAt": 1_700_000_001_i64, "durationMs": 1000,
+            "source": "chat", "operation": "chat", "providerId": PROVIDER,
+            "connectionId": CONNECTION_B, "providerName": "Backup fixture",
+            "model": MODEL, "apiFormat": "openai_responses", "status": "success",
+            "usageSource": "provider_reported", "inputTokens": 12, "outputTokens": 5,
+            "totalTokens": 17, "costSource": "unavailable"
+        }))
+        .unwrap();
+        {
+            let ledger = UsageLedger::default();
+            ledger.append(&source_usage, &record).unwrap();
+        }
+
+        let zip_path = source.path().join("configuration.zip");
+        export_configuration(source.path(), &zip_path).unwrap();
+        let archive = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+        assert!(archive.file_names().all(|name| {
+            !matches!(
+                name.unwrap().rsplit('/').next(),
+                Some("usage.sqlite3" | "usage.sqlite3-wal" | "usage.sqlite3-shm")
+            )
+        }));
+        let imported = read_configuration(&zip_path).unwrap();
+        let imported_settings: Settings =
+            serde_json::from_value(imported["settings"].clone()).unwrap();
+        persist(target.path(), &imported_settings);
+
+        let app = crate::host::AppHandle::new(target.path().to_path_buf());
+        let restored = crate::state::load_settings(&app);
+        let provider = restored.get_provider(PROVIDER).unwrap();
+        assert_eq!(provider.connections.len(), 2);
+        assert_eq!(provider.connections[0].id, CONNECTION_A);
+        assert_eq!(provider.connections[0].api_key, KEY_A);
+        assert_eq!(provider.connections[1].id, CONNECTION_B);
+        assert_eq!(provider.connections[1].api_key, KEY_B);
+        let selected = &restored.default_models.chat;
+        assert_eq!(selected.provider_id, PROVIDER);
+        assert_eq!(selected.model, MODEL);
+        assert_eq!(selected.connection_id.as_deref(), Some(CONNECTION_B));
+        assert_eq!(restored.favorite_models, [favorite]);
+        assert_eq!(restored.favorite_providers, [PROVIDER]);
+        let routed = provider
+            .resolve_connection_for_model_id(&selected.model, selected.connection_id.as_deref());
+        assert!(routed.enabled);
+        assert_eq!(routed.preferred_api_key(), Some(KEY_B));
+        assert_eq!(routed.api_format, "openai_responses");
+
+        // 源账本关闭后只复制主库，目标使用新账本实例读盘。
+        let target_usage = usage_dir_from_app_data(target.path()).unwrap();
+        let copied_db = target_usage.join(USAGE_DB);
+        assert!(!copied_db.exists());
+        fs::copy(source_usage.join(USAGE_DB), &copied_db).unwrap();
+        let stats = UsageLedger::default()
+            .stats(
+                &target_usage,
+                UsageStatsQuery {
+                    range: "all".into(),
+                    ..UsageStatsQuery::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(stats.total_logs, 1);
+        assert_eq!(stats.logs[0].id, record.id);
+        assert_eq!(stats.logs[0].connection_id, selected.connection_id);
+        assert_eq!(stats.model_stats.len(), 1);
+        let group = &stats.model_stats[0];
+        assert_eq!(group.provider_id.as_deref(), Some(PROVIDER));
+        assert_eq!(group.model.as_deref(), Some(MODEL));
+        assert_eq!(group.connection_id.as_deref(), Some(CONNECTION_B));
+        assert_eq!(group.request_count, 1);
+        assert_eq!(group.total_tokens, 17);
+    }
+
+    #[test]
+    fn configuration_json_rejects_unknown_future_version() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("future.json");
+        let value = serde_json::json!({
+            "app": "kivio",
+            "type": "settings-backup",
+            "version": CONFIGURATION_BACKUP_VERSION + 1
+        });
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let error = read_configuration(&path).unwrap_err();
+        assert!(error.contains("不支持的配置备份版本"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+            value
+        );
+    }
+
+    #[test]
+    fn configuration_zip_rejects_future_settings_schema_without_modifying_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("future.zip");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("settings.json", options).unwrap();
+        serde_json::to_writer(
+            &mut archive,
+            &serde_json::json!({
+                "settings": {
+                    "settingsSchemaVersion": crate::settings::CURRENT_SETTINGS_SCHEMA_VERSION + 1
+                }
+            }),
+        )
+        .unwrap();
+        archive
+            .start_file("conversations/assistants.json", options)
+            .unwrap();
+        archive.write_all(br#"{"assistants":[]}"#).unwrap();
+        archive
+            .start_file("conversations/sets.json", options)
+            .unwrap();
+        archive.write_all(br#"{"sets":[]}"#).unwrap();
+        archive.start_file("provider-oauth.json", options).unwrap();
+        archive.write_all(b"{}").unwrap();
+        archive.finish().unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let error = read_configuration(&path).unwrap_err();
+        assert!(error.contains("不支持的 settings schema 版本"));
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

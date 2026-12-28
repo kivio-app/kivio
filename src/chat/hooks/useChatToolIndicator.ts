@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { environmentReadScope } from '../../api/environmentView'
-import { api, type ChatMcpServer, type ChatToolDefinition } from '../../api/tauri'
+import { api, type ChatMcpServer, type ChatToolDefinition, type ModelProvider } from '../../api/tauri'
+import { providerSupportsBuiltinWebSearch } from '../../data/modelCatalog'
 import { notifyError } from '../../components/appNoticeStore'
 import { getSettingsCached, peekSettings, subscribeSettings, updateSettingsCached } from '../../api/settingsCache'
 import { isPluginManagedServer, preservePluginManagedServers } from '../../settings/public/connectors'
@@ -42,7 +43,7 @@ export interface UseChatToolIndicatorOptions {
 /**
  * 输入栏工具指示器与顶栏权限胶囊的数据 owner：从 settings 读一份「工具能力快照」
  * （启用的 MCP server、原生工具开关、审批策略、禁用 Skill）以及供应商能力表
- * （apiFormat / baseUrl / OAuth 类型，用于判断内置联网搜索能不能选），再经
+ * （含模型来源和内置联网能力），再经
  * `chat_mcp_list_tools(cached_only)` 被动读工具目录 —— 不连接服务器、不延长空闲寿命。
  *
  * 写入路径（审批策略、MCP 开关）一律读-改-写：后端 OAuth 刷新会改写 servers[].auth，
@@ -55,15 +56,21 @@ export function useChatToolIndicator({ onSettingsChange, projectId }: UseChatToo
   const [enabledTools, setEnabledTools] = useState<ChatToolDefinition[]>(() => initialAvailability?.enabledTools ?? [])
   const [mcpServers, setMcpServers] = useState<ChatMcpServer[]>(() => initialSettings?.chatTools?.servers ?? [])
   const [webSearchEnabled, setWebSearchEnabled] = useState(() => initialSettings?.chatTools?.nativeTools?.webSearch !== false)
-  const [providerApiFormats, setProviderApiFormats] = useState<Record<string, string>>(() =>
-    Object.fromEntries((initialSettings?.providers ?? []).map((p) => [p.id, p.apiFormat ?? ''])),
-  )
-  const [providerOAuthTypes, setProviderOAuthTypes] = useState<Record<string, string>>(() =>
-    Object.fromEntries((initialSettings?.providers ?? []).map((p) => [p.id, p.request?.oauth?.provider ?? ''])),
-  )
-  const [providerBaseUrls, setProviderBaseUrls] = useState<Record<string, string>>(() =>
-    Object.fromEntries((initialSettings?.providers ?? []).map((p) => [p.id, p.baseUrl ?? ''])),
-  )
+  const [chatProviders, setChatProviders] = useState<ModelProvider[]>(() => initialSettings?.providers ?? [])
+  const providerApiFormats = useMemo(() => (
+    Object.fromEntries(chatProviders.map(provider => [provider.id, provider.apiFormat ?? '']))
+  ), [chatProviders])
+  const providerOAuthTypes = useMemo(() => (
+    Object.fromEntries(chatProviders.map(provider => [provider.id, provider.request?.oauth?.provider ?? '']))
+  ), [chatProviders])
+  const supportsBuiltinWebSearch = useCallback((
+    providerId: string | null | undefined,
+    model: string | null | undefined,
+    connectionId?: string | null,
+  ) => {
+    const provider = chatProviders.find(candidate => candidate.id === providerId)
+    return providerSupportsBuiltinWebSearch(provider, model, connectionId)
+  }, [chatProviders])
   const [enabledToolCount, setEnabledToolCount] = useState<number | null>(() => initialAvailability?.enabledToolCount ?? null)
   const [toolDiscoveryPending, setToolDiscoveryPending] = useState(() => initialAvailability ? initialAvailability.toolDiscoveryPending : true)
   const [toolsDisabledReason, setToolsDisabledReason] = useState(() => initialAvailability?.toolsDisabledReason ?? '')
@@ -114,15 +121,7 @@ export function useChatToolIndicator({ onSettingsChange, projectId }: UseChatToo
       const chatTools = settings.chatTools
       setMcpServers(chatTools?.servers ?? [])
       setWebSearchEnabled(chatTools?.nativeTools?.webSearch !== false)
-      setProviderOAuthTypes(
-        Object.fromEntries(settings.providers.map((p) => [p.id, p.request.oauth?.provider ?? ''])),
-      )
-      setProviderApiFormats(
-        Object.fromEntries((settings.providers ?? []).map((p) => [p.id, p.apiFormat ?? ''])),
-      )
-      setProviderBaseUrls(
-        Object.fromEntries((settings.providers ?? []).map((p) => [p.id, p.baseUrl ?? ''])),
-      )
+      setChatProviders(settings.providers ?? [])
       setApprovalPolicyState(chatTools?.approvalPolicy || DEFAULT_APPROVAL_POLICY)
       setProjectPolicies(chatTools?.projectApprovalPolicies ?? {})
       const nextDisabledSkillIds = chatTools?.disabledSkillIds ?? []
@@ -241,26 +240,17 @@ export function useChatToolIndicator({ onSettingsChange, projectId }: UseChatToo
         ? prev
         : nextDisabledSkillIds,
     )
-    if (Array.isArray(next.providers)) {
-      setProviderOAuthTypes(
-        Object.fromEntries(next.providers.map((p) => [p.id, p.request?.oauth?.provider ?? ''])),
-      )
-      setProviderApiFormats(
-        Object.fromEntries(next.providers.map((p) => [p.id, p.apiFormat ?? ''])),
-      )
-      setProviderBaseUrls(
-        Object.fromEntries(next.providers.map((p) => [p.id, p.baseUrl ?? ''])),
-      )
-    }
+    if (Array.isArray(next.providers)) setChatProviders(next.providers)
   }), [])
 
   return {
     enabledTools,
     mcpServers,
     webSearchEnabled,
+    chatProviders,
     providerApiFormats,
     providerOAuthTypes,
-    providerBaseUrls,
+    supportsBuiltinWebSearch,
     enabledToolCount,
     toolDiscoveryPending,
     toolsDisabledReason,

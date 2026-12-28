@@ -199,6 +199,31 @@ export function providerModelDatabaseId(model: string, provider?: ModelProviderC
   return kimi && ['k3', 'k3-256k', 'kimi-for-coding', 'kimi-for-coding-highspeed'].includes(id) ? 'kimi-code/' + id : model
 }
 
+/** 与宿主的连接投影一致：只有用户覆盖可继承，目录声明和验证结果属于原来源。 */
+export function connectionModelOverride(parent?: ModelInfo, local?: ModelInfo): ModelInfo {
+  if (!parent) return local ?? {}
+  const billing = local?.pricing != null || local?.pricingModel != null ? local : parent
+  const sampling = local?.temperature != null || local?.omitTemperature != null ? local : parent
+  const capabilities = { ...parent.capabilities }
+  // Rust 的未设置能力可序列化为 null；false 则是明确关闭。
+  for (const [key, value] of Object.entries(local?.capabilities ?? {})) {
+    if (value != null) capabilities[key as keyof typeof capabilities] = value
+  }
+  return {
+    ...local,
+    supportsChat: local?.supportsChat ?? parent.supportsChat,
+    protocolHint: local?.protocolHint ?? parent.protocolHint,
+    displayName: local?.displayName ?? parent.displayName,
+    contextWindow: local?.contextWindow ?? parent.contextWindow,
+    maxOutput: local?.maxOutput ?? parent.maxOutput,
+    reasoningEfforts: local?.reasoningEfforts ?? parent.reasoningEfforts,
+    extraBody: local?.extraBody ?? parent.extraBody,
+    capabilities,
+    temperature: sampling.temperature, omitTemperature: sampling.omitTemperature,
+    pricing: billing.pricing, pricingModel: billing.pricingModel,
+  }
+}
+
 export function resolveModelInfo(
   modelName: string,
   overrides?: Record<string, ModelInfo>,

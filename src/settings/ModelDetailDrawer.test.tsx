@@ -64,3 +64,74 @@ it('requires complete non-negative custom pricing and preserves explicit zero', 
   await userEvent.click(screen.getByRole('button', { name: /保存/ }))
   expect(save).toHaveBeenCalledWith('unlisted-model', expect.objectContaining({ pricing: { input: 0, output: 0 } }))
 })
+
+it('keeps inherited rates on display and saves a complete connection price only when edited', async () => {
+  const modelName = 'migrated-custom-model'
+  const save = vi.fn()
+  render(<ModelDetailDrawer modelName={modelName} overrides={{ [modelName]: { displayName: 'Connection name' } }}
+    parentOverride={{ pricing: { input: 5, output: 20, cachedInput: 1 } }}
+    lang="en" onSave={save} onReset={vi.fn()} onClose={vi.fn()} />)
+  const [input, output] = screen.getAllByPlaceholderText('0.00')
+  expect(input).toHaveValue(5)
+  expect(output).toHaveValue(20)
+  expect(screen.getByDisplayValue('1')).toBeInTheDocument()
+  await userEvent.type(screen.getByDisplayValue('Connection name'), ' updated')
+  const saveButton = screen.getByRole('button', { name: 'Save' })
+  await userEvent.click(saveButton)
+  expect(save).toHaveBeenLastCalledWith(modelName, expect.objectContaining({ pricing: undefined, pricingModel: undefined }))
+  await userEvent.clear(input)
+  await userEvent.type(input, '6')
+  await userEvent.click(saveButton)
+  expect(save).toHaveBeenLastCalledWith(modelName, expect.objectContaining({ pricing: { input: 6, output: 20, cachedInput: 1 } }))
+})
+
+it('treats rates and billing references as a group when overriding or resetting a connection', async () => {
+  const modelName = 'gateway-custom-model'
+  const save = vi.fn()
+  const reset = vi.fn()
+  const parentOverride = { pricingModel: 'parent-reference' }
+  const props = { modelName, parentOverride, lang: 'en' as const, onSave: save, onReset: reset, onClose: vi.fn() }
+  const { rerender } = render(<ModelDetailDrawer {...props} />)
+  const alias = screen.getByRole('textbox', { name: 'Billing reference model' })
+  expect(alias).toHaveValue('parent-reference')
+  await userEvent.type(screen.getByPlaceholderText(modelName), 'Custom display')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith(modelName, expect.objectContaining({ pricing: undefined, pricingModel: undefined }))
+  const [input, output] = screen.getAllByPlaceholderText('0.00')
+  await userEvent.type(input, '6')
+  await userEvent.type(output, '20')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith(modelName, expect.objectContaining({ pricing: { input: 6, output: 20 }, pricingModel: undefined }))
+  rerender(<ModelDetailDrawer {...props} overrides={{ [modelName]: { pricing: { input: 6, output: 20 } } }} />)
+  expect(alias).toHaveValue('')
+  await userEvent.click(screen.getByRole('button', { name: 'Reset to Defaults' }))
+  expect(reset).toHaveBeenCalledWith(modelName)
+  expect(alias).toHaveValue('parent-reference')
+  rerender(<ModelDetailDrawer {...props} parentOverride={{ pricing: { input: 5, output: 20 } }}
+    overrides={{ [modelName]: { pricingModel: 'local-reference' } }} />)
+  expect(alias).toHaveValue('local-reference')
+  expect(input).toHaveValue(null)
+  expect(output).toHaveValue(null)
+  await userEvent.click(screen.getByRole('button', { name: 'Reset to Defaults' }))
+  expect(input).toHaveValue(5)
+  expect(output).toHaveValue(20)
+  await userEvent.type(alias, 'new-reference')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith(modelName, expect.objectContaining({ pricing: undefined, pricingModel: 'new-reference' }))
+})
+
+it('displays inherited request options without freezing them when only the connection label changes', async () => {
+  const save = vi.fn()
+  const modelName = 'private-chat'
+  render(<ModelDetailDrawer modelName={modelName} lang="en" onSave={save} onReset={vi.fn()} onClose={vi.fn()}
+    parentOverride={{ displayName: 'Original', contextWindow: 44444, extraBody: { flag: true },
+      temperature: 0.25, capabilities: { vision: true } }}
+    overrides={{ [modelName]: { advertisedVideoInput: true, capabilities: { streaming: false } } }} />)
+  expect(screen.getByDisplayValue('44444')).toBeInTheDocument()
+  expect(screen.getByDisplayValue('0.25')).toBeInTheDocument()
+  expect(screen.getByDisplayValue(/"flag": true/)).toBeInTheDocument()
+  await userEvent.type(screen.getByDisplayValue('Original'), ' updated')
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+  const saved = JSON.parse(JSON.stringify(save.mock.calls[0][1]))
+  expect(saved).toEqual({ displayName: 'Original updated', advertisedVideoInput: true, capabilities: { streaming: false } })
+})

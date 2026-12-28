@@ -58,10 +58,19 @@ pub(crate) fn chat_thinking_capabilities_for_model(
     state: State<'_, AppState>,
     model: String,
     provider_id: Option<String>,
+    connection_id: Option<String>,
 ) -> ThinkingCapabilities {
     let settings = state.settings_read();
     let provider = provider_id
         .as_deref()
         .and_then(|id| settings.get_provider(id));
-    thinking_capabilities_for_model(provider, &model)
+    let routed =
+        provider.map(|p| p.resolve_connection_for_model_id(&model, connection_id.as_deref()));
+    if connection_id.is_some() && !routed.as_ref().is_some_and(|p| p.enabled) {
+        return ThinkingCapabilities {
+            levels: Vec::new(),
+            off_mode: ThinkingOffMode::NotApplicable,
+        };
+    }
+    thinking_capabilities_for_model(routed.as_ref().filter(|p| p.enabled), &model)
 }

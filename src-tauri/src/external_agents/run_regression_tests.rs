@@ -1423,6 +1423,7 @@ fn kivio_server_orchestration_runs_threads_queues_delegates_and_schedules() {
                         precheck: None,
                         provider_id_override: None,
                         model_override: None,
+                        connection_id_override: None,
                         thinking_level_override: None,
                         silent_on_no_change: None,
                     },

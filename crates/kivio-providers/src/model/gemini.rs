@@ -2,7 +2,7 @@ use super::{ModelTransport, ProviderConfig};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT_ENCODING};
 use serde_json::Value;
 
-use crate::api::{send_model_with_failover, with_chat_request_timeout};
+use crate::api::with_chat_request_timeout;
 use crate::provider_oauth::antigravity;
 use crate::usage::{
     chat_usage_source_for_label, error_kind_from_message, operation_from_label, UsageRecordInput,
@@ -15,7 +15,7 @@ use super::{
 #[cfg(test)]
 use super::{MessagePart, ModelMessage, ModelRole, ModelTool};
 pub use kivio_agent_sdk::model::gemini::gemini_contents_from_generate_request;
-use kivio_agent_sdk::model::gemini::{gemini_url, GeminiOptions, GeminiResponseFormat};
+use kivio_agent_sdk::model::gemini::{GeminiOptions, GeminiResponseFormat};
 
 /// Google Gemini **原生** `generateContent` adapter（peer of openai/anthropic）。
 /// 用 Gemini 原生协议，天然不发 OpenAI 专有字段（`promptCacheKey`/`tool_choice`/…），
@@ -68,13 +68,9 @@ impl GeminiProvider<'_> {
             crate::model::video::validate_body(&body)?;
         }
         let url = self.endpoint_url(&request.model, false);
-        let response = send_model_with_failover(
-            self.transport.runtime,
-            &label,
-            self.transport.retry_attempts,
-            self.config.id,
-            self.config.api_keys,
-            |key| {
+        let response = self
+            .transport
+            .send(self.config, &label, |key| {
                 with_chat_request_timeout(crate::api::attach_json_body(
                     crate::provider_request::apply(
                         self.transport
@@ -89,27 +85,26 @@ impl GeminiProvider<'_> {
                     self.config.compress_request_body,
                 ))
                 .send()
-            },
-        )
-        .await
-        .map_err(|err| {
-            self.record_usage_failure(
-                &request,
-                &label,
-                started_at,
-                started.elapsed(),
-                &err.message,
-            );
-            self.record_debug_failure(
-                &request,
-                &label,
-                false,
-                &err.message,
-                started_at,
-                started.elapsed(),
-            );
-            err
-        })?;
+            })
+            .await
+            .map_err(|err| {
+                self.record_usage_failure(
+                    &request,
+                    &label,
+                    started_at,
+                    started.elapsed(),
+                    &err.message,
+                );
+                self.record_debug_failure(
+                    &request,
+                    &label,
+                    false,
+                    &err.message,
+                    started_at,
+                    started.elapsed(),
+                );
+                err
+            })?;
 
         let raw = response.text().await.map_err(|err| {
             let message = format!("{label} read body: {err}");
@@ -132,6 +127,7 @@ impl GeminiProvider<'_> {
             GeminiResponseFormat::Native,
         )
         .map_err(|error| {
+            let error = super::error::normalize_client_restriction(error);
             self.record_usage_failure(
                 &request,
                 &label,
@@ -188,13 +184,9 @@ impl GeminiProvider<'_> {
             crate::model::video::validate_body(&body)?;
         }
         let url = self.endpoint_url(&request.model, true);
-        let response = send_model_with_failover(
-            self.transport.runtime,
-            &label,
-            self.transport.retry_attempts,
-            self.config.id,
-            self.config.api_keys,
-            |key| {
+        let response = self
+            .transport
+            .send(self.config, &label, |key| {
                 crate::api::attach_json_body(
                     crate::provider_request::apply(
                         self.transport
@@ -209,27 +201,26 @@ impl GeminiProvider<'_> {
                     self.config.compress_request_body,
                 )
                 .send()
-            },
-        )
-        .await
-        .map_err(|err| {
-            self.record_usage_failure(
-                &request,
-                &label,
-                started_at,
-                started.elapsed(),
-                &err.message,
-            );
-            self.record_debug_failure(
-                &request,
-                &label,
-                true,
-                &err.message,
-                started_at,
-                started.elapsed(),
-            );
-            err
-        })?;
+            })
+            .await
+            .map_err(|err| {
+                self.record_usage_failure(
+                    &request,
+                    &label,
+                    started_at,
+                    started.elapsed(),
+                    &err.message,
+                );
+                self.record_debug_failure(
+                    &request,
+                    &label,
+                    true,
+                    &err.message,
+                    started_at,
+                    started.elapsed(),
+                );
+                err
+            })?;
 
         let output = kivio_agent_sdk::model::gemini::decode_gemini_stream(
             response,
@@ -245,6 +236,7 @@ impl GeminiProvider<'_> {
         )
         .await
         .map_err(|error| {
+            let error = super::error::normalize_client_restriction(error);
             self.record_usage_failure(
                 &request,
                 &label,
@@ -288,7 +280,12 @@ impl GeminiProvider<'_> {
                 antigravity::BASE
             );
         }
-        gemini_url(self.config.base_url, model, stream)
+        crate::provider_request::model_generation_url(
+            kivio_host_core::settings::ProviderApiFormat::Gemini,
+            self.config.base_url,
+            model,
+            stream,
+        )
     }
 
     fn auth_headers(&self, key: &str) -> HeaderMap {
@@ -431,8 +428,9 @@ impl GeminiProvider<'_> {
             .usage_operation
             .clone()
             .unwrap_or_else(|| operation_from_label(label));
+        let provider = self.transport.usage_provider(self.config.source);
         (self.transport.record_usage)(UsageRecordInput {
-            provider: self.config.source,
+            provider: &provider,
             model: &request.model,
             source: &source,
             operation: &operation,
@@ -468,8 +466,9 @@ impl GeminiProvider<'_> {
             .usage_operation
             .clone()
             .unwrap_or_else(|| operation_from_label(label));
+        let provider = self.transport.usage_provider(self.config.source);
         (self.transport.record_usage)(UsageRecordInput {
-            provider: self.config.source,
+            provider: &provider,
             model: &request.model,
             source: &source,
             operation: &operation,
@@ -530,6 +529,9 @@ mod tests {
             request: Default::default(),
             active_key_index: 0,
             disabled_key_indices: Vec::new(),
+            connections: Vec::new(),
+            enabled_models_configured: false,
+            model_info: Default::default(),
         }
     }
 

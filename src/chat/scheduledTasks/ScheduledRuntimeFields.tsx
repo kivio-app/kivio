@@ -83,13 +83,15 @@ export function ScheduledRuntimeFields({ target, onChange, projectField }: {
           <BuiltinModelSelectField
             providerId={target.providerId}
             model={target.model}
+            connectionId={target.connectionId}
             defaultLabel={t.chatSchedulesDefaultModel}
-            onChange={(providerId, model) => onChange({ ...target, providerId, model })}
+            onChange={(providerId, model, connectionId) => onChange({ ...target, providerId, model, connectionId })}
           />
         </div>
         <BuiltinThinkingSelectField
           label={t.chatSchedulesThinkingLevel}
           defaultLabel={t.chatSchedulesFollowGlobal}
+          connectionId={target.connectionId}
           providerId={target.providerId ?? ''}
           model={target.model ?? ''}
           value={(target.thinkingLevel as ThinkingLevel | null) ?? null}

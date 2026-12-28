@@ -101,10 +101,14 @@ function armKey(
   message: ChatMessage,
   fallbackProvider: string,
   fallbackModel: string,
+  fallbackConnectionId?: string | null,
 ): ModelRef {
   const provider = (message.provider_id ?? message.providerId ?? '').trim() || fallbackProvider
   const model = (message.model ?? '').trim() || fallbackModel
-  return { provider_id: provider, model }
+  // 旧消息仅在供应商与模型都一致时沿用会话来源，与宿主的去重规则一致。
+  const connectionId = (message.connection_id ?? message.connectionId ?? '').trim()
+    || (provider === fallbackProvider && model === fallbackModel ? fallbackConnectionId?.trim() : undefined)
+  return { provider_id: provider, model, ...(connectionId ? { connection_id: connectionId } : {}) }
 }
 
 export function occupiedReplyModels(
@@ -112,15 +116,16 @@ export function occupiedReplyModels(
   messageId: string,
   fallbackProvider: string,
   fallbackModel: string,
+  fallbackConnectionId?: string | null,
 ): ModelRef[] {
   const span = assistantTurnSpan(messages, messageId)
   if (!span) return []
   const seen = new Set<string>()
   const occupied: ModelRef[] = []
   for (const sibling of span.siblings) {
-    const ref = armKey(sibling, fallbackProvider, fallbackModel)
+    const ref = armKey(sibling, fallbackProvider, fallbackModel, fallbackConnectionId)
     if (!ref.provider_id || !ref.model) continue
-    const key = `${ref.provider_id}\0${ref.model}`
+    const key = `${ref.provider_id}\0${ref.connection_id ?? ''}\0${ref.model}`
     if (seen.has(key)) continue
     seen.add(key)
     occupied.push(ref)

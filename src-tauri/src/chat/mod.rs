@@ -85,6 +85,7 @@ pub(crate) fn session_model_for_conversation(
     crate::settings::SessionModel {
         provider_id: conversation.provider_id.as_str(),
         model: conversation.model.as_str(),
+        connection_id: conversation.connection_id.as_deref(),
     }
 }
 
