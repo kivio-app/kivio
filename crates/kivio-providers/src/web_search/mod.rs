@@ -2704,6 +2704,18 @@ mod tests {
     }
 
     #[test]
+    fn searchapi_leaves_inline_images_out() {
+        let raw = include_str!("fixtures/searchapi-inline-images.json");
+        let parsed: super::SearchapiSearchResponse =
+            serde_json::from_str(raw).expect("searchapi json");
+        let results = super::searchapi_web_results(parsed, 5).expect("results");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].content, "snip a");
+        assert_eq!(results[0].image_url, None);
+        assert!(!format!("{results:?}").contains("data:image"));
+    }
+
+    #[test]
     fn searchapi_builds_url_and_parses_organic_results() {
         assert_eq!(
             super::searchapi_search_url("https://www.searchapi.io", "hello world"),

@@ -1,0 +1,22 @@
+{
+  "search_metadata": {
+    "status": "Success"
+  },
+  "knowledge_graph": {
+    "image": "data:image/png;base64,iVBORw0KGgo="
+  },
+  "organic_results": [
+    {
+      "title": "A",
+      "link": "https://a.example",
+      "snippet": "snip a",
+      "favicon": "data:image/png;base64,iVBORw0KGgo=",
+      "thumbnail": "data:image/jpeg;base64,/9j/4AAQ",
+      "images": [
+        {
+          "image": "data:image/png;base64,iVBORw0KGgo="
+        }
+      ]
+    }
+  ]
+}
