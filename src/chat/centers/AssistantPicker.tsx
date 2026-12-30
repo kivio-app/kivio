@@ -27,16 +27,18 @@ export function AssistantPicker({
 }) {
   const t = useT()
   const [open, setOpen] = useState(false)
-  const [assistants, setAssistants] = useState<ChatAssistant[]>([])
+  const [catalog, setCatalog] = useState<ChatAssistant[]>([])
+  // 集的默认专家不一定在常用列表里，仍需显示当前选中项。
+  const assistants = open
+    ? catalog.filter(a => !a.archived && (a.installed !== false || a.id === currentAssistant?.id))
+    : []
   const ref = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   usePopoverMenu(open, () => setOpen(false), popoverRef)
 
   const load = useCallback(async () => {
     try {
-      // 对话栏只列「常用」专家，需在专家中心手动加入。
-      const all = await chatApi.getAssistants()
-      setAssistants(all.filter((a) => (a.installed ?? true) !== false))
+      setCatalog(await chatApi.getAssistants())
     } catch {
       /* ignore */
     }

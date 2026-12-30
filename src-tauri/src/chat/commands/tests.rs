@@ -258,6 +258,52 @@ fn builder_args_produce_valid_assistant() {
     assert_eq!(a.defaults.knowledge_base_ids, ["kb_docs", "kb_faq"]);
 }
 
+#[tokio::test]
+async fn set_chat_inherits_the_default_unless_explicitly_cleared() {
+    use crate::chat::repository::ConversationRepository;
+    use crate::host::Manager;
+    use crate::state::{test_app_state, AppState};
+
+    let directory = tempfile::tempdir().unwrap();
+    let app = crate::host::AppHandle::new(directory.path().to_path_buf());
+    app.manage(test_app_state());
+    app.manage(ConversationRepository::default());
+    let assistant = assistant_from_builder_args(&serde_json::json!({
+        "name": "Set test expert", "system_prompt": "Proofread."
+    }))
+    .unwrap();
+    let expert = crate::chat::storage::create_assistant(&app, assistant).unwrap();
+    let set = super::catalog::chat_create_set(
+        app.clone(),
+        "Writing".into(),
+        None,
+        Some(expert.id.clone()),
+        None,
+    )
+    .unwrap();
+    let set_id = set["set"]["id"].as_str().unwrap();
+    let state = app.state::<AppState>();
+    let create = |assistant_id| {
+        super::catalog::create_chat_conversation_internal(
+            &app,
+            &state,
+            None,
+            None,
+            None,
+            None,
+            Some(set_id.to_owned()),
+            assistant_id,
+            true,
+        )
+    };
+    let inherited = create(None).await.unwrap();
+    assert_eq!(inherited.assistant_snapshot.unwrap().id, expert.id);
+    let cleared = create(Some(String::new())).await.unwrap();
+    assert!(cleared.assistant_id.is_none() && cleared.assistant_snapshot.is_none());
+    assert_eq!(cleared.set_id.as_deref(), Some(set_id));
+    assert_eq!(create(None).await.unwrap().assistant_id, Some(expert.id));
+}
+
 #[test]
 fn blank_chat_reuse_requires_the_current_expert_and_untouched_mounts() {
     let expert: crate::chat::types::ChatAssistantSnapshot =

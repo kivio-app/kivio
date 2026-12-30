@@ -10,7 +10,7 @@ const setColors = ['#6A8FBD', '#2f6ff0', '#4F9D7A', '#8A6FBD', '#B7791F', '#5E8C
 
 interface SetDialogProps {
   set?: ChatSet | null
-  assistants: ChatAssistant[]
+  loadAssistants: () => Promise<ChatAssistant[]>
   saving?: boolean
   error?: string
   onSave: (
@@ -25,7 +25,7 @@ interface SetDialogProps {
 /** 新建 / 编辑集：只有名称必填；颜色、系统提示词、默认助手都可留空。 */
 export function SetDialog({
   set,
-  assistants,
+  loadAssistants,
   saving = false,
   error = '',
   onSave,
@@ -39,6 +39,8 @@ export function SetDialog({
   const [defaultAssistantId, setDefaultAssistantId] = useState(
     set?.default_assistant_id ?? set?.defaultAssistantId ?? '',
   )
+  const [assistants, setAssistants] = useState<ChatAssistant[] | null>(null)
+  const [assistantError, setAssistantError] = useState('')
   const [color, setColor] = useState<string | null>(set?.color ?? null)
   const dialogRef = useRef<HTMLDialogElement>(null)
   // 在对话框内按下、拖到遮罩上松开（例如选中文字）不算点遮罩。
@@ -48,12 +50,27 @@ export function SetDialog({
   const promptId = useId()
   const title = set ? t.chatEditSet : t.chatNewSet
 
-  const assistantOptions = [
+  // 助手的增删不一定触发侧栏刷新，每次打开集设置时读取当前环境的列表。
+  useEffect(() => {
+    if (assistantError) return
+    let cancelled = false
+    void loadAssistants().then(
+      list => { if (!cancelled) setAssistants(list) },
+      err => {
+        if (cancelled) return
+        const message = err instanceof Error ? err.message : String(err)
+        setAssistantError(message || t.chatAssistantLoadFailed)
+      },
+    )
+    return () => { cancelled = true }
+  }, [loadAssistants, assistantError, t.chatAssistantLoadFailed])
+
+  const assistantOptions = assistants ? [
     { value: '', label: t.chatSetDefaultAssistantNone },
     ...assistants
       .filter((a) => !a.archived || a.id === defaultAssistantId)
       .map((a) => ({ value: a.id, label: a.name })),
-  ]
+  ] : []
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -199,16 +216,22 @@ export function SetDialog({
               </div>
               <p className="kv-row-desc">{t.chatSetDefaultAssistantHint}</p>
             </div>
-            <div className="w-[180px] shrink-0">
-              <Select
-                value={defaultAssistantId}
-                onChange={setDefaultAssistantId}
-                options={assistantOptions}
-                ariaLabel={t.chatSetDefaultAssistant}
-              />
-            </div>
+            {assistantError ? (
+              <Button size="sm" onClick={() => setAssistantError('')}>{t.chatRetry}</Button>
+            ) : (
+              <div className="w-[180px] shrink-0">
+                <Select
+                  value={assistants ? defaultAssistantId : ''}
+                  placeholder={t.chatLoading}
+                  onChange={setDefaultAssistantId}
+                  options={assistantOptions}
+                  ariaLabel={t.chatSetDefaultAssistant}
+                />
+              </div>
+            )}
           </div>
 
+          {assistantError && <p className="kv-inline-error">{assistantError}</p>}
           {error && <p className="kv-inline-error">{error}</p>}
         </div>
 

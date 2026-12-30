@@ -8,7 +8,7 @@ import { createPortal } from 'react-dom'
 import { save } from '../api/environmentDialog'
 import { api } from '../api/tauri'
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleArrowUp, FolderPlus, Layers, MoreHorizontal, Plus, Settings, SquarePen } from 'lucide-react'
-import type { ChatAssistant, ChatProject, ChatSet, ConversationListItem, ConversationSearchHit } from './types'
+import type { ChatProject, ChatSet, ConversationListItem, ConversationSearchHit } from './types'
 import { ComposeIcon, ExtensionsIcon, TasksIcon, SearchNavIcon } from '../settings/public/icons'
 import { ConversationList, type SidebarWaitKind } from './ConversationList'
 import { watchPendingDelegationParents } from './subagents/delegation'
@@ -82,7 +82,6 @@ interface SidebarSessionSnapshot {
   delegatedParents: SidebarConversations['delegatedParents']
   projects: ChatProject[]
   sets: ChatSet[]
-  assistants: ChatAssistant[]
   conversationPins: Record<string, ConversationPin[]>
   rowsReady: boolean
   groupsReady: boolean
@@ -98,7 +97,6 @@ function updateSessionSidebarSnapshot(session: number, patch: Partial<SidebarSes
     delegatedParents: {},
     projects: [],
     sets: [],
-    assistants: [],
     conversationPins: {},
     rowsReady: false,
     groupsReady: false,
@@ -743,7 +741,6 @@ export const Sidebar = memo(function Sidebar({
     () => new Set(),
   )
   const [titleGeneratingIds, setTitleGeneratingIds] = useState<Set<string>>(() => new Set())
-  const [assistants, setAssistants] = useState<ChatAssistant[]>([])
   // 侧栏三块改为横排标签页：同一时刻只显示一块（对话/集/项目）。
   const [activeTab, setActiveTab] = useState(getRememberedSidebarTab)
   const [sidebarView, setSidebarView] = useState(getRememberedSidebarView)
@@ -802,7 +799,6 @@ export const Sidebar = memo(function Sidebar({
     setHasAuthoritativeCatalogRuns(false)
     setProjects(warm?.projects ?? [])
     setSets(warm?.sets ?? [])
-    setAssistants(warm?.assistants ?? [])
     setConversationPins(warm?.conversationPins ?? {})
     setPinOverrides({})
     setSuppressedConversationIds(new Set())
@@ -940,12 +936,6 @@ export const Sidebar = memo(function Sidebar({
               // Only the final read can retire items created during an earlier one.
               if (!request.queued) sidebarInputsRef.current.onConversationsLoaded?.(catalog)
               setLoading(false)
-            }),
-            rowsOnly ? undefined : chatApi.getAssistants().then(value => {
-              if (isCurrent() && (!request.queued || request.queued.rowsOnly)) {
-                setAssistants(value)
-                updateSessionSidebarSnapshot(session, { assistants: value })
-              }
             }),
             rowsOnly ? undefined : Promise.allSettled([
               chatApi.getProjects(), chatApi.getSets(), chatApi.getConversationPins(),
@@ -2594,7 +2584,7 @@ export const Sidebar = memo(function Sidebar({
         <Suspense fallback={null}>
           <SetDialog
             set={dialogSet}
-            assistants={assistants}
+            loadAssistants={chatApi.getAssistants}
             saving={setDialogSaving}
             error={setDialogError}
             onSave={(name, systemPrompt, defaultAssistantId, color) =>

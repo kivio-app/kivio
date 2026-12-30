@@ -741,12 +741,13 @@ describe('Sidebar refresh lifecycle', () => {
     act(() => { for (let i = 0; i < 10; i++) changed('rows') })
     expect(await screen.findByRole('button', { name: latest.title })).toBeInTheDocument()
     expect(reads).toHaveBeenCalledTimes(2)
-    for (const read of [chatApi.getProjects, chatApi.getSets, chatApi.getAssistants, chatApi.getConversationPins]) {
+    for (const read of [chatApi.getProjects, chatApi.getSets, chatApi.getConversationPins]) {
       expect(read).toHaveBeenCalledTimes(1)
     }
     await act(async () => { changed('rows'); changed(null) })
     expect(chatApi.getProjects).toHaveBeenCalledTimes(2)
     expect(chatApi.getConversationPins).toHaveBeenCalledTimes(2)
+    expect(chatApi.getAssistants).not.toHaveBeenCalled()
     view.unmount()
   })
 
@@ -983,6 +984,24 @@ describe('Sidebar view choice', () => {
     }
     return { props, projectChat, setChat, looseChat, set }
   }
+
+  it('can select and save an assistant added after the sidebar loaded as the set default', async () => {
+    const user = userEvent.setup()
+    const { props, set } = setup()
+    const update = vi.spyOn(chatApi, 'updateSet').mockResolvedValue(set)
+    render(<Sidebar {...props} />)
+    await user.click(await screen.findByRole('button', { name: '集', current: false }))
+    const menu = await screen.findByRole('button', { name: '集操作' })
+
+    const assistant = { id: 'editor', name: '校对专家', created_at: 2, updated_at: 2 }
+    vi.mocked(chatApi.getAssistants).mockResolvedValue([assistant])
+    await user.click(menu)
+    await user.click(screen.getByRole('menuitem', { name: '重命名 / 设置' }))
+    await user.click(await screen.findByRole('button', { name: '默认助手' }))
+    await user.click(await screen.findByRole('option', { name: assistant.name }))
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    expect(update).toHaveBeenCalledWith(set.id, expect.objectContaining({ defaultAssistantId: assistant.id }))
+  })
 
   it('keeps manually positioned rows while switching from the device summary to editable groups', async () => {
     const { props, projectChat } = setup()

@@ -70,12 +70,17 @@ export async function prepareConversationForSend(
   const target = environmentView()
   let conversation = intent.override ? intent.conversation : intent.forceNew ? null : intent.conversation
   let created = false
+  let assistantId: string | undefined
   if (
     conversation
     && !intent.override
     && isPlainBlankConversation(conversation)
     && (conversation.provider_id !== intent.providerId || conversation.model !== intent.model)
-  ) conversation = null
+  ) {
+    // 切换模型后替换同一集的空白对话，保留「不使用专家」的选择。
+    if (intent.setId && intent.setId === (conversation.set_id ?? conversation.setId)) assistantId = ''
+    conversation = null
+  }
 
   const failed = (stage: Stage, value: unknown): SendPreparationResult => ({
     ok: false, stage, error: asError(value), conversation, created,
@@ -90,7 +95,7 @@ export async function prepareConversationForSend(
         intent.model || undefined,
         intent.projectName ?? undefined,
         intent.projectId,
-        undefined,
+        assistantId,
         intent.setId,
       )
       requireCurrentView(target)

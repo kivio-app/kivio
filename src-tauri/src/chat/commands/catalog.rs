@@ -962,9 +962,9 @@ pub(crate) async fn create_with_reserved_id(
         .filter(|id| !id.is_empty())
         .map(|id| assistant_snapshot(&app, id))
         .transpose()?;
-    // 在集下新建且未显式指定助手时，用集的默认助手（创建时冻结进快照，与现有助手行为一致）。
-    // 默认助手不可用（归档/停用/不存在）则静默回退为无助手，不阻断建对话。
-    if assistant_snapshot.is_none() {
+    // 未传助手时继承集默认值。显式空串与更新对话一致，表示「不使用专家」。
+    // 默认助手不可用时静默回退为无助手，不阻断建对话。
+    if assistant_id.is_none() {
         if let Some(set_id) = set_id.as_deref() {
             if let Some(default_assistant_id) = find_set_by_id(&app, set_id)
                 .ok()

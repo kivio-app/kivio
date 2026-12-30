@@ -38,6 +38,17 @@ function intent(overrides: Record<string, unknown> = {}) {
 }
 
 describe('prepare conversation for send', () => {
+  it('inherits the set default on first send but keeps an opt-out when replacing a blank after a model change', async () => {
+    const createConversation = vi.fn().mockResolvedValue(conversation('new'))
+    const persistence = { createConversation, setAgentRuntime: vi.fn(), updateConversation: vi.fn() }
+    const request = { ...intent(), setId: 'writing', draft: { ...intent().draft, knowledgeBaseIds: [] } }
+    await prepareConversationForSend(request, persistence, vi.fn())
+    expect(createConversation).toHaveBeenLastCalledWith('provider', 'model', undefined, null, undefined, 'writing')
+    const blank = { ...conversation('blank'), set_id: 'writing', model: 'old' }
+    await prepareConversationForSend({ ...request, conversation: blank }, persistence, vi.fn())
+    expect(createConversation).toHaveBeenLastCalledWith('provider', 'model', undefined, null, '', 'writing')
+  })
+
   it('stops a compound first send before changing the runtime or worktree on another host', async ({ onTestFinished }) => {
     onTestFinished(() => selectEnvironmentView('', true))
     selectEnvironmentView('A')
