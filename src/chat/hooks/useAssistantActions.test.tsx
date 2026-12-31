@@ -1,5 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../api/tauri'
 import { chatApi } from '../api'
 import { AssistantPicker } from '../centers/AssistantPicker'
 import { getCoarse, setCoarse } from '../streamingStore'
@@ -26,7 +27,10 @@ const assistant = (overrides: Partial<ChatAssistant> = {}): ChatAssistant => ({
   ...overrides,
 } as ChatAssistant)
 
-function setup(current: Conversation | null = conversation()) {
+function setup(
+  current: Conversation | null = conversation(),
+  identityOverrides: Partial<{ setId: string | null; setDefaultAssistantId: string | null }> = {},
+) {
   const currentConversationRef = { current }
   const navigation = {
     beginConversationCreation: vi.fn(() => ({ token: 1 }) as never),
@@ -47,6 +51,8 @@ function setup(current: Conversation | null = conversation()) {
       projectId: 'proj',
       projectName: 'Proj',
       setId: 'set-1',
+      setDefaultAssistantId: 'a1',
+      ...identityOverrides,
     },
     refreshSidebar,
     refreshContextStats,
@@ -116,6 +122,24 @@ describe('useCurrentAssistant', () => {
     rerender(null)
     expect(result.current).toBeNull()
   })
+
+  it('refreshes the preview when assistants change (renamed or archived)', async () => {
+    let notifyAssistantsChanged: ((assistantId: string) => void) | undefined
+    vi.spyOn(api, 'onChatAssistantsChanged').mockImplementation(async (cb) => {
+      notifyAssistantsChanged = cb
+      return () => { notifyAssistantsChanged = undefined }
+    })
+    const load = vi.fn()
+      .mockResolvedValueOnce([assistant({ name: '旧名称' })])
+      .mockResolvedValueOnce([assistant({ name: '新名称' })])
+      .mockResolvedValueOnce([assistant({ name: '新名称', archived: true })])
+    const { result } = renderHook(() => useCurrentAssistant(null, set, load))
+    await waitFor(() => expect(result.current?.name).toBe('旧名称'))
+    await act(async () => { notifyAssistantsChanged?.('a1') })
+    await waitFor(() => expect(result.current?.name).toBe('新名称'))
+    await act(async () => { notifyAssistantsChanged?.('a1') })
+    await waitFor(() => expect(result.current).toBeNull())
+  })
 })
 
 describe('useAssistantActions', () => {
@@ -126,6 +150,13 @@ describe('useAssistantActions', () => {
     await act(async () => { await result.current.selectAssistant(null) })
     expect(chatApi.createConversation).toHaveBeenCalledWith('p-active', 'm-active', 'Proj', 'proj', '', 'set-1')
     expect(navigation.commitCreatedConversation).toHaveBeenCalledWith({ token: 1 }, created)
+    expect(chatApi.updateConversation).not.toHaveBeenCalled()
+  })
+
+  it('does not create an empty conversation when clearing assistant in a set without a default assistant', async () => {
+    const { result } = setup(null, { setDefaultAssistantId: null })
+    await act(async () => { await result.current.selectAssistant(null) })
+    expect(chatApi.createConversation).not.toHaveBeenCalled()
     expect(chatApi.updateConversation).not.toHaveBeenCalled()
   })
 

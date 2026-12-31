@@ -1843,13 +1843,23 @@ const ChatEditor = memo(function ChatEditor({
     await navigation.clearCurrentChat()
   }, [navigation])
 
+  const selectedSetDefaultAssistantId =
+    selectedSet?.default_assistant_id ?? selectedSet?.defaultAssistantId ?? null
   const assistantIdentity = useMemo(() => ({
     activeProviderId,
     activeModel,
     projectId: selectedProject?.id ?? null,
     projectName: selectedProject?.name,
     setId: selectedSet?.id ?? null,
-  }), [activeModel, activeProviderId, selectedProject?.id, selectedProject?.name, selectedSet?.id])
+    setDefaultAssistantId: selectedSetDefaultAssistantId,
+  }), [
+    activeModel,
+    activeProviderId,
+    selectedProject?.id,
+    selectedProject?.name,
+    selectedSet?.id,
+    selectedSetDefaultAssistantId,
+  ])
 
   const {
     startAssistantChat: handleStartAssistantChat,

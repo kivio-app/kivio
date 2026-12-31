@@ -1,4 +1,5 @@
 import { environmentView } from '../../api/environmentView'
+import { api } from '../../api/tauri'
 import { useCallback, useEffect, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { notifyError } from '../../components/appNoticeStore'
 import { chatApi } from '../api'
@@ -15,6 +16,7 @@ export interface AssistantActionIdentity {
   projectId: string | null | undefined
   projectName: string | undefined
   setId: string | null | undefined
+  setDefaultAssistantId?: string | null
 }
 
 export interface UseAssistantActionsOptions {
@@ -54,13 +56,32 @@ export function useCurrentAssistant(
       return
     }
     let cancelled = false
-    void loadAssistants().then(
-      list => {
-        if (!cancelled) setPreview(list.find(a => a.id === defaultId && !a.archived) ?? null)
-      },
-      () => { if (!cancelled) setPreview(null) },
-    )
-    return () => { cancelled = true }
+    let seq = 0
+    const refresh = () => {
+      const ticket = ++seq
+      void loadAssistants().then(
+        list => {
+          if (!cancelled && ticket === seq) {
+            setPreview(list.find(a => a.id === defaultId && !a.archived) ?? null)
+          }
+        },
+        () => {
+          if (!cancelled && ticket === seq) setPreview(null)
+        },
+      )
+    }
+    refresh()
+    let unlisten: (() => void) | undefined
+    if (typeof api.onChatAssistantsChanged === 'function') {
+      void api.onChatAssistantsChanged(() => refresh()).then((fn) => {
+        if (cancelled) fn()
+        else unlisten = fn
+      })
+    }
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
   }, [defaultId, loadAssistants])
 
   if (conversation) return conversation.assistant_snapshot ?? conversation.assistantSnapshot ?? null
@@ -155,8 +176,10 @@ export function useAssistantActions({
   // 底栏弹层选择专家：有会话则切换该会话专家，无会话则以该专家开新对话；null=清除。
   const selectAssistant = useCallback(async (assistant: ChatAssistant | null) => {
     if (currentConversationRef.current) await applyAssistant(assistant?.id ?? null)
-    else if (assistant || identity.setId) await startAssistantChat(assistant)
-  }, [applyAssistant, currentConversationRef, identity.setId, startAssistantChat])
+    else if (assistant || (identity.setId && identity.setDefaultAssistantId)) {
+      await startAssistantChat(assistant)
+    }
+  }, [applyAssistant, currentConversationRef, identity.setDefaultAssistantId, identity.setId, startAssistantChat])
 
   return { startAssistantChat, startBuilderChat, applyAssistant, selectAssistant }
 }
