@@ -194,6 +194,7 @@ export function ModelDetailDrawer({
       }),
       advertisedReasoningEfforts: overrides?.[modelName]?.advertisedReasoningEfforts,
       advertisedVideoInput: overrides?.[modelName]?.advertisedVideoInput,
+      advertisedVideoGeneration: overrides?.[modelName]?.advertisedVideoGeneration,
       capabilities: {
         ...form.capabilities,
         reasoning: form.capabilities?.reasoning === baseline.capabilities?.reasoning

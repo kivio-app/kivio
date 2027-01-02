@@ -1082,6 +1082,7 @@ export type ModelInfo = {
   displayName?: string
   /** Latest upstream capability, separate from the user's explicit override. */
   advertisedVideoInput?: boolean
+  advertisedVideoGeneration?: boolean
   /** Provider discovery metadata, distinct from the user's reasoningEfforts override. */
   advertisedReasoningEfforts?: string[]
   advertisedDisplayName?: string

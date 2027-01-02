@@ -17,6 +17,8 @@ pub enum VideoApi {
     /// Alibaba DashScope (Wan) `POST /services/aigc/video-generation/video-synthesis` (async header) → `output.task_id`;
     /// `GET /tasks/{id}` → `output.video_url`.
     DashScope,
+    /// loopling `POST /video/generations` → `id`; same path + `/{id}` → `video.url`.
+    Loopling,
 }
 
 /// Options of one generation, already validated by the caller.
@@ -25,7 +27,7 @@ pub struct VideoRequest<'a> {
     pub prompt: &'a str,
     pub aspect_ratio: &'a str,
     pub duration: u32,
-    /// First frame as a `data:` URL; every adapter here accepts base64 data URLs.
+    /// First frame as a `data:` URL, or for loopling the ID of the uploaded file.
     pub first_frame: Option<String>,
 }
 
@@ -52,7 +54,26 @@ pub fn resolve_video_api(provider: &ModelProvider, model: &str) -> Option<VideoA
     if base.contains("api.x.ai") {
         return Some(VideoApi::Xai);
     }
+    if is_loopling_endpoint(&provider.base_url) {
+        return Some(VideoApi::Loopling);
+    }
     video_api_for_model(model)
+}
+
+/// loopling's protocol belongs to this one address, so no other host is ever sent its requests.
+pub fn is_loopling_endpoint(base_url: &str) -> bool {
+    base_url.trim().trim_end_matches('/') == "https://loopling.ai/v1"
+}
+
+/// Video models on sale in loopling's `/models`. Its other models use endpoints Kivio does not call.
+pub fn loopling_video_models(list: &Value) -> Vec<String> {
+    list["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["type"] == "video" && model["available"] != false)
+        .filter_map(|model| model["id"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// Model families with a known video protocol, for endpoints that do not identify the vendor.
@@ -91,7 +112,7 @@ fn api_root(api: VideoApi, base_url: &str) -> String {
                 .unwrap_or(base);
             return format!("{root}/api/v1");
         }
-        VideoApi::Ark | VideoApi::Xai => base,
+        VideoApi::Ark | VideoApi::Xai | VideoApi::Loopling => base,
     };
     base.to_string()
 }
@@ -164,6 +185,18 @@ pub fn create_request(
                 body,
             )
         }
+        VideoApi::Loopling => {
+            // Without `resolution` each model renders at its own default. `metadata` names the app,
+            // nothing about the user.
+            let mut body = json!({"model": request.model, "prompt": request.prompt,
+                "duration": request.duration, "metadata": {"client": "kivio"}});
+            match &request.first_frame {
+                // The first frame sets the shape when no ratio is sent.
+                Some(file_id) => body["first_frame_url"] = json!(file_id),
+                None => body["aspect_ratio"] = json!(request.aspect_ratio),
+            }
+            (format!("{root}/video/generations"), vec![], body)
+        }
     }
 }
 
@@ -180,7 +213,7 @@ pub fn task_id(api: VideoApi, value: &Value) -> Option<String> {
     let pointer = match api {
         VideoApi::Xai => "/request_id",
         VideoApi::Minimax => "/task_id",
-        VideoApi::Ark => "/id",
+        VideoApi::Ark | VideoApi::Loopling => "/id",
         VideoApi::DashScope => "/output/task_id",
     };
     value
@@ -200,6 +233,7 @@ pub fn poll_url(api: VideoApi, base_url: &str, task_id: &str) -> Result<reqwest:
         VideoApi::Minimax => format!("{root}/v2/query/video_generation/"),
         VideoApi::Ark => format!("{root}/contents/generations/tasks/"),
         VideoApi::DashScope => format!("{root}/tasks/"),
+        VideoApi::Loopling => format!("{root}/video/generations/"),
     };
     let mut url = reqwest::Url::parse(&collection).map_err(|e| e.to_string())?;
     url.path_segments_mut()
@@ -260,7 +294,22 @@ pub fn parse_poll(api: VideoApi, value: &Value) -> Result<VideoPoll, String> {
             Some("UNKNOWN") => Err("任务不存在或已超过 24 小时查询期限。".into()),
             _ => Err("视频服务返回未知任务状态。".into()),
         },
+        VideoApi::Loopling => match text("/status") {
+            Some("queued" | "running") => Ok(VideoPoll::Pending),
+            Some("succeeded") => ready("/video/url"),
+            Some("failed" | "cancelled") => failed(text("/error/message")),
+            _ => Err("视频服务返回未知任务状态。".into()),
+        },
     }
+}
+
+/// loopling names the latest moment a running task ends (`deadline_at`, which may still move
+/// later). One minute past it the task is over, whatever the last status said.
+pub fn past_deadline(value: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
+    value["deadline_at"]
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| now > at + chrono::Duration::minutes(1))
 }
 
 #[cfg(test)]
@@ -496,8 +545,111 @@ mod tests {
             VideoApi::Minimax,
             VideoApi::Ark,
             VideoApi::DashScope,
+            VideoApi::Loopling,
         ] {
             assert!(parse_poll(api, &json!({"status": "weird"})).is_err());
         }
+    }
+
+    const LOOPLING: &str = "https://loopling.ai/v1";
+    const CLIP: &str = "vgen_7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    #[test]
+    fn loopling_is_only_its_own_address() {
+        for base in [LOOPLING, " https://loopling.ai/v1/ "] {
+            assert_eq!(
+                resolve_video_api(&provider(base), "seedance-2.6"),
+                Some(VideoApi::Loopling)
+            );
+        }
+        for base in [
+            "http://loopling.ai/v1",
+            "https://loopling.ai.example/v1",
+            "https://relay.example/loopling.ai/v1",
+        ] {
+            assert_eq!(
+                resolve_video_api(&provider(base), "happywan"),
+                None,
+                "{base}"
+            );
+        }
+    }
+
+    #[test]
+    fn loopling_lists_the_video_models_on_sale() {
+        let list = json!({"object": "list", "data": [
+            {"id": "happywan", "object": "model", "type": "video", "available": true},
+            {"id": "seedance-2.6", "object": "model", "type": "video", "available": false},
+            {"id": "nano-banana-3", "object": "model", "type": "image", "available": true},
+        ]});
+        assert_eq!(loopling_video_models(&list), ["happywan"]);
+        assert!(loopling_video_models(&json!({"data": null})).is_empty());
+    }
+
+    #[test]
+    fn loopling_requests_let_the_first_frame_set_the_shape() {
+        let body = |model: &'static str, frame: Option<&str>| {
+            let mut request = request(frame);
+            request.model = model;
+            let (url, headers, body) = create_request(VideoApi::Loopling, LOOPLING, &request);
+            assert_eq!(url, "https://loopling.ai/v1/video/generations");
+            assert!(headers.is_empty());
+            body
+        };
+        assert_eq!(
+            body("happywan", None),
+            json!({"model": "happywan", "prompt": "Ocean", "duration": 5, "aspect_ratio": "16:9",
+                "metadata": {"client": "kivio"}})
+        );
+        let file = "file_0123456789abcdef0123456789abcdef";
+        let framed = body("happywan", Some(file));
+        assert_eq!(framed["first_frame_url"], file);
+        assert!(framed.get("aspect_ratio").is_none());
+    }
+
+    #[test]
+    fn loopling_tasks_end_with_a_file_or_a_reason() {
+        assert_eq!(
+            task_id(
+                VideoApi::Loopling,
+                &json!({"id": CLIP, "object": "video.generation", "status": "queued"})
+            )
+            .as_deref(),
+            Some(CLIP)
+        );
+        assert_eq!(
+            poll_url(VideoApi::Loopling, "https://loopling.ai/v1/", CLIP)
+                .unwrap()
+                .as_str(),
+            format!("https://loopling.ai/v1/video/generations/{CLIP}")
+        );
+        let poll = |value: Value| parse_poll(VideoApi::Loopling, &value);
+        for status in ["queued", "running"] {
+            assert_eq!(
+                poll(json!({"id": CLIP, "status": status})),
+                Ok(VideoPoll::Pending)
+            );
+        }
+        assert_eq!(
+            poll(json!({"id": CLIP, "status": "succeeded", "video": {"url": "https://v/5.mp4"}})),
+            Ok(VideoPoll::Ready("https://v/5.mp4".into()))
+        );
+        assert!(poll(json!({"id": CLIP, "status": "succeeded", "result_expired": true})).is_err());
+        assert_eq!(
+            poll(json!({"id": CLIP, "status": "failed",
+                "error": {"code": "content_rejected", "message": "Change the prompt."}})),
+            Err("Change the prompt.".into())
+        );
+        assert!(poll(json!({"id": CLIP, "status": "cancelled"})).is_err());
+    }
+
+    #[test]
+    fn a_wait_ends_one_minute_after_the_deadline_the_provider_names() {
+        let now = "2026-12-23T12:00:00Z".parse().unwrap();
+        let past = |deadline: &str| past_deadline(&json!({"deadline_at": deadline}), now);
+        assert!(!past("2026-12-23T12:30:00.000Z"));
+        assert!(!past("2026-12-23T11:59:30.000Z"));
+        assert!(past("2026-12-23T11:58:59.000Z"));
+        assert!(!past_deadline(&json!({"status": "running"}), now));
     }
 }

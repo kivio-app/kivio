@@ -560,6 +560,8 @@ pub struct ModelInfo {
     pub advertised_display_name: Option<String>,
     /// Latest upstream capability; never takes precedence over an explicit override.
     pub advertised_video_input: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advertised_video_generation: Option<bool>,
     /// Last explicit effort list from this provider. Never an editor override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advertised_reasoning_efforts: Option<Vec<String>>,

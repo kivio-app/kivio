@@ -208,10 +208,11 @@ export function resolveModelInfo(
   const storedOverride = overrides?.[modelName]
   const levels = storedOverride?.reasoningEfforts ?? storedOverride?.advertisedReasoningEfforts
   const override = storedOverride && { ...storedOverride, reasoningEfforts: levels }
-  if (override && (override.advertisedVideoInput != null || levels?.length)) {
+  if (override && (override.advertisedVideoInput != null || override.advertisedVideoGeneration != null || levels?.length)) {
     override.capabilities = {
       ...override.capabilities,
       videoInput: override.capabilities?.videoInput ?? override.advertisedVideoInput,
+      videoGeneration: override.capabilities?.videoGeneration ?? override.advertisedVideoGeneration,
       reasoning: override.capabilities?.reasoning ?? (levels?.length ? true : undefined),
     }
   }

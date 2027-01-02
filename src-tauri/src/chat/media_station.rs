@@ -1,5 +1,5 @@
 //! Media creation owns its job lifetime and local files; pages only submit and observe.
-use super::video_generation::{self, VideoPoll};
+use super::video_generation::{self, VideoApi, VideoPoll};
 use crate::host::{AppHandle, Manager};
 use crate::{
     settings::{ModelProvider, ProviderApiFormat},
@@ -585,6 +585,13 @@ pub async fn media_station_reference(
 
 /// Consecutive transient poll failures tolerated before giving up on a video wait.
 const POLL_RETRY_LIMIT: u32 = 6;
+/// Repeats of a creation with an unclear outcome, where the provider makes repeating safe.
+const CREATE_RETRY_LIMIT: u32 = 3;
+/// Wait before the first repeat; it doubles each time.
+const CREATE_RETRY_DELAY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 5000 });
+const VIDEO_TIMEOUT: &str = "等待视频超时；供应商可能仍在生成，可稍后继续获取结果。";
+/// loopling takes two uploads per key at once; one at a time never meets that limit.
+static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn generate(
     job: &MediaJob,
@@ -636,6 +643,18 @@ async fn generate(
     // Asynchronous video API: create once, then poll the task until it ends.
     let api = video_generation::resolve_video_api(provider, &request.model)
         .ok_or("这个模型没有已知的视频接口；目前支持 Grok、MiniMax H3、Seedance 和万相。")?;
+    generate_video(api, job, provider, state, record_task, write_output).await
+}
+
+async fn generate_video(
+    api: VideoApi,
+    job: &MediaJob,
+    provider: &ModelProvider,
+    state: &AppState,
+    record_task: impl FnOnce(&str),
+    write_output: impl Fn(&str, &[u8]) -> Result<(), String>,
+) -> Result<Vec<MediaOutput>, String> {
+    let request = &job.request;
     let keys = provider.request_keys()?;
     let key = keys.first().map(String::as_str).unwrap_or_default();
     let send = |builder: reqwest::RequestBuilder| {
@@ -655,6 +674,24 @@ async fn generate(
         None => {
             let paths: Vec<_> = request.reference_paths.iter().map(PathBuf::from).collect();
             let images = super::image_generation::load_input_images_from_paths(&paths)?;
+            let first_frame = match images.first().map(|image| image.data_url()) {
+                Some(image) if api == VideoApi::Loopling => {
+                    let encoded = image.split_once(',').ok_or("Invalid image")?.1;
+                    let bytes = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
+                    let part = reqwest::multipart::Part::bytes(bytes).file_name("first-frame");
+                    let form = reqwest::multipart::Form::new().part("file", part);
+                    let url = format!("{}/files", provider.base_url.trim().trim_end_matches('/'));
+                    let _one_at_a_time = UPLOAD.lock().await;
+                    let upload = send(state.client_for(provider).post(url))
+                        .timeout(Duration::from_secs(300))
+                        .multipart(form);
+                    let file = read_json(upload.send().await)
+                        .await
+                        .map_err(|e| e.message)?;
+                    Some(file["id"].as_str().ok_or("首帧上传失败。")?.to_string())
+                }
+                image => image,
+            };
             let (url, headers, body) = video_generation::create_request(
                 api,
                 &provider.base_url,
@@ -663,25 +700,62 @@ async fn generate(
                     prompt: &request.prompt,
                     aspect_ratio: &request.aspect_ratio,
                     duration: request.duration,
-                    first_frame: images.first().map(|image| image.data_url()),
+                    first_frame,
                 },
             );
-            let mut builder = state.client_for(provider).post(url);
-            for (name, value) in headers {
-                builder = builder.header(name, value);
-            }
-            // Creation is deliberately not retried: an ambiguous timeout may already have incurred a charge.
-            let created = read_json(send(builder).json(&body).send().await)
-                .await
-                .map_err(|e| e.message)?;
-            let id = video_generation::task_id(api, &created)
-                .ok_or("视频服务没有返回任务编号；请确认供应商地址与模型匹配。")?;
+            let mut repeats = 0;
+            let id = loop {
+                let mut builder = state.client_for(provider).post(url.clone());
+                for (name, value) in &headers {
+                    builder = builder.header(*name, *value);
+                }
+                if api == VideoApi::Loopling {
+                    builder = builder.header("Idempotency-Key", &job.id);
+                }
+                let created = read_json(send(builder).json(&body).send().await)
+                    .await
+                    .and_then(|value| {
+                        video_generation::task_id(api, &value).ok_or_else(|| MediaHttpError {
+                            message: "视频服务没有返回任务编号；请确认供应商地址与模型匹配。"
+                                .into(),
+                            transient: false,
+                            unclear: true,
+                        })
+                    });
+                // Creation is deliberately not retried: an ambiguous timeout may already have incurred
+                // a charge. loopling makes one task per `Idempotency-Key`, so there the same request is
+                // sent again until an answer settles it.
+                match created {
+                    Ok(id) => break id,
+                    Err(error)
+                        if api == VideoApi::Loopling
+                            && repeats < CREATE_RETRY_LIMIT
+                            && (error.unclear || repeats > 0 && error.transient) =>
+                    {
+                        tokio::time::sleep(CREATE_RETRY_DELAY * 2u32.pow(repeats)).await;
+                        repeats += 1;
+                    }
+                    Err(error) if repeats > 0 => {
+                        return Err(format!(
+                            "{}（无法确认任务是否已提交；请先到 https://loopling.ai/developers/usage?lang=zh 查看，再重新生成）",
+                            error.message
+                        ))
+                    }
+                    Err(error) => return Err(error.message),
+                }
+            };
             record_task(&id);
             id
         }
     };
     let poll_url = video_generation::poll_url(api, &provider.base_url, &task_id)?;
-    tokio::time::timeout(Duration::from_secs(900), async {
+    // loopling's own deadline, read on every poll, ends the wait there; long clips outlast 15 minutes.
+    let limit = Duration::from_secs(if api == VideoApi::Loopling {
+        86_400
+    } else {
+        900
+    });
+    tokio::time::timeout(limit, async {
         let mut failures = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -708,6 +782,11 @@ async fn generate(
                 Err(error) => return Err(format!("{}（可稍后继续获取结果）", error.message)),
             };
             match video_generation::parse_poll(api, &value)? {
+                VideoPoll::Pending
+                    if video_generation::past_deadline(&value, chrono::Utc::now()) =>
+                {
+                    return Err(VIDEO_TIMEOUT.into())
+                }
                 VideoPoll::Pending => continue,
                 VideoPoll::Ready(url) => {
                     // Do not attach provider credentials to the returned CDN URL.
@@ -745,7 +824,7 @@ async fn generate(
         }
     })
     .await
-    .map_err(|_| "等待视频超时；供应商可能仍在生成，可稍后继续获取结果。".to_string())?
+    .map_err(|_| VIDEO_TIMEOUT.to_string())?
 }
 
 fn image_preview(bytes: &[u8]) -> Result<String, String> {
@@ -765,6 +844,9 @@ struct MediaHttpError {
     message: String,
     /// Network failures, 408/429 and 5xx: safe to repeat for reads, never for creation.
     transient: bool,
+    /// The request went out and the answer does not say whether a creation was accepted: none
+    /// arrived, or it carries no typed error (`error.type`), or it is a 409 or 500.
+    unclear: bool,
 }
 
 async fn read_json(
@@ -773,11 +855,13 @@ async fn read_json(
     let response = response.map_err(|e| MediaHttpError {
         message: format!("媒体请求失败：{e}"),
         transient: true,
+        unclear: !e.is_connect(),
     })?;
     let status = response.status();
     let text = response.text().await.map_err(|e| MediaHttpError {
         message: format!("读取媒体响应失败：{e}"),
         transient: true,
+        unclear: true,
     })?;
     http_json(status, &text)
 }
@@ -788,17 +872,21 @@ fn http_json(status: reqwest::StatusCode, text: &str) -> Result<Value, MediaHttp
         return value.map_err(|e| MediaHttpError {
             message: format!("Invalid media response: {e}"),
             transient: false,
+            unclear: true,
         });
     }
+    let typed = value
+        .as_ref()
+        .is_ok_and(|v| v.pointer("/error/type").is_some_and(Value::is_string));
     // Gateways often answer errors with HTML or plain text; keep the status and a short excerpt.
-    let detail = value
+    let detail: String = value
         .ok()
         .and_then(|v| {
             v.pointer("/error/message")
                 .or_else(|| v.get("error"))
                 .or_else(|| v.get("message"))
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .map(|message| message.chars().take(500).collect())
         })
         .unwrap_or_else(|| text.trim().chars().take(200).collect());
     Err(MediaHttpError {
@@ -806,6 +894,7 @@ fn http_json(status: reqwest::StatusCode, text: &str) -> Result<Value, MediaHttp
         transient: status.is_server_error()
             || status == reqwest::StatusCode::TOO_MANY_REQUESTS
             || status == reqwest::StatusCode::REQUEST_TIMEOUT,
+        unclear: !typed || matches!(status.as_u16(), 409 | 500),
     })
 }
 
@@ -882,6 +971,168 @@ mod tests {
         assert!(!denied.transient);
         assert!(denied.message.ends_with("bad key"));
         assert!(http_json(StatusCode::OK, r#"{"status":"pending"}"#).is_ok());
+    }
+
+    #[test]
+    fn only_a_typed_refusal_settles_a_creation() {
+        let typed = r#"{"error":{"type":"provider_error","message":"busy"}}"#;
+        for (status, body, unclear) in [
+            (402, typed, false),
+            (429, typed, false),
+            (503, typed, false),
+            (409, typed, true),
+            (500, typed, true),
+            (502, "<html>Bad Gateway</html>", true),
+            (403, r#"{"error":"blocked"}"#, true),
+            (200, "<html>Sign in to the network</html>", true),
+        ] {
+            let status = reqwest::StatusCode::from_u16(status).unwrap();
+            assert_eq!(
+                http_json(status, body).err().unwrap().unclear,
+                unclear,
+                "{status} {body}"
+            );
+        }
+    }
+
+    /// Serves the answers in order, one connection each; `None` hangs up without an answer.
+    /// Returns the requests as text.
+    async fn serve(
+        answers: Vec<Option<(&'static str, Value)>>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", server.local_addr().unwrap());
+        let serving = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for answer in answers {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                let mut buffer = [0; 4096];
+                loop {
+                    let n = socket.read(&mut buffer).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buffer[..n]);
+                    let Some(end) = bytes.windows(4).position(|s| s == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = String::from_utf8_lossy(&bytes[..end])
+                        .to_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                requests.push(String::from_utf8_lossy(&bytes).into_owned());
+                if let Some((status, body)) = answer {
+                    let body = body.to_string();
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                }
+            }
+            requests
+        });
+        (base, serving)
+    }
+
+    /// Runs one loopling job against canned answers: its error, the saved task ID, the requests.
+    async fn run_loopling(
+        job: &MediaJob,
+        answers: Vec<Option<(&'static str, Value)>>,
+    ) -> (String, Option<String>, Vec<String>) {
+        let (base_url, serving) = serve(answers).await;
+        let provider: ModelProvider = serde_json::from_value(
+            json!({"id": "p", "name": "P", "baseUrl": base_url, "apiKeys": ["test-key"]}),
+        )
+        .unwrap();
+        let usage = tempfile::tempdir().unwrap();
+        let state = AppState::new_headless(Default::default(), usage.path().join("usage"));
+        let saved = Mutex::new(None);
+        let error = generate_video(
+            VideoApi::Loopling,
+            job,
+            &provider,
+            &state,
+            |id| *saved.lock().unwrap() = Some(id.to_string()),
+            |_, _| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        (error, saved.into_inner().unwrap(), serving.await.unwrap())
+    }
+
+    const CLIP: &str = "vgen_7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    #[tokio::test]
+    async fn loopling_uploads_the_frame_and_repeats_an_unclear_submit_under_one_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let frame = dir.path().join("holiday.png");
+        image::DynamicImage::new_rgb8(16, 16).save(&frame).unwrap();
+        let mut job = job(MediaStatus::Running);
+        job.provider_task_id = None;
+        job.request.model = "happywan".into();
+        job.request.reference_paths = vec![frame.to_string_lossy().into_owned()];
+        let file = "file_0123456789abcdef0123456789abcdef";
+        let (error, saved, requests) = run_loopling(
+            &job,
+            vec![
+                Some(("201 Created", json!({"id": file, "object": "file", "kind": "image"}))),
+                None,
+                Some((
+                    "500 Internal Server Error",
+                    json!({"error": {"type": "server_error", "code": "internal_error", "message": "Try again."}}),
+                )),
+                Some((
+                    "429 Too Many Requests",
+                    json!({"error": {"type": "rate_limit_error", "code": "rate_limit_exceeded", "message": "Slow down."}}),
+                )),
+                Some((
+                    "202 Accepted",
+                    json!({"id": CLIP, "object": "video.generation", "status": "queued"}),
+                )),
+                Some((
+                    "200 OK",
+                    json!({"id": CLIP, "status": "failed", "error": {"code": "provider_failed", "message": "The render did not finish."}}),
+                )),
+            ],
+        )
+        .await;
+        assert_eq!(error, "The render did not finish.");
+        assert_eq!(saved.as_deref(), Some(CLIP));
+        assert!(requests[0].starts_with("POST /v1/files "));
+        assert!(!requests[0].contains("holiday"));
+        let key = format!("idempotency-key: {}", job.id);
+        for submit in &requests[1..5] {
+            assert!(submit.starts_with("POST /v1/video/generations "));
+            assert!(submit.to_lowercase().contains(&key), "{submit}");
+            assert!(submit.contains(file));
+            assert_eq!(
+                submit.split("\r\n\r\n").nth(1),
+                requests[1].split("\r\n\r\n").nth(1)
+            );
+        }
+        assert!(requests[5].starts_with(&format!("GET /v1/video/generations/{CLIP} ")));
+    }
+
+    #[tokio::test]
+    async fn loopling_submits_once_when_refused_and_says_when_the_outcome_is_unknown() {
+        let mut job = job(MediaStatus::Running);
+        job.provider_task_id = None;
+        let (error, saved, requests) = run_loopling(
+            &job,
+            vec![Some((
+                "402 Payment Required",
+                json!({"error": {"type": "insufficient_ink_error", "code": "insufficient_ink", "message": "Add funds first."}}),
+            ))],
+        )
+        .await;
+        assert!(error.ends_with("Add funds first."), "{error}");
+        assert_eq!((saved, requests.len()), (None, 1));
+
+        let (error, saved, requests) = run_loopling(&job, vec![None; 4]).await;
+        assert!(error.contains("无法确认任务是否已提交"), "{error}");
+        assert_eq!((saved, requests.len()), (None, 4));
     }
 
     #[tokio::test]

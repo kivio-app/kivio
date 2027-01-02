@@ -201,9 +201,9 @@ export function applyProviderDraftIntent(settings: Settings, intent: ProviderDra
       const provider = settings.providers.find((item) => item.id === intent.id)
       if (!provider?.modelOverrides?.[intent.model]) return settings
       const modelOverrides = { ...provider.modelOverrides }
-      const { advertisedDisplayName, advertisedVideoInput, advertisedReasoningEfforts } = modelOverrides[intent.model]
-      if (advertisedDisplayName || advertisedVideoInput != null || advertisedReasoningEfforts) {
-        modelOverrides[intent.model] = { advertisedDisplayName, advertisedVideoInput, advertisedReasoningEfforts }
+      const { advertisedDisplayName, advertisedVideoInput, advertisedVideoGeneration, advertisedReasoningEfforts } = modelOverrides[intent.model]
+      if (advertisedDisplayName || advertisedVideoInput != null || advertisedVideoGeneration != null || advertisedReasoningEfforts) {
+        modelOverrides[intent.model] = { advertisedDisplayName, advertisedVideoInput, advertisedVideoGeneration, advertisedReasoningEfforts }
       } else delete modelOverrides[intent.model]
       return updateProvider(settings, intent.id, { modelOverrides })
     }
