@@ -46,6 +46,25 @@ describe('ConversationLoadingState', () => {
     preview.unmount()
   })
 
+  it('renders connecting, reconnecting, and offline states in the top capsule pill', () => {
+    const connecting = render(<ConversationLoadingState retained status="connecting" />)
+    act(() => { vi.advanceTimersByTime(160) })
+    expect(connecting.getByText('Connecting…')).toBeVisible()
+    connecting.unmount()
+
+    const reconnecting = render(<ConversationLoadingState retained status="reconnecting" />)
+    act(() => { vi.advanceTimersByTime(160) })
+    expect(reconnecting.getByText('Reconnecting…')).toBeVisible()
+    reconnecting.unmount()
+
+    const onReconnect = vi.fn()
+    const offline = render(<ConversationLoadingState retained status="offline" onRetry={onReconnect} />)
+    expect(offline.getByText('Offline')).toBeVisible()
+    fireEvent.click(offline.getByRole('button', { name: 'Reconnect' }))
+    expect(onReconnect).toHaveBeenCalledOnce()
+    offline.unmount()
+  })
+
   it('never covers the list when the load finishes before the delay', () => {
     const { container, unmount } = render(<ConversationLoadingState />)
     unmount()

@@ -1,9 +1,9 @@
-import { environmentReadScope, subscribeReadScope } from '../api/environmentView'
-import { lazy, memo, Profiler, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { environmentReadScope, environmentView, subscribeEnvironmentView, subscribeReadScope } from '../api/environmentView'
+import { lazy, memo, Profiler, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { TriangleAlert, X } from 'lucide-react'
 import { BotDirectHistorySurface, BotDirectHistoryTitlebar } from './bots/BotDirectHistory'
 import { ChatImageViewer } from './ChatImageViewer'
-import { ConversationLoadingState } from './ConversationLoadingState'
+import { ConversationLoadingState, type ConversationSyncPillStatus } from './ConversationLoadingState'
 import { DelegationOrigin, DelegationPendingQuestionsBanner } from './subagents/DelegationConversationStatus'
 import { ChatTitlebarActions } from './ChatTitlebarActions'
 import { getSharedEnvironmentRegistry, openEnvironmentRoute } from '../environment-runtime/public/index'
@@ -196,7 +196,10 @@ export const ChatConversationPane = memo(function ChatConversationPane() {
   const loadingTargetId = awaitingConversation
     ? (transition.targetConversationId ?? getRouteConversationId())
     : null
-  const retry = transition.retryHint && onRetryConversation ? () => onRetryConversation(transition.requestId) : undefined
+  const retry = useMemo(
+    () => (transition.retryHint && onRetryConversation ? () => onRetryConversation(transition.requestId) : undefined),
+    [onRetryConversation, transition.requestId, transition.retryHint],
+  )
   useEffect(() => {
     if (!transition.retryHint || !onRetryConversation) return
     const resume = () => onRetryConversation(transition.requestId)
@@ -209,8 +212,42 @@ export const ChatConversationPane = memo(function ChatConversationPane() {
       window.removeEventListener('online', resume)
     }
   }, [onRetryConversation, transition.requestId, transition.retryHint])
-  const syncStatus = !awaitingConversation && (draftOnlyComposer || retry) && (
-    <ConversationLoadingState lang={lang} retained onRetry={retry} />
+  const envView = useSyncExternalStore(subscribeEnvironmentView, environmentView, environmentView)
+  const registry = getSharedEnvironmentRegistry()
+  const envSnapshot = useSyncExternalStore(
+    useCallback((listener) => registry.subscribe(listener), [registry]),
+    useCallback(() => registry.getSnapshot(), [registry]),
+    useCallback(() => registry.getSnapshot(), [registry]),
+  )
+  const remoteState = !envView.primaryLocal && envView.environmentId
+    ? envSnapshot.states[envView.environmentId]
+    : undefined
+  const remotePhase = remoteState?.phase
+  const remoteAttempt = remoteState?.attempt ?? 0
+  const syncPill = useMemo<{ status: ConversationSyncPillStatus; onRetry?: () => void } | null>(() => {
+    if (awaitingConversation) return null
+    if (retry) return { status: 'paused', onRetry: retry }
+    if (remotePhase === 'offline' || remotePhase === 'blocked') {
+      const targetEnvId = envView.environmentId
+      return {
+        status: 'offline',
+        onRetry: targetEnvId
+          ? () => {
+              registry.retryEnvironment(targetEnvId)
+              if (onRetryConversation) onRetryConversation(transition.requestId)
+            }
+          : undefined,
+      }
+    }
+    if (remotePhase === 'backoff' || (remotePhase === 'connecting' && remoteAttempt > 1)) {
+      return { status: 'reconnecting' }
+    }
+    if (remotePhase === 'connecting') return { status: 'connecting' }
+    if (draftOnlyComposer) return { status: 'syncing' }
+    return null
+  }, [awaitingConversation, draftOnlyComposer, envView.environmentId, onRetryConversation, registry, remoteAttempt, remotePhase, retry, transition.requestId])
+  const syncStatus = syncPill && (
+    <ConversationLoadingState lang={lang} retained status={syncPill.status} onRetry={syncPill.onRetry} />
   )
   const { streaming, streamFrozen } = useStreamCoarse()
   const stopBackgroundWait = useBackgroundTaskWait(streaming || streamFrozen || awaitingConversation ? null : currentConversationId, lang)

@@ -5,17 +5,39 @@ import { StreamDotLogo } from './StreamDotLogo'
 
 /** 目标会话数据迟迟未到时，多久后才盖上 Logo。须明显长于常见读取耗时（实测 4–40ms）。 */
 const DELAYED_LOGO_MS = 400
-/** 命中缓存预览时，后台同步超过该时长才浮出顶部小胶囊，避免本机毫秒级核对闪现。 */
+/** 命中缓存预览或短暂重连时，超过该时长才浮出顶部小胶囊，避免毫秒级核对闪现。 */
 const SYNC_PILL_DELAY_MS = 160
 
+export type ConversationSyncPillStatus =
+  | 'syncing'
+  | 'connecting'
+  | 'reconnecting'
+  | 'offline'
+  | 'paused'
+
+const SYNC_PILL_LABEL: Record<ConversationSyncPillStatus, string> = {
+  syncing: 'Syncing…',
+  connecting: 'Connecting…',
+  reconnecting: 'Reconnecting…',
+  offline: 'Offline',
+  paused: 'Sync paused',
+}
+
 /**
- * 会话切换的加载反馈：
- * - 命中缓存（`retained`）时立刻展示旧快照，仅在顶部居中浮出轻量小胶囊提示后台同步；
- * - 冷打开无缓存时先保留上一会话，超过 400ms 才铺底色和 Logo，避免每次切换闪烁。
+ * 会话切换与远端连接状态反馈：
+ * - 命中缓存或当前对话连接状态变化（`retained`）时保持正文可读，仅在顶部居中浮出轻量小胶囊；
+ * - 首次冷打开无缓存时先保留上一会话，超过 400ms 才铺底色和 Logo，避免每次切换闪烁。
  */
 export const ConversationLoadingState = memo(function ConversationLoadingState({
-  lang = 'zh', retained = false, onRetry,
-}: { lang?: Lang; retained?: boolean; onRetry?: () => void }) {
+  lang = 'zh', retained = false, status, onRetry,
+}: {
+  lang?: Lang
+  retained?: boolean
+  status?: ConversationSyncPillStatus
+  onRetry?: () => void
+}) {
+  const resolvedStatus: ConversationSyncPillStatus = status ?? (onRetry ? 'paused' : 'syncing')
+  const immediate = Boolean(onRetry) || resolvedStatus === 'paused' || resolvedStatus === 'offline'
   const [visible, setVisible] = useState(false)
   const [slow, setSlow] = useState(false)
   useEffect(() => {
@@ -27,28 +49,38 @@ export const ConversationLoadingState = memo(function ConversationLoadingState({
       window.clearTimeout(waiting)
     }
   }, [retained])
-  if (!visible && !onRetry) return null
+  if (!visible && !immediate) return null
   const zh = lang === 'zh'
   const loading = zh ? '正在加载对话' : 'Loading conversation'
   if (retained) {
+    const isPaused = resolvedStatus === 'paused'
+    const isOffline = resolvedStatus === 'offline'
+    const actionLabel = isOffline ? 'Reconnect' : 'Retry'
+    const pillClass = isPaused
+      ? 'chat-sync-pill chat-sync-pill--paused'
+      : isOffline
+        ? 'chat-sync-pill chat-sync-pill--offline'
+        : 'chat-sync-pill'
     return (
       <div className="chat-content-inset chat-sync-pill-anchor" role="status" aria-live="polite">
-        <div className={`chat-sync-pill${onRetry ? ' chat-sync-pill--paused' : ''}`}>
-          {onRetry ? (
+        <div className={`${pillClass}${onRetry ? ' chat-sync-pill--with-action' : ''}`}>
+          {isPaused ? (
             <svg className="chat-sync-pill__error-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.6" />
               <path d="M8 5v3.5M8 11h.01" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
             </svg>
+          ) : isOffline ? (
+            <span className="chat-sync-pill__dot chat-sync-pill__dot--offline" aria-hidden="true" />
           ) : (
             <svg className="chat-sync-pill__arc" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.8" />
               <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
             </svg>
           )}
-          <span className="chat-sync-pill__label">{onRetry ? 'Sync paused' : 'Syncing…'}</span>
+          <span className="chat-sync-pill__label">{SYNC_PILL_LABEL[resolvedStatus]}</span>
           {onRetry && (
             <button type="button" className="chat-sync-pill__retry" onClick={onRetry}>
-              Retry
+              {actionLabel}
             </button>
           )}
         </div>
