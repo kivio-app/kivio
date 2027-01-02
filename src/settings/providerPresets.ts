@@ -181,6 +181,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     apiKeyUrl: 'https://console.aihubmix.com/',
   },
   {
+    name: 'AI API (aiapi.network)',
+    baseUrl: 'https://api.aiapi.network/v1',
+    apiKeyUrl: 'https://aiapi.network/keys',
+  },
+  {
     name: 'Chutes',
     baseUrl: 'https://llm.chutes.ai/v1',
     apiKeyUrl: 'https://www.chutes.ai/docs/getting-started/authentication#api-keys',
