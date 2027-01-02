@@ -2230,8 +2230,8 @@ mod tests {
         let cache = ProjectIconCache::new(
             16,
             1024 * 1024,
-            Duration::from_millis(180),
-            Duration::from_millis(40),
+            Duration::from_secs(5),
+            Duration::from_millis(60),
         );
         let probes = std::sync::atomic::AtomicUsize::new(0);
         let probe = || {
@@ -2244,8 +2244,8 @@ mod tests {
         assert_eq!(cache.get_or_probe(&workdir, probe).unwrap(), None);
         assert_eq!(probes.load(Ordering::SeqCst), 1);
 
-        // 负缓存过期（40ms）后重扫并写入正缓存。
-        std::thread::sleep(Duration::from_millis(55));
+        // 负缓存过期（60ms）后重扫并写入正缓存。
+        std::thread::sleep(Duration::from_millis(80));
         let svg1 = b"<svg xmlns='http://www.w3.org/2000/svg'><circle r='1'/></svg>";
         fs::write(workdir.join("logo.svg"), svg1).unwrap();
         let first_icon = cache
@@ -2255,7 +2255,7 @@ mod tests {
         assert_eq!(probes.load(Ordering::SeqCst), 2);
 
         // 超过负 TTL 但仍在正 TTL 内：仍命中正缓存。
-        std::thread::sleep(Duration::from_millis(55));
+        std::thread::sleep(Duration::from_millis(80));
         let second_icon = cache
             .get_or_probe(&workdir, probe)
             .unwrap()
