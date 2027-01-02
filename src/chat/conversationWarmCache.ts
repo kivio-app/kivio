@@ -39,9 +39,9 @@ function applyReplay(window: Conversation, replay: ChatHistoryReplay): Conversat
   return current.history_source === replay.through.source ? current : { ...current, history_source: replay.through.source }
 }
 
-const IDLE_TTL_MS = 5 * 60_000
+export const WARM_CACHE_IDLE_TTL_MS = 15 * 60_000
 
-const MAX_ENTRIES = 4
+export const WARM_CACHE_MAX_ENTRIES = 16
 const MAX_BYTES = 24 * 1024 * 1024
 
 const retainedBytesCache = new WeakMap<object, number>()
@@ -90,6 +90,7 @@ type RetainedWindow = {
   bytes: number
   timer: ReturnType<typeof setTimeout>
   stillCurrent?: () => boolean
+  stale?: boolean
 }
 
 type ReadWindow = (id: string, anchor?: string) => Promise<Conversation>
@@ -120,9 +121,16 @@ export function createConversationWindowStore() {
     entry.conversation = null
   }
 
+  const touch = (id: string, entry: RetainedWindow) => {
+    clearTimeout(entry.timer)
+    entry.timer = setTimeout(() => forget(id), WARM_CACHE_IDLE_TTL_MS)
+    entries.delete(id)
+    entries.set(id, entry)
+  }
+
   const trim = () => {
     for (const [id, entry] of entries) {
-      if (usedBytes <= MAX_BYTES && entries.size <= MAX_ENTRIES) break
+      if (usedBytes <= MAX_BYTES && entries.size <= WARM_CACHE_MAX_ENTRIES) break
       if (entry !== restoring?.entry) forget(id)
     }
   }
@@ -131,6 +139,29 @@ export function createConversationWindowStore() {
     const key = (id: string) => scope + ':' + id
     return {
       has(id: string) { return entries.has(key(id)) },
+      needsRefresh(id: string) {
+        const entry = entries.get(key(id))
+        if (!entry || !entry.conversation) return false
+        return Boolean(entry.stale || (!entry.bounding && !entry.conversation.history_source))
+      },
+      preview(conversationId: string, display: (conversation: Conversation) => void): boolean {
+        const id = key(conversationId)
+        const entry = entries.get(id)
+        if (!entry?.conversation) return false
+        const selection = { entry }
+        restoring = selection
+        try {
+          touch(id, entry)
+          display(entry.conversation)
+          return true
+        } finally {
+          if (restoring === selection) restoring = undefined
+        }
+      },
+      markStale(conversationId: string) {
+        const entry = entries.get(key(conversationId))
+        if (entry) entry.stale = true
+      },
       remember(conversation: Conversation, anchor?: string, stillCurrent?: () => boolean) {
         const id = key(conversation.id)
         forget(id)
@@ -144,14 +175,14 @@ export function createConversationWindowStore() {
           conversation: fits ? conversation : null,
           bytes: fits ? bytes : 0,
           stillCurrent,
-          timer: setTimeout(() => forget(id), IDLE_TTL_MS),
+          timer: setTimeout(() => forget(id), WARM_CACHE_IDLE_TTL_MS),
         }
         entries.set(id, entry)
         usedBytes += entry.bytes
         trim()
         if (bounded) return
-        entry.bounding = readWindow(conversation.id, anchor).then(window => {
-          if (entries.get(id) !== entry) return
+        const bounding = readWindow(conversation.id, anchor).then(window => {
+          if (entries.get(id) !== entry || entry.bounding !== bounding) return
           const budget = budgetFor(id)
           const bytes = retainedBytes(window, budget)
           if (bytes > budget) {
@@ -164,8 +195,13 @@ export function createConversationWindowStore() {
           entry.bounding = undefined
           trim()
         }, () => {
-          if (entries.get(id) === entry) forget(id)
+          if (entries.get(id) === entry && entry.bounding === bounding) {
+            entry.bounding = undefined
+            if (entry.conversation) entry.stale = true
+            else forget(id)
+          }
         })
+        entry.bounding = bounding
       },
       async get(
         conversationId: string,
@@ -179,13 +215,14 @@ export function createConversationWindowStore() {
         const selection = { entry }
         restoring = selection
         try {
+          touch(id, entry)
           const previewAfterProjection = !entry.conversation
           if (entry.conversation) display(entry.conversation)
           if (entry.bounding) await entry.bounding
           if (previewAfterProjection && entry.conversation) display(entry.conversation)
           if (entries.get(id) !== entry || !entry.conversation) return null
-          const after = entry.conversation.history_source
-            ? { revision: entry.conversation.revision, source: entry.conversation.history_source } : undefined
+          if (entry.stale || !entry.conversation.history_source) return null
+          const after = { revision: entry.conversation.revision, source: entry.conversation.history_source }
           const checkpoint = await resume(conversationId, after)
           if (entries.get(id) !== entry || !entry.conversation) return null
           const base = entry.conversation
@@ -195,8 +232,8 @@ export function createConversationWindowStore() {
           }
           const replay = checkpoint?.historyReplay
           const current = replay && replay.through.revision === checkpoint.conversationRevision ? applyReplay(base, replay) : null
-          if (!current || (entry.stillCurrent && !entry.stillCurrent())) {
-            forget(id)
+          if (!current || entry.stale || (entry.stillCurrent && !entry.stillCurrent())) {
+            entry.stale = true
             return null
           }
           return current
@@ -205,11 +242,41 @@ export function createConversationWindowStore() {
         }
       },
       forget(id: string) { forget(key(id)) },
-      retire(last: Conversation | null) {
+      retire(last: Conversation | null, options?: { stale?: boolean }) {
         for (const [id, entry] of entries) {
-          if (entry.scope === scope && (scope <= 0 || entry.bounding || entry.stillCurrent)) forget(id)
+          if (entry.scope !== scope) continue
+          if (scope <= 0) {
+            forget(id)
+            continue
+          }
+          if (entry.bounding || entry.stillCurrent) {
+            // Strip retired editor closures/promises, keeping the cached snapshot
+            // as an immediate stale preview for the next return to this host.
+            entry.bounding = undefined
+            entry.stillCurrent = undefined
+            if (entry.conversation) entry.stale = true
+            else forget(id)
+          }
         }
-        if (scope > 0 && last?.history_start != null && last.history_source) this.remember(last)
+        if (scope > 0 && last) {
+          const bounded = last.history_start != null && Boolean(last.history_source)
+          const stale = Boolean(options?.stale || !bounded)
+          const id = key(last.id)
+          forget(id)
+          const budget = budgetFor(id)
+          const bytes = retainedBytes(last, budget)
+          if (bytes > budget) return
+          const entry: RetainedWindow = {
+            scope,
+            conversation: last,
+            bytes,
+            stale,
+            timer: setTimeout(() => forget(id), WARM_CACHE_IDLE_TTL_MS),
+          }
+          entries.set(id, entry)
+          usedBytes += bytes
+          trim()
+        }
       },
       clear() {
         for (const [id, entry] of entries) if (entry.scope === scope) forget(id)

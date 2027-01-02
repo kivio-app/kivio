@@ -406,6 +406,7 @@ const backgroundReads = new Set([
   'chat_skills_list', 'chat_mcp_list_tools', 'chat_get_assistants', 'bots_get_snapshot',
   'chat_get_pending_delegation_parents', 'scheduled_tasks_snapshot', 'dock_git_snapshot',
   'dock_git_branches', 'dock_project_repositories', 'get_model_database',
+  'chat_get_context_stats', 'chat_get_conversation_pins', 'chat_detect_external_agents',
 ])
 
 export interface OpenRpcSessionOptions {

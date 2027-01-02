@@ -479,6 +479,7 @@ const ChatEditor = memo(function ChatEditor({
   )
   const [resumingId, setResumingId] = useState<string | null>(null)
   const resumingIdRef = useRef<string | null>(null)
+  const resumingSyncedRef = useRef<string | null>(null)
   const resuming = currentConversation !== null && currentConversation.id === resumingId
   const [conversationRenderRequestId, setConversationRenderRequestId] = useState(0)
   /** 全局搜索跳转目标；MessageList 完成滚动后清空。 */
@@ -876,9 +877,11 @@ const ChatEditor = memo(function ChatEditor({
       return
     }
     const last = currentConversationRef.current
-    const stable = last && last.id !== resumingIdRef.current && !popoutOwner.owns(last.id)
-      && !executionOwner.snapshot(last.id).inFlight
-    warmConversationCache.retire(stable ? last : null)
+    const retainable = last && last.id !== resumingIdRef.current && !popoutOwner.owns(last.id)
+    warmConversationCache.retire(
+      retainable ? last : null,
+      retainable ? { stale: executionOwner.snapshot(last.id).inFlight } : undefined,
+    )
   }, [view, readScope, warmConversationCache, executionOwner, popoutOwner])
 
   const rememberDisplayedConversation = useCallback(() => {
@@ -900,6 +903,7 @@ const ChatEditor = memo(function ChatEditor({
     if (currentConversationRef.current?.id !== conversationId) rememberDisplayedConversation()
     invalidateConversationTransition()
     resumingIdRef.current = null
+    resumingSyncedRef.current = null
     setResumingId(null)
     currentConversationIdRef.current = conversationId
     const current = currentConversationRef.current
@@ -982,6 +986,7 @@ const ChatEditor = memo(function ChatEditor({
   // Background execution remains owned by executionOwner and is not cancelled here.
   const clearDisplayedConversation = useCallback(() => {
     resumingIdRef.current = null
+    resumingSyncedRef.current = null
     setResumingId(null)
     currentConversationIdRef.current = null
     setImageViewer(null)
@@ -1179,11 +1184,17 @@ const ChatEditor = memo(function ChatEditor({
       if (anchorMessageId) return chatApi.getConversationWindow(conversationId, anchorMessageId, { markViewed: true })
       if (!warmConversationCache.has(conversationId)) return readDisplayWindow(conversationId)
       const lease = captureConversationNavigation()
+      if (warmConversationCache.needsRefresh(conversationId)) {
+        resumingSyncedRef.current = null
+        warmConversationCache.preview(conversationId, preview)
+        return readDisplayWindow(conversationId)
+      }
+      resumingSyncedRef.current = conversationId
       const cached = await warmConversationCache.get(conversationId, chatApi.syncConversation, preview)
       if (!isCurrentConversationNavigation(lease)) throw new Error('Conversation selection changed')
       if (cached) {
         if (cached.revision >= knownChatConversationRevision(conversationId)) return cached
-        warmConversationCache.forget(conversationId)
+        warmConversationCache.markStale(conversationId)
       }
       return readDisplayWindow(conversationId)
     },
@@ -1270,10 +1281,15 @@ const ChatEditor = memo(function ChatEditor({
       if (currentConversationRef.current?.id !== conversation.id) rememberDisplayedConversation()
       const replacingRetained = !retained && resumingIdRef.current === conversation.id
       if (replacingRetained && currentConversationRef.current?.title !== conversation.title) refreshSidebar()
-      if (!retained) warmConversationCache.forget(conversation.id)
+      if (!retained) {
+        warmConversationCache.forget(conversation.id)
+        resumingSyncedRef.current = null
+      }
       resumingIdRef.current = retained ? conversation.id : null
       // The external preview store and React history must commit to the same conversation.
-      flushSync(() => {
+      // Retained previews may fire synchronously during useLayoutEffect on cross-device mount,
+      // where flushSync triggers a React lifecycle warning; plain state updates commit in the same paint.
+      const commit = () => {
         setResumingId(resumingIdRef.current)
         currentConversationIdRef.current = conversation.id
         applyConversation(conversation, replacingRetained)
@@ -1284,7 +1300,9 @@ const ChatEditor = memo(function ChatEditor({
           setMessageFocus(focusMessageId ? { messageId: focusMessageId, reasoning: focusReasoning } : null)
         }
         else setStreamCoarse({ cancelling: false })
-      })
+      }
+      if (retained) commit()
+      else flushSync(commit)
     },
     resetConversation: () => {
       rememberDisplayedConversation()
@@ -1735,8 +1753,9 @@ const ChatEditor = memo(function ChatEditor({
     // 已弹出的会话:主窗只渲染占位卡、不渲染消息,run 边沿事件足够;
     // sync 会把该会话的运行快照(可能数百 KB)白拉到主窗协议状态里。
     if (conversationOccupied) return
-    // Retained windows already started a replay when navigation displayed them.
-    if (resumingIdRef.current === conversationId) return
+    // Non-stale retained windows already started a replay with their cursor.
+    // Stale retained previews still need live stream sync in parallel with window refresh.
+    if (resumingSyncedRef.current === conversationId) return
     void chatApi.syncConversation(conversationId).catch((error) => {
       console.error('Failed to synchronize chat protocol state:', error)
     })
@@ -2784,7 +2803,7 @@ const ChatEditor = memo(function ChatEditor({
         }
       }
       if (conversation?.triage?.unread) {
-        warmConversationCache.forget(id)
+        warmConversationCache.markStale(id)
       }
       markConversationRead(id)
       void handleSelectConversation(id, {

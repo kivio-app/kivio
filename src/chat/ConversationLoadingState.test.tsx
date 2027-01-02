@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationLoadingState } from './ConversationLoadingState'
 
@@ -27,11 +27,23 @@ describe('ConversationLoadingState', () => {
     expect(hint).toHaveClass('absolute')
     cold.unmount()
     const preview = render(<ConversationLoadingState retained />)
-    act(() => { vi.advanceTimersByTime(2000) })
+    act(() => { vi.advanceTimersByTime(159) })
+    expect(preview.container.querySelector('.chat-sync-pill')).toBeNull()
+    act(() => { vi.advanceTimersByTime(1) })
     expect(preview.container.querySelector('.chat-conversation-loading')).toBeNull()
-    expect(preview.getByText('正在同步对话，可先编辑草稿')).toBeVisible()
+    expect(preview.container.querySelector('.chat-sync-pill__arc')).not.toBeNull()
+    expect(preview.getByText('Syncing…')).toBeVisible()
     preview.unmount()
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('shows the paused sync pill immediately when retry is offered', () => {
+    const onRetry = vi.fn()
+    const preview = render(<ConversationLoadingState retained onRetry={onRetry} />)
+    expect(preview.getByText('Sync paused')).toBeVisible()
+    fireEvent.click(preview.getByRole('button', { name: 'Retry' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+    preview.unmount()
   })
 
   it('never covers the list when the load finishes before the delay', () => {

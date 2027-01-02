@@ -5,10 +5,13 @@ import { StreamDotLogo } from './StreamDotLogo'
 
 /** 目标会话数据迟迟未到时，多久后才盖上 Logo。须明显长于常见读取耗时（实测 4–40ms）。 */
 const DELAYED_LOGO_MS = 400
+/** 命中缓存预览时，后台同步超过该时长才浮出顶部小胶囊，避免本机毫秒级核对闪现。 */
+const SYNC_PILL_DELAY_MS = 160
 
 /**
- * 会话切换的慢加载反馈。列表跨会话复用，读取期间继续显示上一会话；只有读取超过
- * 400ms 才铺底色和 Logo，避免每次切换都「刷新一下」，又不让慢读取看起来像卡死。
+ * 会话切换的加载反馈：
+ * - 命中缓存（`retained`）时立刻展示旧快照，仅在顶部居中浮出轻量小胶囊提示后台同步；
+ * - 冷打开无缓存时先保留上一会话，超过 400ms 才铺底色和 Logo，避免每次切换闪烁。
  */
 export const ConversationLoadingState = memo(function ConversationLoadingState({
   lang = 'zh', retained = false, onRetry,
@@ -16,7 +19,8 @@ export const ConversationLoadingState = memo(function ConversationLoadingState({
   const [visible, setVisible] = useState(false)
   const [slow, setSlow] = useState(false)
   useEffect(() => {
-    const timer = window.setTimeout(() => setVisible(true), DELAYED_LOGO_MS)
+    const delay = retained ? SYNC_PILL_DELAY_MS : DELAYED_LOGO_MS
+    const timer = window.setTimeout(() => setVisible(true), delay)
     const waiting = !retained ? window.setTimeout(() => setSlow(true), 2000) : undefined
     return () => {
       window.clearTimeout(timer)
@@ -26,18 +30,32 @@ export const ConversationLoadingState = memo(function ConversationLoadingState({
   if (!visible && !onRetry) return null
   const zh = lang === 'zh'
   const loading = zh ? '正在加载对话' : 'Loading conversation'
-  const retry = onRetry && <Button size="sm" onClick={onRetry}>{zh ? '重试' : 'Retry'}</Button>
   if (retained) {
-    const syncText = onRetry
-      ? (zh ? '同步中断，可继续编辑草稿' : 'Sync interrupted. You can keep editing your draft.')
-      : (zh ? '正在同步对话，可先编辑草稿' : 'Syncing conversation. You can edit your draft.')
     return (
-      <div role="status" className="chat-content-inset flex min-h-9 min-w-0 shrink-0 items-center justify-center gap-2 border-t border-[var(--theme-surface-border)] bg-[var(--theme-surface)]/95 px-4 py-1 text-xs text-muted-foreground backdrop-blur-sm">
-        <span className="min-w-0 truncate whitespace-nowrap" title={syncText}>{syncText}</span>
-        {retry && <span className="shrink-0">{retry}</span>}
+      <div className="chat-content-inset chat-sync-pill-anchor" role="status" aria-live="polite">
+        <div className={`chat-sync-pill${onRetry ? ' chat-sync-pill--paused' : ''}`}>
+          {onRetry ? (
+            <svg className="chat-sync-pill__error-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M8 5v3.5M8 11h.01" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          ) : (
+            <svg className="chat-sync-pill__arc" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.8" />
+              <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+          )}
+          <span className="chat-sync-pill__label">{onRetry ? 'Sync paused' : 'Syncing…'}</span>
+          {onRetry && (
+            <button type="button" className="chat-sync-pill__retry" onClick={onRetry}>
+              Retry
+            </button>
+          )}
+        </div>
       </div>
     )
   }
+  const retry = onRetry && <Button size="sm" onClick={onRetry}>{zh ? '重试' : 'Retry'}</Button>
   return (
     <div
       className="chat-content-inset chat-conversation-loading absolute inset-0 z-30 flex flex-col items-center justify-center"

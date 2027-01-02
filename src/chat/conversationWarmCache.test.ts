@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createConversationWarmCache, createConversationWindowStore } from './conversationWarmCache'
+import {
+  createConversationWarmCache,
+  createConversationWindowStore,
+  WARM_CACHE_IDLE_TTL_MS,
+  WARM_CACHE_MAX_ENTRIES,
+} from './conversationWarmCache'
 import type { ChatHistoryCursor } from '../generated/chatProtocol'
 import type { Conversation } from './types'
 
@@ -14,7 +19,7 @@ const replayCurrent = async (_id: string, after?: ChatHistoryCursor) => ({
 
 afterEach(() => vi.useRealTimers())
 
-it('evicts older windows above four entries and expires the remainder after five idle minutes', async () => {
+it('evicts older windows above the entry cap and expires the remainder after the idle TTL', async () => {
   vi.useFakeTimers()
   const cache = createConversationWarmCache(async id => windowFor(id))
   const ids = Array.from({ length: 40 }, (_, i) => String(i))
@@ -23,11 +28,13 @@ it('evicts older windows above four entries and expires the remainder after five
   const resume = vi.fn(replayCurrent)
   const display = vi.fn()
   const results = await Promise.all(ids.map(id => cache.get(id, resume, display)))
-  expect(results.flatMap(window => window ? [window.id] : [])).toEqual(['36', '37', '38', '39'])
-  vi.advanceTimersByTime(240_000)
+  const kept = ids.slice(-WARM_CACHE_MAX_ENTRIES)
+  expect(results.flatMap(window => window ? [window.id] : [])).toEqual(kept)
+  // Accessing refreshed the LRU timers; advancing the full idle TTL expires them.
+  vi.advanceTimersByTime(WARM_CACHE_IDLE_TTL_MS)
   expect(await cache.get('39', resume, display)).toBeNull()
-  expect(display).toHaveBeenCalledTimes(4)
-  expect(resume).toHaveBeenCalledTimes(4)
+  expect(display).toHaveBeenCalledTimes(WARM_CACHE_MAX_ENTRIES)
+  expect(resume).toHaveBeenCalledTimes(WARM_CACHE_MAX_ENTRIES)
   expect(vi.getTimerCount()).toBe(0)
 })
 
@@ -48,20 +55,20 @@ it('shows a completed send immediately and retains only its bounded window after
 })
 
 it.each([
-  { limit: 'entry count', length: 0, kept: 'E' },
-  { limit: 'byte budget', length: 7 * 1024 * 1024, kept: 'B' },
-])('protects the selected window when parking another reaches the $limit', async ({ length, kept }) => {
+  { limit: 'entry count', length: 0, fill: WARM_CACHE_MAX_ENTRIES - 1, kept: 'OUT' },
+  { limit: 'byte budget', length: 7 * 1024 * 1024, fill: 3, kept: 'B1' },
+])('protects the selected window when parking another reaches the $limit', async ({ length, fill, kept }) => {
   const cache = createConversationWarmCache(async id => windowFor(id))
   const window = (id: string): Conversation => ({ ...windowFor(id), messages: [
     { id: 'reply', role: 'assistant', content: 'x'.repeat(length), timestamp: 1 },
   ] })
   cache.remember(window('A'))
-  for (const id of ['B', 'C', 'D']) cache.remember(windowFor(id))
-  const outgoing = window('E')
+  for (let i = 1; i <= fill; i++) cache.remember(windowFor(`B${i}`))
+  const outgoing = window('OUT')
   const restored = await cache.get('A', replayCurrent, () => cache.remember(outgoing))
   expect(restored?.id).toBe('A')
-  const parked = await cache.get('E', replayCurrent, () => {})
-  const oldestIdle = await cache.get('B', replayCurrent, () => {})
+  const parked = await cache.get('OUT', replayCurrent, () => {})
+  const oldestIdle = await cache.get('B1', replayCurrent, () => {})
   expect([parked?.id, oldestIdle?.id].filter(Boolean)).toEqual([kept])
   cache.clear()
 })
@@ -131,7 +138,7 @@ it('bounds the combined payload including nested tool arguments and rejects a si
   cache.clear()
 })
 
-it('restores only a bounded, settled window from the same live session', async () => {
+it('keeps retired running and unbounded snapshots as stale previews without invoking the retired reader', async () => {
   const windows = createConversationWindowStore()
   const read = vi.fn(async (id: string) => windowFor(id))
   const mac = windows.forEditor(1, read)
@@ -139,18 +146,39 @@ it('restores only a bounded, settled window from the same live session', async (
   const display = vi.fn()
   mac.retire(windowFor('same-id'))
   expect(await win.get('same-id', replayCurrent, display)).toBeNull()
+  expect(display).not.toHaveBeenCalled()
   win.remember(windowFor('running'), undefined, () => true)
   win.retire({ ...windowFor('full'), history_start: undefined })
   expect(read).not.toHaveBeenCalled()
+  expect(win.needsRefresh('running')).toBe(true)
+  expect(win.needsRefresh('full')).toBe(true)
   expect(await win.get('running', replayCurrent, display)).toBeNull()
   expect(await win.get('full', replayCurrent, display)).toBeNull()
-  expect(display).not.toHaveBeenCalled()
+  // Stale previews render immediately, while get() returns null so the caller fetches fresh state.
+  expect(display.mock.calls.map(([conv]) => conv.id)).toEqual(['running', 'full'])
+  display.mockClear()
   const resume = vi.fn(replayCurrent)
   const result = windows.forEditor(1, read).get('same-id', resume, display)
   expect(display).toHaveBeenCalledWith(windowFor('same-id'))
   expect((await result)?.id).toBe('same-id')
   expect(resume).toHaveBeenCalledWith('same-id', { source: 'first', revision: 1 })
   windows.clear()
+})
+
+it('preserves stale previews on markStale and refreshes LRU order on access', () => {
+  vi.useFakeTimers()
+  const cache = createConversationWarmCache(async id => windowFor(id))
+  for (let i = 0; i < WARM_CACHE_MAX_ENTRIES; i++) cache.remember(windowFor(`c${i}`))
+  cache.markStale('c0')
+  expect(cache.needsRefresh('c0')).toBe(true)
+  const shown = vi.fn()
+  expect(cache.preview('c0', shown)).toBe(true)
+  expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: 'c0' }))
+  // c0 was touched, so adding one more evicts c1 rather than c0.
+  cache.remember(windowFor('newest'))
+  expect(cache.has('c0')).toBe(true)
+  expect(cache.has('c1')).toBe(false)
+  cache.clear()
 })
 
 it('reserves the selected device’s bytes when parking a different host with the same id', async () => {
@@ -167,7 +195,7 @@ it('reserves the selected device’s bytes when parking a different host with th
   windows.clear()
 })
 
-it('shares four slots across 100 changes of editor and releases all timers', async () => {
+it('shares the entry budget across 100 changes of editor and releases all timers', async () => {
   vi.useFakeTimers()
   const windows = createConversationWindowStore()
   const read = vi.fn(async (id: string) => windowFor(id))
@@ -175,14 +203,16 @@ it('shares four slots across 100 changes of editor and releases all timers', asy
     const scope = 1 + index % 2
     const editor = windows.forEditor(scope, read)
     editor.retire(windowFor(String(index)))
-    expect(vi.getTimerCount()).toBeLessThanOrEqual(4)
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(WARM_CACHE_MAX_ENTRIES)
   }
   const shown = vi.fn()
   for (let index = 0; index < 100; index++) {
     const editor = windows.forEditor(1 + index % 2, read)
     await editor.get(String(index), replayCurrent, shown)
   }
-  expect(shown.mock.calls.map(([window]) => window.id)).toEqual(['96', '97', '98', '99'])
+  expect(shown.mock.calls.map(([window]) => window.id)).toEqual(
+    Array.from({ length: WARM_CACHE_MAX_ENTRIES }, (_, i) => String(100 - WARM_CACHE_MAX_ENTRIES + i)),
+  )
   expect(read).not.toHaveBeenCalled()
   windows.clear()
   expect(vi.getTimerCount()).toBe(0)

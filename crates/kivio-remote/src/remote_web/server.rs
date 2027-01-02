@@ -1441,6 +1441,32 @@ async fn execute_rpc_with_receipts(
     receipts::dispatch(state, session, request, lookup).await
 }
 
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|entry| {
+            let mut parts = entry.split(';');
+            let Some(coding) = parts.next().map(str::trim) else {
+                return false;
+            };
+            if !coding.eq_ignore_ascii_case("gzip") {
+                return false;
+            }
+            for param in parts {
+                let Some((k, v)) = param.split_once('=') else {
+                    continue;
+                };
+                if k.trim().eq_ignore_ascii_case("q") {
+                    return v.trim().parse::<f32>().is_ok_and(|q| q > 0.0);
+                }
+            }
+            true
+        })
+}
+
 async fn rpc(
     State(state): State<Arc<ServerState>>,
     UnifiedAuth(session): UnifiedAuth,
@@ -1469,14 +1495,11 @@ async fn rpc(
         request.cmd.as_str(),
         "get_model_database"
             | "chat_get_conversation_window"
+            | "chat_get_conversation_page"
             | "chat_get_conversations"
+            | "chat_sync_state"
             | "mobile_catalog"
-    ) && headers
-        .get_all(header::ACCEPT_ENCODING)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|coding| coding.trim().eq_ignore_ascii_case("gzip"));
+    ) && accepts_gzip(&headers);
 
     let (body, seq, deduplicated) = execute_rpc_with_receipts(
         &state,
@@ -1489,7 +1512,7 @@ async fn rpc(
     .await?;
 
     let mut resp = match body {
-        RpcBody::Json(json) if gzip && json.len() >= 32 * 1024 => {
+        RpcBody::Json(json) if gzip && json.len() >= 8 * 1024 => {
             let bytes = tokio::task::spawn_blocking(move || {
                 use std::io::Write;
                 let mut gzip =
@@ -5359,5 +5382,27 @@ mod tests {
         assert!(proxy_mgr.disconnect(&proxy.proxy_id).await);
         assert!(proxy_mgr.disconnect(&bad_proxy.proxy_id).await);
         let _ = gateway.stop().await;
+    }
+
+    #[test]
+    fn accepts_gzip_respects_quality_values() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, gzip;q=0.8"),
+        );
+        assert!(accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0, br"),
+        );
+        assert!(!accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("deflate, br"),
+        );
+        assert!(!accepts_gzip(&h));
     }
 }

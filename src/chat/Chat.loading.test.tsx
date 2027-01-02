@@ -719,3 +719,108 @@ it('keeps the model bar and bottom composer visible while scoping the loading ov
     view.unmount()
   }
 })
+
+it('shows cached preview immediately and syncs in parallel when returning across devices to a running thread among 5 active chats', async () => {
+  const { windowReads } = mockConversationPair()
+  vi.spyOn(chatModule, 'chatApiFor').mockReturnValue(chatApi)
+  let streamEvent!: (payload: ChatStreamPayload) => void
+  vi.spyOn(api, 'onChatStream').mockImplementation(async handler => { streamEvent = handler; return () => {} })
+
+  const all: Conversation[] = ['d1-c1', 'd2-c2', 'd3-c3', 'd3-c4', 'd3-c5'].map(id => ({
+    id, revision: 1, title: id, provider_id: '', model: '', created_at: 1, updated_at: 1,
+    history_start: 0, history_source: 's1', history_total: 1,
+    messages: [{ id: `${id}-q`, role: 'user', content: `${id} cached body`, timestamp: 1 }],
+  }))
+  vi.mocked(chatApi.getConversations).mockResolvedValue(all.map(({ id }) => ({
+    id, title: id, preview: '', provider_id: '', model: '', message_count: 1, created_at: 1, updated_at: 1,
+  })))
+  windowReads.mockImplementation(async id => all.find(c => c.id === id)!)
+
+  const sessions = { d1: {}, d2: {}, d3: {} }
+  const selectDeviceChat = (host: 'd1' | 'd2' | 'd3', id: string) => {
+    window.history.replaceState(null, '', '#chat/' + id)
+    selectEnvironmentView(host, host === 'd1', sessions[host])
+  }
+
+  selectDeviceChat('d2', 'd2-c2')
+  const view = render(<Chat onSettingsChange={() => {}} />)
+  try {
+    await act(async () => { await vi.dynamicImportSettled() })
+    await screen.findByText('d2-c2 cached body')
+    // Mark d2-c2 as actively running before switching away across devices.
+    await act(async () => {
+      streamEvent({
+        protocolVersion: CHAT_PROTOCOL_VERSION, scope: 'run', conversationId: 'd2-c2',
+        runId: 'run-d2', messageId: 'd2-c2-live', seq: 1, baseRevision: 1,
+        type: 'run_started', recovery: null,
+      })
+    })
+    // Visit all other 4 frequent chats across d1 and d3 (5 total conversations).
+    act(() => selectDeviceChat('d1', 'd1-c1'))
+    await screen.findByText('d1-c1 cached body')
+    act(() => selectDeviceChat('d3', 'd3-c3'))
+    await screen.findByText('d3-c3 cached body')
+    fireEvent.click(await screen.findByRole('button', { name: 'd3-c4' }))
+    await screen.findByText('d3-c4 cached body')
+    fireEvent.click(await screen.findByRole('button', { name: 'd3-c5' }))
+    await screen.findByText('d3-c5 cached body')
+
+    // Return to d2-c2 with a slow remote refresh: cached body must render immediately
+    // with no cold loading overlay, and live sync starts in parallel with window refresh.
+    let finishWindow!: (conv: Conversation) => void
+    windowReads.mockClear().mockImplementationOnce(() => new Promise(resolve => { finishWindow = resolve }))
+    const syncSpy = vi.mocked(chatApi.syncConversation).mockClear()
+    act(() => selectDeviceChat('d2', 'd2-c2'))
+    expect(await screen.findByText('d2-c2 cached body')).toBeVisible()
+    expect(view.container.querySelector('.chat-conversation-loading')).toBeNull()
+    await waitFor(() => expect(syncSpy).toHaveBeenCalledWith('d2-c2'))
+    expect(windowReads).toHaveBeenCalledOnce()
+
+    const refreshed: Conversation = {
+      ...all[1], revision: 2, history_source: 's2',
+      messages: [...all[1].messages, { id: 'd2-c2-a', role: 'assistant', content: 'd2-c2 latest reply', timestamp: 2 }],
+    }
+    await act(async () => finishWindow(refreshed))
+    expect(await screen.findByText('d2-c2 latest reply')).toBeVisible()
+  } finally {
+    view.unmount()
+    selectEnvironmentView('', true)
+  }
+})
+
+it('keeps cached preview when a same-device sibling receives background updates or unread marks', async () => {
+  const { conversations, windowReads } = mockConversationPair()
+  let updatedEvent!: (payload: { conversationId: string; revision: number; archived: boolean }) => void
+  vi.spyOn(api, 'onChatConversationUpdated').mockImplementation(async handler => {
+    updatedEvent = handler
+    return () => {}
+  })
+  window.history.replaceState(null, '', '#chat/switch-a')
+  const view = render(<Chat onSettingsChange={() => {}} />)
+  try {
+    await act(async () => { await vi.dynamicImportSettled() })
+    await screen.findByText('switch-a question')
+    fireEvent.click(await screen.findByRole('button', { name: 'switch-b' }))
+    await screen.findByText('switch-b question')
+
+    // Background update arrives for switch-a while user is on switch-b.
+    await act(async () => updatedEvent({ conversationId: 'switch-a', revision: 2, archived: false }))
+
+    let finishRefresh!: (conv: Conversation) => void
+    windowReads.mockClear().mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve }))
+    fireEvent.click(await screen.findByRole('button', { name: 'switch-a' }))
+
+    // Cached body appears immediately without waiting for the network round-trip.
+    expect(await screen.findByText('switch-a question')).toBeVisible()
+    expect(view.container.querySelector('.chat-conversation-loading')).toBeNull()
+    expect(windowReads).toHaveBeenCalledOnce()
+
+    await act(async () => finishRefresh({
+      ...conversations[0], revision: 2, history_source: '2',
+      messages: [...conversations[0].messages, { id: 'a-new', role: 'assistant', content: 'switch-a fresh answer', timestamp: 2 }],
+    }))
+    expect(await screen.findByText('switch-a fresh answer')).toBeVisible()
+  } finally {
+    view.unmount()
+  }
+})

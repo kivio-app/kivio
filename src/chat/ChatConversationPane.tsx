@@ -273,7 +273,8 @@ export const ChatConversationPane = memo(function ChatConversationPane() {
           }}
         />
         {showEmptyHero && !awaitingConversation ? (
-          <div data-momo-region className="chat-content-inset chat-empty-hero custom-scrollbar flex flex-1 flex-col items-center px-6 pb-10">
+          <div data-momo-region className="chat-content-inset chat-empty-hero custom-scrollbar relative flex flex-1 flex-col items-center px-6 pb-10">
+            {syncStatus}
             <div className="chat-empty-hero-stack relative z-10 w-full max-w-4xl">
               <EmptyHeroHeading
                 externalAgentId={externalAgentId}
@@ -289,7 +290,6 @@ export const ChatConversationPane = memo(function ChatConversationPane() {
                 style={heroComposerEntered ? undefined : { ['--chat-motion-delay' as string]: '120ms' }}
                 onAnimationEnd={() => setHeroComposerEntered(true)}
               >
-                {syncStatus}
                 <ConnectedHeroComposer />
               </div>
             </div>
@@ -352,6 +352,7 @@ export const ChatConversationPane = memo(function ChatConversationPane() {
                 )}
               </div>
               {awaitingConversation && <ConversationLoadingState lang={lang} onRetry={retry} />}
+              {!awaitingConversation && syncStatus}
               {!awaitingConversation && (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 [&>*]:pointer-events-auto">
                   <DelegationPendingQuestionsBanner
@@ -359,7 +360,6 @@ export const ChatConversationPane = memo(function ChatConversationPane() {
                     lang={lang}
                     onOpenConversation={onOpenConversation}
                   />
-                  {syncStatus}
                 </div>
               )}
             </div>

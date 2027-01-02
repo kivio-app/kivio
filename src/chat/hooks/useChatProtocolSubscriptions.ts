@@ -264,7 +264,7 @@ export function useChatProtocolSubscriptions({
   useTauriEvent(
     api.onChatConversationUpdated ?? (() => Promise.resolve(() => {})),
     ({ conversationId, revision }) => {
-      warmConversationCache.forget(conversationId)
+      warmConversationCache.markStale(conversationId)
       if (
         conversationId !== currentConversationIdRef.current
         || popoutOwner.owns(conversationId)
