@@ -262,6 +262,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     apiKeyUrl: 'https://novita.ai/settings/key-management',
   },
   {
+    name: 'QuickSilver Pro',
+    baseUrl: 'https://api.quicksilverpro.io/v1',
+    apiKeyUrl: 'https://quicksilverpro.io/dashboard/',
+  },
+  {
     name: 'Ollama',
     baseUrl: 'https://ollama.com/v1',
     apiKeyUrl: 'https://ollama.com/settings/keys',
