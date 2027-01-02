@@ -112,6 +112,40 @@ test('selects an advertised Antigravity command and opens the subagent roster fr
   await expect(hint).toHaveCount(0)
 })
 
+test('sends on the first click after changing the reasoning effort', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('kivio-chat-dev-conversations', JSON.stringify([{
+      id: 'effort', title: 'Antigravity effort', created_at: 1, updated_at: 1, revision: 1,
+      provider_id: '', model: '', messages: [],
+      agent_runtime: { kind: 'external', externalAgentId: 'antigravity', externalModel: 'gemini-4-carbon', externalReasoning: 'low' },
+    }]))
+  })
+  await page.goto('/#chat')
+  await page.evaluate(async () => {
+    const { chatApi } = await import('/src/chat/api.ts')
+    chatApi.detectExternalAgentModels = async () => ({
+      models: [{ id: 'gemini-4-carbon', label: 'Gemini Carbon' }], source: 'probed',
+      reasoningOptions: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
+    })
+  })
+  await page.getByRole('button', { name: 'Antigravity effort', exact: true }).click()
+  const prompt = '用刚选的强度回答'
+  await page.locator('[data-chat-composer]').getByRole('textbox').fill(prompt)
+  const picker = page.locator('.kv-agent-picker > button')
+  await expect(picker).toContainText('Low')
+  await picker.click()
+  await page.getByRole('menuitemradio', { name: 'High' }).click()
+  await expect(picker).toContainText('High')
+  await expect(picker).toHaveAttribute('aria-expanded', 'true')
+
+  const send = page.getByRole('button', { name: '发送', exact: true })
+  await expect(send).toBeEnabled()
+  const box = await send.boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await expect(picker).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('.chat-user-message-text')).toHaveText([prompt])
+})
+
 test('keeps the effort fill and knob on the previewed step while dragging in either direction', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('kivio.chat.lastAgentRuntime', JSON.stringify({ kind: 'external', externalAgentId: 'codex' }))

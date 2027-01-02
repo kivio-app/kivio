@@ -199,6 +199,11 @@ function AgentModelPickerBase({
   useLayoutEffect(() => {
     const trigger = triggerRef.current
     if (!open || !trigger) return
+    // 不用全屏遮罩，让面板外的按钮（如发送）也能收到这次点击。
+    const closeOutside = (event: PointerEvent) => {
+      const target = event.target
+      if (target instanceof Node && !trigger.contains(target) && !menuRef.current?.contains(target)) close()
+    }
     const update = () => setPosition((prev) => {
       if (!prev) return prev
       const next = pickerPosition(trigger)
@@ -210,12 +215,14 @@ function AgentModelPickerBase({
     observer.observe(trigger)
     const pane = trigger.closest('.chat-main-pane, .chat-titlebar-strip-content')
     if (pane) observer.observe(pane)
+    document.addEventListener('pointerdown', closeOutside, true)
     window.addEventListener('resize', update)
     return () => {
       observer.disconnect()
+      document.removeEventListener('pointerdown', closeOutside, true)
       window.removeEventListener('resize', update)
     }
-  }, [open])
+  }, [open, close])
 
   const usesExternal = agentRuntime.kind === 'external' && !!agentRuntime.externalAgentId
   const usesChat = agentRuntime.kind === 'chat'
@@ -450,7 +457,6 @@ function AgentModelPickerBase({
           const showDeviceFooter = Boolean(deviceEnvironmentId || deviceLabel)
           return (
             <>
-              <div className="fixed inset-0 z-[1000]" onClick={close} aria-hidden />
               <div
                 ref={menuRef}
                 role="dialog"
