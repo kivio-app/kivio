@@ -188,13 +188,6 @@ pub(super) fn append_agent_todo_tools(tools: &mut Vec<ChatToolDefinition>) {
     crate::chat::todo::append_tool_definitions(tools);
 }
 
-pub(super) fn append_goal_tools(
-    tools: &mut Vec<ChatToolDefinition>,
-    goal: Option<&crate::chat::types::GoalState>,
-) -> bool {
-    crate::chat::goal::append_tool_definitions(tools, goal)
-}
-
 /// Discovery can change MCP tools mid-conversation; preserve the other tools' cache prefix.
 pub(crate) fn move_mcp_tools_to_end(tools: &mut [ChatToolDefinition]) {
     tools.sort_by_key(|tool| tool.source == "mcp");

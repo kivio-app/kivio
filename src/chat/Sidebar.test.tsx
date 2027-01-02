@@ -1687,6 +1687,253 @@ describe('Sidebar view choice', () => {
     expect(write).toHaveBeenCalledWith(project1.name)
   })
 
+  it('does not jump an opened older conversation, drop forked grouping, revert stale cache, or flash hidden projects across device switches', async () => {
+    const { props } = setup()
+    const localSession = {}
+    const studioSession = {}
+    const hosts = ['Local', 'Studio'].map(label => ({
+      target: { kind: 'KivioLink' as const, environmentId: label, label }, enabled: true, profile: null,
+    }))
+    const runtime = { ...getSharedEnvironmentRegistry().getSnapshot(), defaultEnvironmentId: 'Local', entries: hosts }
+
+    // Local has a parent (updated_at=100) + newer fork child (updated_at=500 -> effectiveUpdatedAt=500)
+    // and an older standalone chat (updated_at=200).
+    const localRoot: ConversationListItem = {
+      ...conversation('local-root', '本地主对话', project1),
+      project_id: undefined,
+      folder: undefined,
+      updated_at: 100,
+      environmentId: 'Local',
+    }
+    const localFork: ConversationListItem = {
+      ...conversation('local-fork', '本地分支（分支）', project1),
+      project_id: undefined,
+      folder: undefined,
+      updated_at: 500,
+      forked_from: { conversation_id: 'local-root', title: '本地主对话' },
+      environmentId: 'Local',
+    }
+    const localMid: ConversationListItem = {
+      ...conversation('local-mid', '本地中间对话', project1),
+      project_id: undefined,
+      folder: undefined,
+      updated_at: 200,
+      environmentId: 'Local',
+    }
+    // Studio has a newer chat (updated_at=400), an older clicked chat (updated_at=50),
+    // and a project chat (updated_at=450) that must stay hidden when recentHidesProjects is enabled.
+    const studioNew: ConversationListItem = {
+      ...conversation('studio-new', '远端较新对话', project1),
+      project_id: undefined,
+      folder: undefined,
+      updated_at: 400,
+      environmentId: 'Studio',
+    }
+    const studioOld: ConversationListItem = {
+      ...conversation('studio-old', '远端较旧对话', project1),
+      project_id: undefined,
+      folder: undefined,
+      updated_at: 50,
+      environmentId: 'Studio',
+    }
+    const studioProjChat: ConversationListItem = {
+      ...conversation('studio-proj-chat', '远端项目对话', project1),
+      project_id: 'studio-proj',
+      folder: '远端项目',
+      updated_at: 450,
+      environmentId: 'Studio',
+    }
+
+    const localHost = {
+      environmentId: 'Local', label: 'Local', ready: true, online: true,
+      loading: false, partial: false, tasks: [], pending: [],
+      snapshotAt: 1000,
+      snapshot: normalizeShellSnapshot({
+        snapshotSequence: 1,
+        projects: [{ id: project1.id, name: project1.name }],
+        threads: [
+          { id: localRoot.id, title: localRoot.title, updatedAt: localRoot.updated_at },
+          { id: localFork.id, title: localFork.title, updatedAt: localFork.updated_at, extra: { forked_from: localFork.forked_from } },
+          { id: localMid.id, title: localMid.title, updatedAt: localMid.updated_at },
+        ],
+      }),
+    }
+    const studioHost = {
+      environmentId: 'Studio', label: 'Studio', ready: true, online: true,
+      loading: false, partial: false, tasks: [], pending: [],
+      snapshotAt: 1000,
+      snapshot: normalizeShellSnapshot({
+        snapshotSequence: 1,
+        projects: [{ id: 'studio-proj', name: '远端项目' }],
+        threads: [
+          { id: studioNew.id, title: studioNew.title, updatedAt: studioNew.updated_at },
+          { id: studioOld.id, title: studioOld.title, updatedAt: studioOld.updated_at },
+          { id: studioProjChat.id, title: studioProjChat.title, projectId: 'studio-proj', updatedAt: studioProjChat.updated_at },
+        ],
+      }),
+    }
+    const catalog = [localHost, studioHost]
+    let activeOwner = 'Local'
+    vi.spyOn(sidebarDevices, 'useSidebarDevices').mockImplementation(() => ({
+      runtime,
+      owner: activeOwner,
+      hosts,
+      catalog,
+      devices: catalog.filter(host => host.environmentId !== activeOwner),
+      refresh: vi.fn(),
+    }))
+
+    let resolveStudioProjects!: (value: ChatProject[]) => void
+    let resolveStudioRows!: (value: { conversations: ConversationListItem[]; delegatedParents: Record<string, ConversationListItem> }) => void
+    let resolveLocalRowsAgain!: (value: { conversations: ConversationListItem[]; delegatedParents: Record<string, ConversationListItem> }) => void
+    let localReadCount = 0
+    vi.spyOn(chatApiModule, 'chatApiFor').mockImplementation((targetView) => {
+      const envId = targetView?.environmentId ?? 'Local'
+      const base = {
+        ...chatApi,
+        getAssistants: vi.fn().mockResolvedValue([]),
+        getSets: vi.fn().mockResolvedValue([]),
+        getConversationPins: vi.fn().mockResolvedValue({}),
+      }
+      if (envId === 'Studio') {
+        return {
+          ...base,
+          getProjects: vi.fn().mockImplementation(() => new Promise((resolve) => { resolveStudioProjects = resolve })),
+          getSidebarConversations: vi.fn().mockImplementation(() => new Promise((resolve) => { resolveStudioRows = resolve })),
+        } as unknown as ReturnType<typeof chatApiModule.chatApiFor>
+      }
+      return {
+        ...base,
+        getProjects: vi.fn().mockResolvedValue([{ ...project1, environmentId: 'Local' }]),
+        getSidebarConversations: vi.fn().mockImplementation(() => {
+          localReadCount += 1
+          if (localReadCount === 1) {
+            return Promise.resolve({ conversations: [localFork, localMid, localRoot], delegatedParents: {} })
+          }
+          return new Promise((resolve) => { resolveLocalRowsAgain = resolve })
+        }),
+      } as unknown as ReturnType<typeof chatApiModule.chatApiFor>
+    })
+
+    const navigate = vi.fn()
+    selectEnvironmentView('Local', true, localSession)
+    window.history.replaceState(null, '', '/?env=Local#chat/local-root')
+    window.localStorage.setItem('kivio-chat-recent-hides-projects', '1')
+
+    const visibleTitles = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll('.kv-conv-row'))
+        .filter((row) => !row.closest('[aria-hidden="true"]'))
+        .map((row) => row.querySelector('button')?.textContent?.trim() ?? '')
+
+    try {
+      const rendered = render(
+        <Sidebar
+          {...props}
+          ownerEnvironmentId="Local"
+          currentConversationId={localRoot.id}
+          openConversation={localRoot}
+          onNavigateDevice={navigate}
+        />,
+      )
+      await screen.findByRole('button', { name: localRoot.title })
+      // Fork child is collapsed under localRoot (effectiveUpdatedAt=500), so top-level order is:
+      // localRoot (500) -> studioNew (400) -> localMid (200) -> studioOld (50); studioProjChat is hidden.
+      const expectedOrder = ['本地主对话', '远端较新对话', '本地中间对话', '远端较旧对话']
+      expect(visibleTitles(rendered.container)).toEqual(expectedOrder)
+
+      // 1. Switch to Studio's OLDER conversation (updated_at=50); openConversation arrives BEFORE sidebar hydration finishes.
+      act(() => {
+        activeOwner = 'Studio'
+        window.history.replaceState(null, '', '/?env=Studio#chat/studio-old')
+        selectEnvironmentView('Studio', false, studioSession)
+      })
+      rendered.rerender(
+        <Sidebar
+          {...props}
+          ownerEnvironmentId="Studio"
+          transitionConversationId={studioOld.id}
+          currentConversationId={studioOld.id}
+          openConversation={studioOld}
+          onNavigateDevice={navigate}
+        />,
+      )
+      // Must NOT jump studioOld to the top, explode localFork, or lose localRoot's effectiveUpdatedAt=500!
+      expect(visibleTitles(rendered.container)).toEqual(expectedOrder)
+
+      // 2. Studio rows resolve BEFORE Studio projects resolve: studioProjChat must NOT flash into Recent!
+      await act(async () => {
+        resolveStudioRows({ conversations: [studioProjChat, studioNew, studioOld], delegatedParents: {} })
+      })
+      expect(visibleTitles(rendered.container)).toEqual(expectedOrder)
+
+      // 3. Studio projects finish hydrating: order remains identical and studioOld stays at the bottom.
+      await act(async () => {
+        resolveStudioProjects([{ id: 'studio-proj', name: '远端项目', created_at: 1, updated_at: 1, environmentId: 'Studio' }])
+      })
+      expect(visibleTitles(rendered.container)).toEqual(expectedOrder)
+
+      // 4. While on Studio, Local receives a brand-new conversation (updated_at=900) in its live snapshot.
+      const localFresh: ConversationListItem = {
+        ...conversation('local-fresh', '本地新消息', project1),
+        project_id: undefined,
+        folder: undefined,
+        updated_at: 900,
+        environmentId: 'Local',
+      }
+      localHost.snapshotAt = Date.now() + 5000
+      localHost.snapshot = normalizeShellSnapshot({
+        snapshotSequence: 2,
+        projects: [{ id: project1.id, name: project1.name }],
+        threads: [
+          { id: localFresh.id, title: localFresh.title, updatedAt: localFresh.updated_at },
+          { id: localRoot.id, title: localRoot.title, updatedAt: localRoot.updated_at },
+          { id: localFork.id, title: localFork.title, updatedAt: localFork.updated_at, extra: { forked_from: localFork.forked_from } },
+          { id: localMid.id, title: localMid.title, updatedAt: localMid.updated_at },
+        ],
+      })
+      const orderWithFresh = ['本地新消息', ...expectedOrder]
+      rendered.rerender(
+        <Sidebar
+          {...props}
+          ownerEnvironmentId="Studio"
+          currentConversationId={studioOld.id}
+          openConversation={studioOld}
+          onNavigateDevice={navigate}
+        />,
+      )
+      expect(visibleTitles(rendered.container)).toEqual(orderWithFresh)
+
+      // 5. Switch back Studio -> Local while Local's fresh getSidebarConversations is still pending:
+      // must NOT revert to stale warm cache (missing localFresh)!
+      act(() => {
+        activeOwner = 'Local'
+        window.history.replaceState(null, '', '/?env=Local#chat/local-fresh')
+        selectEnvironmentView('Local', true, localSession)
+      })
+      rendered.rerender(
+        <Sidebar
+          {...props}
+          ownerEnvironmentId="Local"
+          transitionConversationId={localFresh.id}
+          currentConversationId={localFresh.id}
+          openConversation={localFresh}
+          onNavigateDevice={navigate}
+        />,
+      )
+      expect(visibleTitles(rendered.container)).toEqual(orderWithFresh)
+
+      await act(async () => {
+        resolveLocalRowsAgain({ conversations: [localFresh, localFork, localMid, localRoot], delegatedParents: {} })
+      })
+      expect(visibleTitles(rendered.container)).toEqual(orderWithFresh)
+      rendered.unmount()
+    } finally {
+      window.localStorage.removeItem('kivio-chat-recent-hides-projects')
+      window.history.replaceState(null, '', '/')
+      selectEnvironmentView('', true)
+    }
+  })
+
   it('does not let project group drag hijack a conversation click inside Projects when pointer jitters horizontally', async () => {
     const user = userEvent.setup()
     const { props, projectChat } = setup()

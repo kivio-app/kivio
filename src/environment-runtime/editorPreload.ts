@@ -5,7 +5,7 @@ import type { EnvironmentRpcSession } from './session'
 import { matchesTarget } from './targetedCommand'
 
 const PRELOAD_TTL_MS = 3_000
-const sidebar = { offset: 0, limit: 80, sidebar: true }
+const sidebar = { offset: 0, limit: 200, sidebar: true }
 
 interface Preload {
   session: EnvironmentRpcSession

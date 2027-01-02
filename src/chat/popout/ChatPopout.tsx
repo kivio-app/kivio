@@ -10,8 +10,7 @@ import { useStreamCoarse } from '../streamingStore'
 import { useBackgroundTaskWait } from '../subagents/useBackgroundTaskWait'
 import { SubagentSidebar } from '../subagents/AgentHub'
 import { useDockSubagent } from '../hooks/useDockSubagent'
-import { GoalCard } from '../subagents/GoalCard'
-import { composerGoal } from '../subagents/goalPresentation'
+import { hasPersistentRequest, persistentRestriction, useComposerMode } from '../composer/persistentMode'
 import { ChatTitlebar } from '../ChatTitlebar'
 import { usesNativeTitlebar } from '../platform'
 import { IconButton } from '../../components/Button'
@@ -55,12 +54,19 @@ function ChatPopoutBody({
   const { streaming, streamFrozen } = useStreamCoarse()
   const stopBackgroundWait = useBackgroundTaskWait(streaming || streamFrozen || !session.conversation ? null : conversationId, lang)
   const subagent = useDockSubagent(conversationId)
-  const visibleGoal = composerGoal(session.conversation?.goal_state ?? session.conversation?.goalState,
-    session.conversation?.messages ?? [])
+  const { persistent } = useComposerMode(
+    conversationId, undefined,
+    session.runtime.kind === 'builtin' && !!session.conversation && !session.inputBarProps.botId,
+    session.turnRunning && hasPersistentRequest(session.messageListProps.messages),
+    persistentRestriction(session.inputBarProps.agentPlanState?.mode === 'plan',
+      session.inputBarProps.replyModels?.length ?? 0),
+    session.turnStartedAt,
+  )
   const titlebar = (
     <PopoutTitlebar
       conversation={session.conversation}
       runtime={session.runtime}
+      persistent={persistent}
       externalAgent={session.externalAgent}
       usesExternalRuntime={session.usesExternalRuntime}
       approvalPolicy={session.approvalPolicy}
@@ -137,15 +143,7 @@ function ChatPopoutBody({
         />
       )}
       <InputBar {...session.inputBarProps} onStopBackgroundWait={stopBackgroundWait}
-        goalSlot={visibleGoal && (
-          <GoalCard
-            goal={visibleGoal}
-            onEdit={session.editGoal}
-            onPause={session.pauseGoal}
-            onResume={session.resumeGoal}
-            onCancel={session.cancelGoal}
-          />
-        )} />
+        persistent={persistent} />
     </>
   )
 

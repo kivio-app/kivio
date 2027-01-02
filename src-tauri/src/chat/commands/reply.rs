@@ -39,9 +39,8 @@ use super::reply_runtime::{
 use super::resolve_thinking;
 use super::tooling::{
     allowed_mcp_server_ids, append_agent_ask_user_tools, append_agent_todo_tools,
-    append_goal_tools, apply_agent_plan_tool_filter, apply_chat_mode_tool_filter,
-    apply_web_search_mode_tool_filter, await_chat_tool_discovery, list_tools_for_chat,
-    resolve_request_skill,
+    apply_agent_plan_tool_filter, apply_chat_mode_tool_filter, apply_web_search_mode_tool_filter,
+    await_chat_tool_discovery, list_tools_for_chat, resolve_request_skill,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -272,7 +271,7 @@ pub(super) async fn complete_assistant_reply(
         crate::bots::runtime::on_bot_turn_started(app, bot_id, conv_id);
     }
 
-    let mut outcome = complete_assistant_reply_inner(
+    let outcome = complete_assistant_reply_inner(
         app,
         state,
         conversation,
@@ -287,78 +286,11 @@ pub(super) async fn complete_assistant_reply(
         options,
     )
     .await;
-    let supports_goal =
-        conversation.agent_runtime.kind == crate::chat::types::AgentRuntimeKind::Builtin;
-    while supports_goal
-        && outcome.as_ref().is_ok_and(|reply| reply.error.is_none())
-        && !options
-            .silent_terminal
-            .is_some_and(SilentReplyTerminal::is_pending)
-    {
-        if !conversation
-            .goal_state
-            .as_ref()
-            .is_some_and(|goal| crate::chat::goal::is_running(goal.status))
-        {
-            break;
-        }
-        if state
-            .chat_runtime()
-            .has_goal_user_queue_pending(&conversation.id)
-        {
-            break;
-        }
-        let continuation_skill = conversation.active_skill_id.clone();
-        let next = complete_assistant_reply_inner(
-            app,
-            state,
-            conversation,
-            None,
-            None,
-            &[],
-            continuation_skill.as_deref(),
-            crate::chat::agent::AgentRunEntry::Send,
-            None,
-            false,
-            None,
-            options,
-        )
-        .await;
-        outcome = next;
-    }
     let error = match &outcome {
         Err(error) => Some(error.as_str()),
         Ok(reply) => reply.error.as_deref(),
     };
-    if let Some(error) =
-        error.or_else(|| (!supports_goal).then_some("Goal mode is available only for Kivio Agent"))
-    {
-        if let Some(goal) = conversation
-            .goal_state
-            .as_ref()
-            .filter(|goal| crate::chat::goal::is_running(goal.status))
-            .cloned()
-        {
-            if let Ok(updated) = crate::chat::goal::pause_after_error(
-                app,
-                &conversation.id,
-                &goal.id,
-                goal.version,
-                error,
-            )
-            .await
-            {
-                *conversation = updated;
-            }
-        }
-    }
-    if error.is_none()
-        && !options.silent_on_no_change
-        && !conversation
-            .goal_state
-            .as_ref()
-            .is_some_and(|goal| crate::chat::goal::is_running(goal.status))
-    {
+    if error.is_none() && !options.silent_on_no_change {
         crate::chat::completion_notification::notify_reply_completed(
             app,
             state.inner(),
@@ -652,18 +584,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             !chat_mode && crate::chat::plan::is_plan_mode(&conversation.agent_plan_state);
         let direct_image_model =
             !plan_mode && model_can_generate_images_directly(&provider, &resolved_model);
-        if direct_image_model
-            && conversation
-                .goal_state
-                .as_ref()
-                .is_some_and(|goal| crate::chat::goal::is_running(goal.status))
-        {
-            return Err(
-            "Goal mode requires a tool-capable text model; direct image models are not supported"
-                .into(),
-        );
-        }
-        // Install cleanup before Goal claiming or any other fallible await.
+        // Install cleanup before any fallible await.
         let _reply_guard = ChatReplyGuard::admit(state.inner(), &conversation.id, |generation| {
             arm.map(|arm| arm.run_id.clone())
                 .unwrap_or_else(|| format!("chat-run-{generation}-{}", Uuid::new_v4()))
@@ -673,21 +594,6 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
         let assistant_message_id = arm
             .map(|arm| arm.message_id.clone())
             .unwrap_or_else(|| format!("msg_{}", Uuid::new_v4()));
-        if let Some(goal) = conversation
-            .goal_state
-            .as_ref()
-            .filter(|goal| crate::chat::goal::is_running(goal.status))
-            .cloned()
-        {
-            *conversation = crate::chat::goal::claim_run(
-                app,
-                &conversation.id,
-                &goal.id,
-                goal.version,
-                &run_id,
-            )
-            .await?;
-        }
         let mut protocol_guard = if arm.is_some() {
             let mut guard =
                 crate::chat::protocol::RegisteredRunGuard::new(app, &run_id, conversation.revision);
@@ -874,6 +780,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             .find(|message| message.role == "user")
             .map(|message| message.content.as_str())
             .unwrap_or_default();
+        let persistent_request = crate::chat::auto_plan::persistent_task(user_content).is_some();
         let requested_skill = active_skill_id.or(conversation.active_skill_id.as_deref());
         let mut selected: Vec<String> = if conversation.agent_runtime.is_chat() {
             Vec::new()
@@ -1096,11 +1003,6 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
         {
             crate::bots::tools::append_tools(app, &conversation.id, plan_mode, &mut tools);
         }
-        let goal_tools_available = if !chat_mode && !plan_mode && arm.is_none() {
-            append_goal_tools(&mut tools, conversation.goal_state.as_ref())
-        } else {
-            false
-        };
         if let Some(assistant) = &conversation.assistant_snapshot {
             agent_prepare::apply_assistant_mcp_preferences(&mut tools, assistant);
         }
@@ -1317,7 +1219,7 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
         }
 
         prepared_prompt.context.push_str(&conversation_context);
-        // Explicit Goal and Plan sessions own their own stopping rules.
+        // Plan sessions own their own stopping rules.
         let automatic_planning = conversation.agent_runtime.kind
             == crate::chat::types::AgentRuntimeKind::Builtin
             && !plan_mode
@@ -1327,10 +1229,6 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             && !is_delegated_child
             && arm.is_none()
             && conversation.bot_id.is_none()
-            && !conversation
-                .goal_state
-                .as_ref()
-                .is_some_and(|goal| crate::chat::goal::is_running(goal.status))
             && tools.iter().any(|tool| {
                 tool.source == "native" && tool.name == crate::chat::todo::TODO_WRITE_TOOL_NAME
             });
@@ -1339,15 +1237,6 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             prepared_prompt
                 .context
                 .push_str(crate::chat::auto_plan::INSTRUCTIONS);
-        }
-        // Goal tools are absent from the provider-tools fallback, so only the tool run gets this.
-        if let Some(goal_prompt) =
-            crate::chat::goal::format_prompt(conversation.goal_state.as_ref())
-                .filter(|_| goal_tools_available)
-        {
-            prepared_prompt
-                .context
-                .push_str(&format!("\n\n{goal_prompt}"));
         }
 
         let mut history = crate::chat::session_history::history(conversation)?;
@@ -1568,7 +1457,13 @@ fn prepare_assistant_reply<'a: 'prepare, 'state: 'a, 'prepare>(
             thinking_level,
             web_search_mode,
             max_output_tokens,
-            automatic_planning,
+            planning: if !automatic_planning {
+                crate::chat::session_policy::PlanningMode::Off
+            } else if persistent_request {
+                crate::chat::session_policy::PlanningMode::Persistent
+            } else {
+                crate::chat::session_policy::PlanningMode::Auto
+            },
             max_model_steps: if automatic_planning {
                 None
             } else {
@@ -1678,7 +1573,6 @@ fn finish_prepared_reply<'a, 'state: 'a>(
             app,
             state,
             title_from_first_user,
-            last_user_api_content,
             entry,
             arm,
             options,
@@ -1871,12 +1765,6 @@ fn finish_prepared_reply<'a, 'state: 'a>(
         }
         let terminal_outcome =
             crate::chat::agent_presentation::run_status(&result.status).to_string();
-        let goal_assistant_message_id = assistant_message_id.clone();
-        let goal_run = conversation
-            .goal_state
-            .as_ref()
-            .filter(|g| g.active_run_id.as_deref() == Some(run_id.as_str()))
-            .map(|g| (g.id.clone(), result.content.clone()));
         let terminal_content = if result
             .degraded
             .as_ref()
@@ -1886,7 +1774,6 @@ fn finish_prepared_reply<'a, 'state: 'a>(
         } else {
             crate::chat::protocol::terminal_content(&result.content).to_owned()
         };
-        let goal_usage = result.usage.clone();
         let run_plan_update = message_plan.clone();
         let turn_diff = crate::chat::turn_diff::finish_turn_diff(
             app,
@@ -1922,19 +1809,6 @@ fn finish_prepared_reply<'a, 'state: 'a>(
             None,
         )
         .await?;
-        if let Some((goal_id, content)) = goal_run {
-            *conversation = crate::chat::goal::record_run(
-                app,
-                &conversation.id,
-                &goal_id,
-                &run_id,
-                &goal_assistant_message_id,
-                &content,
-                goal_usage.as_ref(),
-                last_user_api_content.is_none(),
-            )
-            .await?;
-        }
         if let Some(plan_state) = run_plan_update {
             crate::chat::protocol::emit_run_event(
                 app,
@@ -1975,7 +1849,7 @@ fn finish_prepared_reply<'a, 'state: 'a>(
 }
 
 /// Preparation cancellation and agent-loop failures share the same terminal
-/// protocol and latest persisted conversation, including a concurrently paused Goal.
+/// protocol and latest persisted conversation.
 async fn finish_reply_failure(
     app: &AppHandle,
     conversation: &mut Conversation,

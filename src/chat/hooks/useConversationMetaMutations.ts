@@ -34,7 +34,7 @@ export interface UseConversationMetaMutationsOptions {
   draftForceKnowledgeSearch: boolean
   /** 纯元数据更新：合并后端元数据但保留 messages 引用（不击穿气泡 memo）。 */
   applyConversationMeta: (updated: Conversation) => void
-  /** 会改 goal / 运行时这类可能带消息的更新：只在仍是当前会话时采纳。 */
+  /** 会改运行时这类可能带消息的更新：只在仍是当前会话时采纳。 */
   applyConversationIfCurrent: (expectedId: string, conversation: Conversation) => boolean
   setStreamErrorForConversation: (conversationId: string, message: string) => void
 }
@@ -43,7 +43,7 @@ function errorMessage(err: unknown, fallback: string): string {
   return typeof err === 'string' ? err : (err as Error).message || fallback
 }
 
-/** 会话元数据（模型 / 思考等级 / 联网 / 多答 / 知识库 / 附加目录 / 运行时 / Goal）的写入口。 */
+/** 会话元数据（模型 / 思考等级 / 联网 / 多答 / 知识库 / 附加目录 / 运行时）的写入口。 */
 export function useConversationMetaMutations({
   currentConversationRef,
   activeAgentRuntime,
@@ -244,37 +244,6 @@ export function useConversationMetaMutations({
     }
   }, [applyConversationIfCurrent, draft, setStreamErrorForConversation])
 
-  const runGoalMutation = useCallback(async (
-    mutation: (conversationId: string) => Promise<Conversation>,
-    continueWhenActive = false,
-  ) => {
-    const conversationId = currentConversationRef.current?.id
-    if (!conversationId) return
-    try {
-      const updated = await mutation(conversationId)
-      applyConversationIfCurrent(conversationId, updated)
-      const goal = updated.goal_state ?? updated.goalState
-      if (continueWhenActive && goal && (goal.status === 'active' || goal.status === 'verifying')) {
-        void chatApi.continueGoal(conversationId).then((result) => {
-          applyConversationIfCurrent(conversationId, result)
-        }).catch((error) => {
-          setStreamErrorForConversation(conversationId, error instanceof Error ? error.message : String(error))
-        })
-      }
-    } catch (error) {
-      setStreamErrorForConversation(conversationId, errorMessage(error, 'Goal 操作失败'))
-      throw error
-    }
-  }, [applyConversationIfCurrent, currentConversationRef, setStreamErrorForConversation])
-
-  const editGoal = useCallback((objective: string) => runGoalMutation(
-    (conversationId) => chatApi.editGoal(conversationId, objective),
-    true,
-  ), [runGoalMutation])
-  const pauseGoal = useCallback(() => runGoalMutation(chatApi.pauseGoal), [runGoalMutation])
-  const resumeGoal = useCallback(() => runGoalMutation(chatApi.resumeGoal, true), [runGoalMutation])
-  const cancelGoal = useCallback(() => runGoalMutation(chatApi.cancelGoal), [runGoalMutation])
-
   return {
     savingSelection,
     changeModel,
@@ -289,9 +258,5 @@ export function useConversationMetaMutations({
     changeExternalSandbox,
     changeExternalPreset,
     persistApprovedExternalSandbox,
-    editGoal,
-    pauseGoal,
-    resumeGoal,
-    cancelGoal,
   }
 }

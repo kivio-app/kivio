@@ -174,7 +174,7 @@ impl Snapshot {
             .keys()
             .filter(|key| key.as_str() != "_meta")
             .map(|key| {
-                let norm = key.replace('.', "-");
+                let norm = normalize_model_sep(key);
                 exact_norm
                     .entry(norm.clone())
                     .or_insert_with(|| key.clone());
@@ -244,7 +244,9 @@ pub fn install_in_dir(text: &str, dir: &Path) -> Result<Arc<Snapshot>, String> {
 /// 版本分隔符归一化：数据库键用点号（`claude-sonnet-4.6`），不少 provider 返回连字符
 /// （`claude-sonnet-4-6`）。与前端 `src/data/modelMatching.ts` 的 `normalizeSep` 同构。
 pub fn normalize_model_sep(value: &str) -> String {
-    value.replace('.', "-")
+    // Gateways can use display-style spaces or underscores in place of
+    // dashes. Keep exact IDs first and never change the wire model name.
+    value.replace(['.', ' ', '_'], "-")
 }
 
 /// 版本延续判定：DB key 以数字结尾，且候选紧跟 1~2 位纯数字分段（`gpt-5` ← `gpt-5-6-luna`）
@@ -388,6 +390,54 @@ pub fn override_model_info<'a>(provider: &'a ModelProvider, model: &str) -> Opti
 
 const REASONING_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// Read explicit, model-scoped declarations only. A generic reasoning flag,
+/// a default effort or a supported parameter name does not specify any levels.
+pub fn advertised_reasoning_efforts(item: &Value) -> Option<Vec<String>> {
+    // DeepSeek, Codex model presets, and compatible gateways.
+    for path in [
+        "/effort/supported_levels",
+        "/supported_reasoning_levels",
+        "/supported_reasoning_efforts",
+        "/reasoning_efforts",
+        "/reasoningEfforts",
+        "/reasoning_effort_levels",
+        "/capabilities/supported_reasoning_efforts",
+        "/capabilities/reasoning_efforts",
+        "/capabilities/supports/reasoning_effort",
+    ] {
+        let Some(values) = item.pointer(path).and_then(Value::as_array) else {
+            continue;
+        };
+        let levels = REASONING_EFFORT_LEVELS
+            .iter()
+            .filter(|level| {
+                values.iter().any(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("effort")?.as_str())
+                        .or_else(|| v.get("reasoning_effort")?.as_str())
+                        .is_some_and(|raw| raw.trim().eq_ignore_ascii_case(level))
+                })
+            })
+            .map(|level| level.to_string())
+            .collect::<Vec<_>>();
+        if !levels.is_empty() {
+            return Some(levels);
+        }
+    }
+    // Anthropic describes each effort separately. Missing metadata must
+    // not hide database choices, unlike an explicit unsupported feature.
+    let effort = item.pointer("/capabilities/effort")?.as_object()?;
+    if effort.get("supported").and_then(Value::as_bool) == Some(false) {
+        return Some(Vec::new());
+    }
+    let levels = REASONING_EFFORT_LEVELS
+        .into_iter()
+        .filter(|name| effort.get(*name).and_then(|v| v["supported"].as_bool()) == Some(true))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    (!levels.is_empty()).then_some(levels)
+}
+
 fn sanitize_efforts<'a>(items: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for item in items {
@@ -406,7 +456,11 @@ pub fn reasoning_efforts_for_model(provider: Option<&ModelProvider>, model: &str
     }
     if let Some(list) = provider
         .and_then(|provider| override_model_info(provider, model))
-        .and_then(|info| info.reasoning_efforts.as_deref())
+        .and_then(|info| {
+            info.reasoning_efforts
+                .as_deref()
+                .or(info.advertised_reasoning_efforts.as_deref())
+        })
     {
         return sanitize_efforts(list.iter().map(String::as_str));
     }
@@ -435,6 +489,34 @@ pub fn reasoning_efforts_for_model(provider: Option<&ModelProvider>, model: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advertised_efforts_require_an_explicit_model_scoped_list() {
+        use serde_json::json;
+        for row in [
+            json!({"effort":{"supported_levels":["max","low","high"," HIGH ","future","none"]}}),
+            json!({"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"max"}]}),
+            json!({"supported_reasoning_efforts":["low","high","max"]}),
+            json!({"capabilities":{"effort":{"supported":true,"low":{"supported":true},
+                "high":{"supported":true},"medium":{"supported":false},"max":{"supported":true}}}}),
+        ] {
+            assert_eq!(
+                advertised_reasoning_efforts(&row).unwrap(),
+                ["low", "high", "max"]
+            );
+        }
+        for row in [
+            json!({"supported_parameters":["reasoning_effort"], "reasoning":true}),
+            json!({"default_reasoning_effort":"high","supported_reasoning_levels":[]}),
+            json!({"reasoning_efforts":["none","invalid",null]}),
+        ] {
+            assert!(advertised_reasoning_efforts(&row).is_none());
+        }
+        assert_eq!(
+            advertised_reasoning_efforts(&json!({"capabilities":{"effort":{"supported":false}}})),
+            Some(vec![])
+        );
+    }
 
     fn database(version: &str, context: u64) -> String {
         serde_json::json!({"_meta":{"version":version,"schemaVersion":1},"sample-1":{"displayName":"Sample","contextWindow":context,"capabilities":{"vision":true},"pricing":{"input":2}}}).to_string()

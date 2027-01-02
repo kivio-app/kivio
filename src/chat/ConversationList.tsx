@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import { useSidebarDisclosure, type DeviceThread } from './devices/useSidebarDevices'
 import type { DeviceDirectory } from './devices/DeviceWorkbenchData'
-import { DeviceThreadLink, SidebarDeviceGlyph, type NavigateDevice } from './devices/SidebarDevices'
+import { DeviceThreadForkGroup, SidebarDeviceGlyph, type NavigateDevice } from './devices/SidebarDevices'
 import { scopedEntityKey } from '../environment-runtime/public/index'
 import { buildForkGroups, type ForkConversationGroup } from './forkTree'
 import type { ChatProject, ChatSet, ConversationListItem } from './types'
@@ -893,16 +893,24 @@ export const ConversationList = memo(function ConversationList({
     return buildForkGroups(displayedConversations)
   }, [displayedConversations, groupForks])
 
+  const forkDisclosureKey = useCallback(
+    (id: string) => (activeOwnerId ? scopedEntityKey(activeOwnerId, id) : id),
+    [activeOwnerId],
+  )
+
   const activeNestedParent = useMemo(() => {
     if (!currentConversationId) return null
     for (const group of forkGroups) {
       const childIndex = group.children.findIndex((child) => child.id === currentConversationId)
       if (childIndex >= 0) {
-        return { parentId: group.root.id, exceedsPreview: childIndex >= FORK_CHILD_PREVIEW_LIMIT }
+        return {
+          parentKey: forkDisclosureKey(group.root.id),
+          exceedsPreview: childIndex >= FORK_CHILD_PREVIEW_LIMIT,
+        }
       }
     }
     return null
-  }, [currentConversationId, forkGroups])
+  }, [currentConversationId, forkDisclosureKey, forkGroups])
 
   const lastAutoExpandedChildRef = useRef<string | null>(null)
   useEffect(() => {
@@ -913,43 +921,47 @@ export const ConversationList = memo(function ConversationList({
     if (lastAutoExpandedChildRef.current === currentConversationId) return
     lastAutoExpandedChildRef.current = currentConversationId
     setExpandedForkParents((prev) => {
-      if (prev.has(activeNestedParent.parentId)) return prev
+      if (prev.has(activeNestedParent.parentKey)) return prev
       const next = new Set(prev)
-      next.add(activeNestedParent.parentId)
+      next.add(activeNestedParent.parentKey)
       return next
     })
     if (activeNestedParent.exceedsPreview) {
       setShowAllForkParents((prev) => {
-        if (prev.has(activeNestedParent.parentId)) return prev
+        if (prev.has(activeNestedParent.parentKey)) return prev
         const next = new Set(prev)
-        next.add(activeNestedParent.parentId)
+        next.add(activeNestedParent.parentKey)
         return next
       })
     }
   }, [activeNestedParent, currentConversationId, setExpandedForkParents, setShowAllForkParents])
 
-  const toggleForkExpanded = useCallback((parentId: string) => {
+  const toggleForkExpanded = useCallback((parentKey: string) => {
     setExpandedForkParents((prev) => {
       const next = new Set(prev)
-      if (next.has(parentId)) next.delete(parentId)
-      else next.add(parentId)
+      if (next.has(parentKey)) next.delete(parentKey)
+      else next.add(parentKey)
       return next
     })
   }, [setExpandedForkParents])
 
-  const toggleShowAllForks = useCallback((parentId: string) => {
+  const toggleShowAllForks = useCallback((parentKey: string) => {
     setShowAllForkParents((prev) => {
       const next = new Set(prev)
-      if (next.has(parentId)) next.delete(parentId)
-      else next.add(parentId)
+      if (next.has(parentKey)) next.delete(parentKey)
+      else next.add(parentKey)
       return next
     })
   }, [setShowAllForkParents])
 
+  const toggleActiveForkExpanded = useCallback((parentId: string) => {
+    toggleForkExpanded(forkDisclosureKey(parentId))
+  }, [forkDisclosureKey, toggleForkExpanded])
+
   const timeline = useMemo(() => {
     type TimelineItem =
       | { kind: 'group'; key: string; group: ForkConversationGroup; pinned: boolean; updatedAt: number }
-      | { kind: 'device'; key: string; thread: DeviceThread; pinned: boolean; updatedAt: number }
+      | { kind: 'device'; key: string; group: ForkConversationGroup<DeviceThread>; pinned: boolean; updatedAt: number }
     const groups: TimelineItem[] = forkGroups.map((group) => ({
       kind: 'group',
       key: activeOwnerId ? scopedEntityKey(activeOwnerId, group.root.id) : group.root.id,
@@ -958,19 +970,34 @@ export const ConversationList = memo(function ConversationList({
       updatedAt: group.effectiveUpdatedAt,
     }))
     if (!deviceThreads?.length) return groups
-    const devices: TimelineItem[] = deviceThreads.map((thread) => ({
-      kind: 'device',
-      key: thread.key,
-      thread,
-      pinned: Boolean(thread.pinned),
-      updatedAt: thread.updated_at,
-    }))
+    const byHost = new Map<string, DeviceThread[]>()
+    for (const thread of deviceThreads) {
+      const envId = thread.host.environmentId
+      const bucket = byHost.get(envId)
+      if (bucket) bucket.push(thread)
+      else byHost.set(envId, [thread])
+    }
+    const devices: TimelineItem[] = []
+    for (const hostThreads of byHost.values()) {
+      const deviceGroups = groupForks
+        ? buildForkGroups(hostThreads)
+        : hostThreads.map((thread) => ({ root: thread, children: [], effectiveUpdatedAt: thread.updated_at }))
+      for (const group of deviceGroups) {
+        devices.push({
+          kind: 'device',
+          key: group.root.key,
+          group,
+          pinned: Boolean(group.root.pinned),
+          updatedAt: group.effectiveUpdatedAt,
+        })
+      }
+    }
     return [...groups, ...devices].sort(
       (a, b) => Number(b.pinned) - Number(a.pinned)
         || b.updatedAt - a.updatedAt
         || a.key.localeCompare(b.key),
     )
-  }, [activeOwnerId, forkGroups, deviceThreads])
+  }, [activeOwnerId, forkGroups, deviceThreads, groupForks])
 
   if (timeline.length === 0) {
     return null
@@ -1085,7 +1112,7 @@ export const ConversationList = memo(function ConversationList({
         onCancelRename={cancelRename}
         onBeginArchive={beginArchive}
         onFinishExit={finishExit}
-        onToggleForkExpanded={toggleForkExpanded}
+        onToggleForkExpanded={toggleActiveForkExpanded}
       />
     )
   }
@@ -1111,25 +1138,27 @@ export const ConversationList = memo(function ConversationList({
             return onNavigateDevice ? (
               <Fragment key={entry.key}>
                 {groupMarker}
-                <DeviceThreadLink
-                  row={entry.thread}
+                <DeviceThreadForkGroup
+                  group={entry.group}
                   navigate={onNavigateDevice}
                   lang={lang}
                   cardLayout={cardLayout}
-                  active={Boolean(
-                    currentConversationId
-                    && activeOwnerId
-                    && entry.thread.host.environmentId === activeOwnerId
-                    && entry.thread.id === currentConversationId,
-                  )}
+                  groupPinned={groupPinned}
+                  activeConversationId={currentConversationId}
+                  activeEnvironmentId={activeOwnerId}
+                  expandedForkParents={expandedForkParents}
+                  showAllForkParents={showAllForkParents}
+                  onToggleForkExpanded={toggleForkExpanded}
+                  onToggleShowAllForks={toggleShowAllForks}
                 />
               </Fragment>
             ) : null
           }
 
           const { root: conv, children } = entry.group
-          const forksExpanded = children.length > 0 && expandedForkParents.has(conv.id)
-          const showAllChildren = showAllForkParents.has(conv.id)
+          const parentKey = forkDisclosureKey(conv.id)
+          const forksExpanded = children.length > 0 && expandedForkParents.has(parentKey)
+          const showAllChildren = showAllForkParents.has(parentKey)
           const visibleChildren = showAllChildren ? children : children.slice(0, FORK_CHILD_PREVIEW_LIMIT)
 
           return (
@@ -1162,7 +1191,7 @@ export const ConversationList = memo(function ConversationList({
                           <button
                             type="button"
                             data-no-drag
-                            onClick={() => toggleShowAllForks(conv.id)}
+                            onClick={() => toggleShowAllForks(parentKey)}
                             className="kv-side-option ml-2 mt-0.5 rounded-md px-1.5 py-0.5 text-left text-[11.5px] font-medium text-neutral-400 hover:text-neutral-600 dark:text-neutral-500 dark:hover:text-neutral-300"
                           >
                             {showAllChildren

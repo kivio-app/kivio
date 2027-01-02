@@ -54,14 +54,17 @@ describe('InputBar 底栏模式胶囊', () => {
     expect(change).not.toHaveBeenCalled()
   })
 
-  it('Goal occupies the composer status row and replaces its Todo indicator', () => {
-    render(<InputBar onSend={() => {}} goalSlot={<div data-testid="goal">Goal status</div>}
+  it('keeps the Todo menu accessible beside the Persistent timer', () => {
+    render(<InputBar onSend={() => {}} persistent={{ running: true, active: true, selected: false, toggle: vi.fn(), onSent: vi.fn() }}
       agentTodoState={{ items: [{ id: 'todo', content: 'pending work', status: 'pending' }] }} />)
-    expect(screen.getByTestId('goal').closest('.chat-composer-status')).toBeInTheDocument()
-    expect(screen.queryByText('Todo')).not.toBeInTheDocument()
+    expect(screen.getByText('处理中')).toBeInTheDocument()
+    const menu = screen.getByRole('button', { name: 'Agent 待办' })
+    expect(menu).toHaveTextContent('0/1')
+    fireEvent.click(menu)
+    expect(screen.getByText('pending work')).toBeInTheDocument()
   })
 
-  it('内置模型会话不显示模式胶囊，计划与目标走 /plan、/goal', () => {
+  it('内置模型会话不显示模式胶囊，计划与持续模式走 /plan、/persistent', () => {
     renderComposer(derivePermissionModes({
       target: 'composer',
       agentRuntime: { kind: 'builtin' },

@@ -74,6 +74,7 @@ export interface DeviceThread {
   key: string
   pinned: boolean
   updated_at: number
+  forkedFrom?: { readonly conversationId: string; readonly title?: string | null } | null
 }
 
 export function otherDeviceThreads(devices: DeviceDirectory[], kind: 'chat' | 'bot' = 'chat') {
@@ -88,6 +89,7 @@ export function otherDeviceThreads(devices: DeviceDirectory[], kind: 'chat' | 'b
         key: scopedEntityKey(host.environmentId, thread.id), id: thread.id, host, thread,
         pinned: !!thread.pinned || thread.pinnedAt != null,
         updated_at: Number.isFinite(time) ? (time > 1e12 ? time / 1000 : time) : 0,
+        forkedFrom: thread.forkedFrom ?? null,
       }]
     })
   })

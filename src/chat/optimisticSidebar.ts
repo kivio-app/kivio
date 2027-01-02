@@ -10,11 +10,15 @@ export function optimisticConversationListItem(
   conversation: Conversation,
   content: string,
   attachmentNames: readonly string[] = [],
+  options?: { preserveUpdatedAt?: boolean },
 ): ConversationListItem {
   const preview = content.replace(/\s+/g, ' ').trim()
   const title = isPlaceholderTitle(conversation.title)
     ? optimisticConversationTitle(content, attachmentNames)
     : conversation.title
+  const updatedAt = options?.preserveUpdatedAt
+    ? (conversation.updated_at || conversation.created_at || Math.floor(Date.now() / 1000))
+    : Math.floor(Date.now() / 1000)
   return {
     id: conversation.id,
     title,
@@ -23,7 +27,7 @@ export function optimisticConversationListItem(
     model: conversation.model,
     message_count: Math.max(1, conversation.messages.length),
     created_at: conversation.created_at,
-    updated_at: Math.floor(Date.now() / 1000),
+    updated_at: updatedAt,
     pinned: conversation.pinned,
     folder: conversation.folder,
     project_id: conversation.project_id ?? conversation.projectId ?? null,

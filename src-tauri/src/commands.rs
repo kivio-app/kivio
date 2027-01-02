@@ -1149,13 +1149,22 @@ fn resolve_api_format(
         .unwrap_or(ProviderApiFormat::OpenAiChat)
 }
 
-/// 从 `/models` JSON 抽出模型 id。
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedModels {
+    models: Vec<String>,
+    capabilities: serde_json::Map<String, serde_json::Value>,
+    reasoning_efforts: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// Keep discovery metadata bound to the same visible, deduplicated row as its ID.
 /// OpenAI / Anthropic / Responses：`data[].id`（或 `data[]` 字符串）。
 /// Gemini 原生 ListModels：`models[].name`，形如 `models/gemini-2.5-flash`。
-fn parse_model_list_ids(
+fn parse_model_catalog(
     value: &serde_json::Value,
     required_endpoint: Option<&str>,
-) -> Result<Vec<String>, String> {
+    free_only: bool,
+) -> Result<ListedModels, String> {
     if let Some(msg) = models_api_error_message(value) {
         return Err(format!("Models API error: {msg}"));
     }
@@ -1169,7 +1178,7 @@ fn parse_model_list_ids(
             "Invalid response format: expected a 'data' or 'models' array".to_string()
         })?;
 
-    let mut out = Vec::new();
+    let mut out = ListedModels::default();
     let mut seen = HashSet::new();
     for item in items {
         if !model_item_is_listable(item) {
@@ -1191,9 +1200,20 @@ fn parse_model_list_ids(
         let Some(id) = model_item_id(item) else {
             continue;
         };
-        if seen.insert(id.clone()) {
-            out.push(id);
+        if (free_only && !crate::opencode_free::is_free_model(&id)) || !seen.insert(id.clone()) {
+            continue;
         }
+        if let Some(video) = item
+            .get("supports_video_in")
+            .and_then(serde_json::Value::as_bool)
+        {
+            out.capabilities
+                .insert(id.clone(), serde_json::json!({"videoInput":video}));
+        }
+        if let Some(levels) = kivio_host_core::model_database::advertised_reasoning_efforts(item) {
+            out.reasoning_efforts.insert(id.clone(), levels);
+        }
+        out.models.push(id);
     }
     Ok(out)
 }
@@ -1290,7 +1310,8 @@ async fn fetch_models_with_state(
     if oauth_provider.request.oauth.is_some() {
         let catalog = crate::provider_oauth::models(state, &oauth_provider).await?;
         return Ok(if include_capabilities == Some(true) {
-            serde_json::json!({"models":catalog.models,"displayNames":catalog.display_names,"capabilities":{}})
+            serde_json::json!({"models":catalog.models,"displayNames":catalog.display_names,
+                "reasoningEfforts":catalog.reasoning_efforts,"capabilities":{}})
         } else {
             serde_json::json!(catalog.models)
         });
@@ -1362,29 +1383,11 @@ async fn fetch_models_with_state(
     } else {
         None
     };
-    let mut ids = parse_model_list_ids(&value, required_endpoint)?;
-    if anonymous {
-        ids.retain(|id| crate::opencode_free::is_free_model(id));
-    }
+    let catalog = parse_model_catalog(&value, required_endpoint, anonymous)?;
     if include_capabilities == Some(true) {
-        let mut capabilities = serde_json::Map::new();
-        if let Some(items) = value.get("data").and_then(serde_json::Value::as_array) {
-            for item in items {
-                if let (Some(id), Some(video)) = (
-                    item.get("id").and_then(serde_json::Value::as_str),
-                    item.get("supports_video_in")
-                        .and_then(serde_json::Value::as_bool),
-                ) {
-                    if ids.iter().any(|known| known == id) {
-                        capabilities
-                            .insert(id.to_string(), serde_json::json!({"videoInput":video}));
-                    }
-                }
-            }
-        }
-        Ok(serde_json::json!({"models":ids,"capabilities":capabilities}))
+        Ok(serde_json::json!(catalog))
     } else {
-        Ok(serde_json::json!(ids))
+        Ok(serde_json::json!(catalog.models))
     }
 }
 
@@ -1764,7 +1767,8 @@ mod tests {
     use super::dedup_preserve_order;
     use super::local_file_path_from_href;
     use super::local_open_target_from_href;
-    use super::parse_model_list_ids;
+    use super::parse_model_catalog;
+
     use super::resolve_existing_local_file_path;
     use super::CONNECTION_TEST_MAX_OUTPUT_TOKENS;
     use super::CONNECTION_TEST_PROMPT;
@@ -2132,8 +2136,26 @@ mod tests {
             ]
         });
         assert_eq!(
-            parse_model_list_ids(&value, None).unwrap(),
+            parse_model_catalog(&value, None, false).unwrap().models,
             vec!["gpt-4o", "gpt-4o-mini", "o4-mini"]
+        );
+    }
+
+    #[test]
+    fn advertised_efforts_bind_to_the_correct_normalized_model_and_endpoint() {
+        let catalog = parse_model_catalog(&json!({"data":[
+            {"id":"a","supported_endpoints":["/other"],"reasoning_efforts":["high"]},
+            {"id":"models/a","supported_endpoints":["/chat"],"supports_video_in":false,
+             "effort":{"supported_levels":["low","medium","high","xhigh","max"]}},
+            {"id":"a","supported_endpoints":["/chat"],"reasoning_efforts":["low"]},
+            {"id":"b","supported_endpoints":["/chat"],"supported_parameters":["reasoning_effort"]}
+        ]}), Some("/chat"), false).unwrap();
+        assert_eq!(catalog.models, ["a", "b"]);
+        assert_eq!(catalog.capabilities["a"]["videoInput"], false);
+        assert_eq!(catalog.reasoning_efforts.len(), 1);
+        assert_eq!(
+            catalog.reasoning_efforts["a"],
+            ["low", "medium", "high", "xhigh", "max"]
         );
     }
 
@@ -2149,11 +2171,15 @@ mod tests {
             ]
         });
         assert_eq!(
-            parse_model_list_ids(&value, Some("/chat/completions")).unwrap(),
+            parse_model_catalog(&value, Some("/chat/completions"), false)
+                .unwrap()
+                .models,
             vec!["deepseek/deepseek-v4.1-flash", "gpt-6.2-sol"]
         );
         assert_eq!(
-            parse_model_list_ids(&value, Some("/messages")).unwrap(),
+            parse_model_catalog(&value, Some("/messages"), false)
+                .unwrap()
+                .models,
             vec!["claude-sonnet-5-5", "deepseek/deepseek-v4.1-flash"]
         );
     }
@@ -2179,7 +2205,7 @@ mod tests {
             ]
         });
         assert_eq!(
-            parse_model_list_ids(&value, None).unwrap(),
+            parse_model_catalog(&value, None, false).unwrap().models,
             vec!["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
         );
     }
@@ -2193,7 +2219,7 @@ mod tests {
             ]
         });
         assert_eq!(
-            parse_model_list_ids(&value, None).unwrap(),
+            parse_model_catalog(&value, None, false).unwrap().models,
             vec!["gemini-2.5-flash"]
         );
     }
@@ -2203,13 +2229,13 @@ mod tests {
         let value = json!({
             "error": { "code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT" }
         });
-        let err = parse_model_list_ids(&value, None).unwrap_err();
+        let err = parse_model_catalog(&value, None, false).unwrap_err();
         assert!(err.contains("API key not valid"), "{err}");
     }
 
     #[test]
     fn parse_model_list_rejects_unknown_shape() {
-        let err = parse_model_list_ids(&json!({ "hello": "world" }), None).unwrap_err();
+        let err = parse_model_catalog(&json!({ "hello": "world" }), None, false).unwrap_err();
         assert!(err.contains("data") && err.contains("models"), "{err}");
     }
 

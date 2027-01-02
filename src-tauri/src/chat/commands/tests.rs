@@ -4540,7 +4540,8 @@ fn fork_saved_history_while_source_is_generating() {
             test_chat_message("anchor", "assistant", "a1", 2),
             test_chat_message("next", "user", "q2", 3),
         ]);
-        let goal = crate::chat::goal::start(&mut source, "Keep working in the original").unwrap();
+        let goal =
+            crate::chat::goal::attach_legacy_goal(&mut source, "Keep working in the original");
         let source = repository(app).create(app, source).await.unwrap();
         let state = app.state::<AppState>();
         let runtime = state.chat_runtime();

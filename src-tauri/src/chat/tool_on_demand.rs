@@ -112,8 +112,7 @@ pub(crate) fn is_volatile_tail_tool(tool: &ChatToolDefinition) -> bool {
     if tool.source != "native" {
         return false;
     }
-    crate::chat::goal::is_goal_tool_name(&tool.name)
-        || tool.name == crate::scheduled_tasks::tools::TOOL_NAME
+    tool.name == crate::scheduled_tasks::tools::TOOL_NAME
         || matches!(
             tool.name.as_str(),
             "bot_items"

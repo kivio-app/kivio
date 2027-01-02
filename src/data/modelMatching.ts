@@ -95,7 +95,7 @@ export function seedModelDatabase(database: Record<string, unknown>) {
 // 返回的模型 ID 用连字符（`claude-sonnet-4-6`、`claude-opus-4-8`）。若不归一化，
 // `claude-sonnet-4-6` 精确匹配不到 `claude-sonnet-4.6`，会前缀退化到旧的 `claude-sonnet-4`
 // → 显示成 "Claude Sonnet 4"（错）。统一把 `.` 视作 `-` 后再比对。
-const normalizeSep = (value: string): string => value.replace(/\./g, '-')
+const normalizeSep = (value: string): string => value.replace(/[. _]/g, '-')
 
 // 版本延续判定：DB key 以数字结尾，且候选里紧跟其后的分段是「1~2 位纯数字」（`gpt-5` ← `gpt-5.6-luna`，
 // 归一化为 `gpt-5` ← `gpt-5-6-luna`），说明候选是更细的次级版本号（5 → 5.6），不能退化到基础版本，
@@ -206,13 +206,16 @@ export function resolveModelInfo(
 ): ModelInfo {
   const defaults = matchModel(providerModelDatabaseId(modelName, provider))
   const storedOverride = overrides?.[modelName]
-  const override = storedOverride?.advertisedVideoInput != null || storedOverride?.advertisedVideoGeneration != null
-    ? { ...storedOverride, capabilities: {
-      ...storedOverride.capabilities,
-      videoInput: storedOverride.capabilities?.videoInput ?? storedOverride.advertisedVideoInput,
-      videoGeneration: storedOverride.capabilities?.videoGeneration ?? storedOverride.advertisedVideoGeneration,
-    } }
-    : storedOverride
+  const levels = storedOverride?.reasoningEfforts ?? storedOverride?.advertisedReasoningEfforts
+  const override = storedOverride && { ...storedOverride, reasoningEfforts: levels }
+  if (override && (override.advertisedVideoInput != null || override.advertisedVideoGeneration != null || levels?.length)) {
+    override.capabilities = {
+      ...override.capabilities,
+      videoInput: override.capabilities?.videoInput ?? override.advertisedVideoInput,
+      videoGeneration: override.capabilities?.videoGeneration ?? override.advertisedVideoGeneration,
+      reasoning: override.capabilities?.reasoning ?? (levels?.length ? true : undefined),
+    }
+  }
 
   if (!defaults && !override) return {}
   if (!defaults) return { ...override, displayName: override?.displayName ?? override?.advertisedDisplayName }

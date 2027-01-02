@@ -963,7 +963,7 @@ pub(crate) async fn run_child_session(
             .web_search_mode
             .unwrap_or(crate::chat::types::WebSearchMode::Off),
         max_output_tokens,
-        automatic_planning: false,
+        planning: crate::chat::session_policy::PlanningMode::Off,
         max_model_steps: Some(max_steps),
         retry_attempts: 2,
         provider_tools_fallback_prompt: crate::chat::agent_preparation::PreparedChatPrompt {

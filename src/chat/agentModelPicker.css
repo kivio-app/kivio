@@ -55,6 +55,21 @@
   color: var(--text-faint);
 }
 
+.kv-effort__compact { display: none; }
+@container chat-main (max-width: 520px) {
+  .kv-agent-picker__effort-label:not([data-persistent="true"]) { display: none; }
+  .kv-effort__compact { display: block; }
+}
+
+.kv-agent-picker__effort-label[data-persistent="true"] {
+  color: #644297;
+  font-weight: 500;
+}
+
+.dark .kv-agent-picker__effort-label[data-persistent="true"] {
+  color: #c9afff;
+}
+
 /* 速度图标（单闪电 = Fast，双闪电 = Ultrafast）。 */
 .kv-agent-picker__speed-icon {
   flex-shrink: 0;
@@ -272,6 +287,31 @@ html[data-focus-source="keyboard"] .kv-agent-picker__agent:focus-visible {
   --effort-inactive: color-mix(in srgb, var(--text) 14%, var(--theme-surface));
 }
 
+/* Separate surface for the mode, with the same drag target in both states. */
+.kv-effort__infinity {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--effort-mid) 9%, var(--theme-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--effort-mid) 19%, transparent),
+    inset 1px 1px 2px rgb(255 255 255 / 38%), 0 2px 5px rgb(20 25 46 / 8%);
+}
+
+.kv-effort__continuous .kv-effort__infinity {
+  background: transparent;
+  box-shadow: none;
+}
+
+.kv-effort__mode-icon {
+  color: var(--effort-ink);
+}
+
+.dark .kv-effort__mode-icon {
+  color: var(--effort-night);
+}
+
 .kv-effort__track.is-placeholder::before {
   content: '';
   position: absolute;
@@ -280,7 +320,11 @@ html[data-focus-source="keyboard"] .kv-agent-picker__agent:focus-visible {
   border-radius: 99px;
 }
 
-.kv-effort__track.is-disabled,
+.kv-effort__track.is-disabled.kv-effort__continuous {
+  cursor: default;
+}
+
+.kv-effort__track.is-disabled:not(.kv-effort__continuous),
 .kv-effort__track.is-placeholder {
   pointer-events: none;
   opacity: .55;
@@ -293,15 +337,70 @@ html[data-focus-source="keyboard"] .kv-agent-picker__agent:focus-visible {
 .kv-effort__progress {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
   pointer-events: none;
 }
 
-.kv-effort__progress svg {
-  overflow: visible;
+.kv-effort__bed,
+.kv-effort__fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 22.3px;
+  transform: translateY(-50%);
   border-radius: 99px;
-  box-shadow: 0 2px 7px rgb(14 24 48 / 8%);
+  box-shadow: inset 0 1px 2px rgb(14 24 48 / 6%);
+  background: color-mix(in srgb, var(--effort-inactive) 62%, #9976ef1a);
+}
+
+/* Static treatment for unavailable GPU contexts and CLI automatic mode. */
+.kv-effort__fill {
+  width: min(100%, calc(var(--kv-effort-fill) + 12px));
+  background:
+    radial-gradient(ellipse at 68% 90%, color-mix(in srgb, var(--effort-glow) 40%, transparent), transparent 65%),
+    linear-gradient(150deg, var(--effort-first), var(--effort-mid) 54%, var(--effort-last));
+}
+
+.kv-effort__fill[data-auto="true"] {
+  width: 100%;
+  opacity: .32;
+}
+
+.kv-effort__material {
+  display: none;
+  position: absolute;
+  inset: -6px -8px;
+  width: calc(100% + 16px);
+  height: 42px;
+  max-width: none;
+}
+
+.has-material > .kv-effort__material {
+  display: block;
+}
+
+.has-material > .kv-effort__fill,
+.kv-effort__fill[data-off="true"],
+.kv-effort__tick[data-covered="true"] {
+  display: none;
+}
+
+.kv-effort__tick {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 2.8px;
+  height: 2.8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text-muted) 68%, var(--theme-surface));
+}
+
+.kv-effort__tick[data-lit="true"] {
+  background: var(--effort-highlight);
+  box-shadow: 0 0 2px rgb(0 0 0 / 16%);
+}
+
+.kv-effort__tick[data-muted="true"] {
+  opacity: .4;
 }
 
 .kv-effort__dot {
@@ -342,25 +441,32 @@ html[data-focus-source="keyboard"] .kv-effort__dot:focus-visible::after {
 
 .kv-effort__knob {
   position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  color: var(--effort-ink);
   top: 50%;
-  width: 25.5px;
-  height: 25.5px;
-  border: 1px solid rgb(20 29 53 / 9%);
+  width: 27px;
+  height: 27px;
   border-radius: 50%;
-  background: white;
-  box-shadow: 0 1px 3px rgb(8 21 48 / 11%), 0 3px 10px rgb(8 21 48 / 13%);
+  background: radial-gradient(ellipse at 30% 15%, var(--effort-glow), var(--effort-last));
+  box-shadow: 0 1px 3px rgb(8 21 48 / 11%), 0 3px 10px rgb(8 21 48 / 9%),
+    inset 0 0 0 1px rgb(255 255 255 / 50%);
 }
 
-.kv-effort__knob::after {
-  content: '';
-  position: absolute;
-  inset: 50% auto auto 50%;
-  transform: translate(-50%, -50%);
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 32% 26%, #ffffffaa 0 12%, transparent 24%), var(--effort-mid);
-  box-shadow: 0 0 4px color-mix(in srgb, var(--effort-mid) 38%, transparent);
+.kv-effort__continuous .kv-effort__knob {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* In the slider the canvas already provides the glass behind the glyph. */
+.has-material > .kv-effort__knob .kv-persistent-mark::before {
+  display: none;
+}
+
+.has-material > .kv-effort__knob {
+  background: transparent;
+  box-shadow: 0 1px 3px rgb(8 21 48 / 8%), 0 3px 8px rgb(8 21 48 / 7%);
 }
 
 .dark .kv-effort__value-text {

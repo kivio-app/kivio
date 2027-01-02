@@ -1,0 +1,57 @@
+/* Same 27px lens, palette and infinity path in the picker and the status row.
+   The running indicator never needs its own WebGL context. */
+.kv-persistent-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 27px;
+  height: 27px;
+  position: relative;
+  isolation: isolate;
+  border-radius: 50%;
+  color: var(--color-white, white);
+  pointer-events: none;
+}
+
+/* The mode lens in effort.frag samples its base-to-tint ramp from .37 to 1.
+   Use that range for the status row and for pickers without WebGL. */
+.kv-persistent-mark::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background:
+    radial-gradient(ellipse at 29% 11%, rgb(255 255 255 / 30%), transparent 31%),
+    radial-gradient(ellipse at 74% 98%, rgb(232 220 255 / 33%), transparent 34%),
+    linear-gradient(var(--effort-first) -58%, var(--effort-last) 98%);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 42%),
+    inset .8px 1px 1px rgb(255 255 255 / 44%),
+    inset -.6px -.7px 1px rgb(233 224 255 / 32%),
+    0 1px 3px rgb(8 21 48 / 8%), 0 3px 8px rgb(8 21 48 / 7%);
+}
+
+.kv-persistent-mark > svg {
+  grid-area: 1 / 1;
+}
+
+.kv-persistent-mark__orbit {
+  display: none;
+}
+
+@keyframes kv-persistent-orbit {
+  to { stroke-dashoffset: -56; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kv-persistent-mark:has(.kv-persistent-mark__orbit) > svg:first-child {
+    opacity: .48;
+  }
+
+  .kv-persistent-mark__orbit {
+    display: block;
+    stroke-dasharray: 14 42;
+    animation: kv-persistent-orbit 1.8s linear infinite;
+  }
+}

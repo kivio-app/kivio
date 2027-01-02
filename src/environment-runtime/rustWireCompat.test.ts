@@ -22,6 +22,39 @@ it('does not confuse inclusion in a shell snapshot after a drag with actual pinn
   expect(normalizeShellSnapshot({ conversations: [row] }).threads[0]?.pinned).toBe(false)
 })
 
+it('does not turn bare conversation.patched isPinned (group drag-pin) into top-pin and preserves fork/folder metadata', () => {
+  const initial = normalizeShellSnapshot({
+    snapshotSequence: 20,
+    projects: [],
+    sets: [],
+    bots: [],
+    threads: [{
+      id: 'child-1',
+      title: '分支对话',
+      createdAt: 100,
+      updatedAt: 200,
+      isPinned: false,
+      extra: {
+        pinned: false,
+        folder: 'LegacyProject',
+        forked_from: { conversation_id: 'root-1', title: '主对话' },
+      },
+    }],
+  })
+  expect(initial.threads[0]?.folder).toBe('LegacyProject')
+  expect(initial.threads[0]?.forkedFrom).toEqual({ conversationId: 'root-1', title: '主对话' })
+
+  const dragPinPatch = normalizeShellStoredEvent({
+    sequence: 21,
+    aggregateKind: 'conversation',
+    aggregateId: 'child-1',
+    eventType: 'conversation.patched',
+    payload: { id: 'child-1', isPinned: true },
+  })!
+  const afterDragPin = applyShellStreamEventsWithStatus(initial, [dragPinPatch]).snapshot
+  expect(afterDragPin.threads[0]?.pinned).toBe(false)
+})
+
 class FakeWs implements WebSocketLike {
   readyState = 1
   onopen: ((ev: unknown) => void) | null = null

@@ -71,13 +71,15 @@ async function embeddedSnapshot(id: string, includeSets: boolean) {
       conversations: {
         id: string; title: string; updated_at: number; created_at: number; archived: boolean; isRunning?: boolean
         agent_runtime?: { kind?: string; externalAgentId?: string; external_agent_id?: string }
-        bot_id?: string; project_id?: string; set_id?: string; pinned?: boolean; is_subagent?: boolean; triage?: { unread?: boolean }
+        bot_id?: string; project_id?: string; set_id?: string; folder?: string; pinned?: boolean; is_subagent?: boolean; triage?: { unread?: boolean }
+        forked_from?: { conversation_id?: string; conversationId?: string; title?: string | null } | null
+        forkedFrom?: { conversation_id?: string; conversationId?: string; title?: string | null } | null
       }[]
       runningConversationIds?: string[]
     }>(
       id,
       'chat_get_conversations',
-      includeSets ? { offset: 0, limit: 80, sidebar: true } : { offset: 0, limit: 150 },
+      includeSets ? { offset: 0, limit: 200, sidebar: true } : { offset: 0, limit: 200 },
     ),
     includeSets ? invokeOnEnvironment<{ sets: unknown[] }>(id, 'chat_get_sets', {}) : undefined,
   ])
@@ -91,7 +93,8 @@ async function embeddedSnapshot(id: string, includeSets: boolean) {
       isRunning: Boolean(row.isRunning || runningSet.has(row.id)),
       externalAgentId: row.agent_runtime?.kind === 'external'
         ? row.agent_runtime.externalAgentId ?? row.agent_runtime.external_agent_id : undefined,
-      botId: row.bot_id, projectId: row.project_id, setId: row.set_id, pinned: row.pinned, archived: row.archived, isSubagent: row.is_subagent,
+      botId: row.bot_id, projectId: row.project_id, setId: row.set_id, folder: row.folder, pinned: row.pinned, archived: row.archived, isSubagent: row.is_subagent,
+      forkedFrom: row.forked_from ?? row.forkedFrom ?? undefined,
     })),
   })
 }
@@ -209,10 +212,10 @@ export function observeDeviceWorkbench(
       data.rememberPins = (pins, rows) => {
         if (retired || (!rows && data.conversationPins === pins)) return
         pinGeneration += 1
-        // Older shell snapshots can predate the list response. Mirror only
-        // its order fields until the next shell publication, never full rows.
+        // Older shell or embedded snapshots can predate the list response. Mirror only
+        // its order fields until the next snapshot publication, never full rows.
         let snapshot = data.snapshot
-        if (!local && snapshot && rows?.length) {
+        if (snapshot && rows?.length) {
           const order = new Map(rows.map(({ id, updated_at, pinned }) => [id, { updatedAt: updated_at, pinned: !!pinned }]))
           snapshot = { ...snapshot, threads: snapshot.threads.map(thread => {
             const fields = order.get(thread.id)

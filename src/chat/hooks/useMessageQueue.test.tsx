@@ -169,7 +169,7 @@ describe('useMessageQueue', () => {
     expect(result.current.queued['conv-1'][2]).toMatchObject({ content: '明确排队', steering: false })
   })
 
-  it.each(['', '/goal 按图片修改', '/wizard 检查'])('prepares a rich insert before older queued work exactly once (%s)', async content => {
+  it.each(['', '/goal 按图片修改', '/persistent 按图片修改', '/wizard 检查'])('prepares a rich insert before older queued work exactly once (%s)', async content => {
     const attachments: PendingAttachment[] = [{ id: 'img', type: 'image', name: 'mock.png', path: 'mock.png' }]
     const { result, onSendMessage } = setup()
     mockSteer.mockResolvedValueOnce('handoff')
@@ -270,21 +270,6 @@ describe('useMessageQueue', () => {
     act(() => { result.current.enqueue('conv-1', '测试', []) })
     expect(result.current.commands).toBe(commands)
     expect(commands.enqueue('conv-1', '后续', [])?.content).toBe('后续')
-  })
-
-  it('向后端标记尚未提交的用户输入，提交为 follow-up 后清除标记', async () => {
-    const onPendingChange = vi.fn()
-    const { result } = renderHook(() => useMessageQueue({
-      onSendMessage: vi.fn().mockResolvedValue(true),
-      onRestoreToComposer: vi.fn(),
-      onPendingChange,
-    }))
-    let id = ''
-    act(() => { id = result.current.enqueue('conv-1', '用户优先', [])!.id })
-    expect(onPendingChange).toHaveBeenLastCalledWith('conv-1', true)
-
-    await act(async () => { await result.current.followUp(conversation, id) })
-    expect(onPendingChange).toHaveBeenLastCalledWith('conv-1', false)
   })
 
   it('sending a selected queued message leaves earlier messages queued', async () => {

@@ -868,7 +868,7 @@ pub(crate) fn test_run_config<'a>(state: &'a AppState, base_url: &str) -> AgentR
             thinking_level: None,
             web_search_mode: crate::chat::types::WebSearchMode::Off,
             max_output_tokens: 1024,
-            automatic_planning: false,
+            planning: crate::chat::session_policy::PlanningMode::Off,
             max_model_steps: Some(100),
             retry_attempts: 1,
             runtime_context: None,
@@ -3286,6 +3286,43 @@ async fn run_loop_steering_delivers_one_message_per_round() {
         .collect();
     assert_eq!(steer_ids, vec!["steer-a", "steer-b"]);
     assert_eq!(result.stream_outcome, "completed");
+}
+
+#[tokio::test]
+async fn persistent_review_stays_in_one_run_and_does_not_persist_internal_instructions() {
+    use crate::chat::session_policy::PlanningMode;
+    let host = Arc::new(TestHost::default());
+    let server = MockModelServer::start(vec![
+        final_answer_sse("First draft"),
+        final_answer_sse("Verified result"),
+        final_answer_sse("Ordinary result"),
+    ]);
+    let state = test_app_state();
+    let executor = Arc::new(RecordingExecutor::default());
+    let mut config = test_run_config(&state, &server.base_url);
+    config.planning = PlanningMode::Persistent;
+    config.max_model_steps = None;
+    let result = run_agent_loop(config, &host, &executor).await.unwrap();
+    assert_eq!(result.content, "Verified result");
+    let transcript = serde_json::to_string(&result.api_messages).unwrap();
+    assert!(!transcript.contains("<persistent_mode>"));
+    assert!(!transcript.contains("Review the proposed final answer"));
+
+    let mut next = test_run_config(&state, &server.base_url);
+    next.planning = PlanningMode::Auto;
+    next.runtime_messages.extend(result.api_messages);
+    next.runtime_messages
+        .push(serde_json::json!({"role":"user", "content":"Next question"}));
+    let result = run_agent_loop(next, &host, &executor).await.unwrap();
+    assert_eq!(result.content, "Ordinary result");
+    let bodies = server.captured_bodies();
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies[0].contains("<persistent_mode>"));
+    assert!(!bodies[0].contains("Review the proposed final answer"));
+    assert!(bodies[1].contains("First draft"));
+    assert!(bodies[1].contains("Review the proposed final answer"));
+    assert!(!bodies[2].contains("<persistent_mode>"));
+    assert!(!bodies[2].contains("Review the proposed final answer"));
 }
 
 /// pi 外层 while 的 followUp 语义：模型给出终答时信箱里还有插话 ⇒ 终答落成中间

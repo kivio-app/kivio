@@ -5,7 +5,6 @@ use crate::chat::attachments::{
     compose_text_attachments_for_api, compose_user_content_for_api, save_message_attachments,
     stored_image_paths_for_attachments, title_source_for_user_message, TextAttachmentInput,
 };
-use crate::chat::slash_commands::{builtin_goal_command, BuiltinGoalCommand};
 use crate::chat::storage::conversation_attachments_dir;
 use crate::chat::Attachment;
 use crate::chat::{ChatMessage, Conversation, ToolCallRecord, ToolCallStatus};
@@ -26,29 +25,6 @@ use super::title::{generate_title, is_placeholder_title};
 use super::turn_model::emit_turn_model;
 #[cfg(test)]
 use super::turn_model::record_turn_model;
-
-/// Continue an already-active Goal without creating a synthetic user message.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub(crate) async fn chat_continue_goal(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    conversation_id: String,
-) -> Result<serde_json::Value, String> {
-    continue_turn(app, state, conversation_id, None).await
-}
-
-/// A retry never edits history. The failure, tool receipts and injected user
-/// messages are the inputs to the next run on the same session leaf.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub(crate) async fn chat_retry_failed_reply(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    conversation_id: String,
-    message_id: String,
-    tail_id: String,
-) -> Result<serde_json::Value, String> {
-    continue_turn(app, state, conversation_id, Some((message_id, tail_id))).await
-}
 
 pub(super) fn retry_question<'a>(
     messages: &'a [ChatMessage],
@@ -81,11 +57,15 @@ pub(super) fn retry_question<'a>(
     Err(STALE.into())
 }
 
-async fn continue_turn(
+/// A retry never edits history. The failure, tool receipts and injected user
+/// messages are the inputs to the next run on the same session leaf.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub(crate) async fn chat_retry_failed_reply(
     app: AppHandle,
     state: State<'_, AppState>,
     conversation_id: String,
-    retry: Option<(String, String)>,
+    message_id: String,
+    tail_id: String,
 ) -> Result<serde_json::Value, String> {
     use crate::chat::agent::AgentRunEntry;
     let Some(send_reservation) = ChatSendReservation::try_acquire(state.inner(), &conversation_id)
@@ -100,27 +80,11 @@ async fn continue_turn(
             moved.moved_to_label, moved.moved_to_thread_id
         ));
     }
-    let (entry, content, images, skill, resumed_jobs) = if let Some((user_id, tail_id)) = retry {
-        let question = retry_question(&conversation.messages, &user_id, &tail_id)?;
-        let images =
-            stored_image_paths_for_attachments(&app, &conversation_id, &question.attachments)?;
-        let content = super::mutations::reply_input(&app, &conversation_id, question);
-        let skill = question.active_skill_id.clone();
-        let continuation = (question.id != tail_id).then_some(&[] as &[String]);
-        (
-            AgentRunEntry::Regenerate,
-            Some(content),
-            images,
-            skill,
-            continuation,
-        )
-    } else {
-        let goal = conversation.goal_state.as_ref().ok_or("No Goal exists")?;
-        if !crate::chat::goal::is_running(goal.status) {
-            return Err("Goal is not active".into());
-        }
-        (AgentRunEntry::Send, None, Vec::new(), None, None)
-    };
+    let question = retry_question(&conversation.messages, &message_id, &tail_id)?;
+    let images = stored_image_paths_for_attachments(&app, &conversation_id, &question.attachments)?;
+    let content = super::mutations::reply_input(&app, &conversation_id, question);
+    let skill = question.active_skill_id.clone();
+    let resumed_jobs = (question.id != tail_id).then_some(&[] as &[String]);
     if !state
         .sub_agents
         .resume_user_turn(&conversation_id, interruption_epoch)
@@ -133,10 +97,10 @@ async fn continue_turn(
         &state,
         &mut conversation,
         None,
-        content.as_deref(),
+        Some(&content),
         &images,
         skill.as_deref(),
-        entry,
+        AgentRunEntry::Regenerate,
         resumed_jobs,
         Default::default(),
     )
@@ -332,17 +296,11 @@ pub(crate) async fn send_user_message_when_idle(
             } else if options.silent_on_no_change {
                 let repository = crate::chat::repository::repository(app);
                 if let Ok(conversation) = repository.get(app, conversation_id).await {
-                    if !conversation
-                        .goal_state
-                        .as_ref()
-                        .is_some_and(|goal| crate::chat::goal::is_running(goal.status))
-                    {
-                        crate::chat::completion_notification::notify_reply_completed(
-                            app,
-                            state.inner(),
-                            &conversation,
-                        );
-                    }
+                    crate::chat::completion_notification::notify_reply_completed(
+                        app,
+                        state.inner(),
+                        &conversation,
+                    );
                 }
             }
             Ok(QueuedSendOutcome::Sent {
@@ -1863,40 +1821,18 @@ async fn send_reserved(
         None
     };
 
-    let goal_started = match builtin_goal_command(conversation.agent_runtime.kind, &content) {
-        Some(BuiltinGoalCommand::Start(objective)) => Some(objective),
-        Some(BuiltinGoalCommand::Empty) => {
-            strip_transcripts_for_frontend(&mut conversation);
-            return Ok(serde_json::json!({ "success": true, "conversation": conversation }));
-        }
-        None => None,
-    };
-    if goal_started.is_some()
-        && conversation.goal_state.as_ref().is_some_and(|goal| {
-            !matches!(
-                goal.status,
-                crate::chat::types::GoalStatus::Completed
-                    | crate::chat::types::GoalStatus::Cancelled
-            )
-        })
-    {
-        return Err(
-            "An unfinished Goal already exists. Use the Goal card's edit action to replace it."
-                .into(),
-        );
-    }
-    let resumed_waiting_goal = goal_started.is_none()
-        && conversation
-            .goal_state
-            .as_ref()
-            .is_some_and(|goal| matches!(goal.status, crate::chat::types::GoalStatus::Waiting));
-    let waiting_goal_guard = resumed_waiting_goal.then(|| {
-        let goal = conversation
-            .goal_state
-            .as_ref()
-            .expect("waiting Goal was checked");
-        (goal.id.clone(), goal.version)
-    });
+    // New composers serialize the canonical prefix. Older/remote composers
+    // may still send /goal. Normalize before saving or expanding attachments.
+    let (content, persistent) =
+        crate::chat::auto_plan::normalize_request(conversation.agent_runtime.kind, content)
+            .map_err(|()| {
+                if crate::settings::resolve_chat_language(&state.settings_read()).starts_with("zh")
+                {
+                    "在 /persistent 后写下任务。"
+                } else {
+                    "Enter a task after /persistent."
+                }
+            })?;
 
     // Keep the user's command and task verbatim. Skill instructions are resolved
     // in reply preparation, so send, retry and edit all use the same path.
@@ -1974,6 +1910,16 @@ async fn send_reserved(
     };
     let plan_mode = crate::chat::plan::is_plan_mode(&conversation.agent_plan_state);
     let fan_out = reply_arms.len() >= 2 && !plan_mode && selected_plan.is_none();
+    if persistent && (plan_mode || fan_out || conversation.bot_id.is_some()) {
+        return Err(
+            if crate::settings::resolve_chat_language(&state.settings_read()).starts_with("zh") {
+                "持续模式仅支持单模型的 Kivio Agent 执行模式。"
+            } else {
+                "Persistent mode requires a single model in Kivio Agent Act mode."
+            }
+            .into(),
+        );
+    }
     // fan-out 时所有臂共享一个 group_id；用户消息也打上它，便于前端把这一问的 N 答聚成一组。
     let group_id = if fan_out {
         Some(format!("grp_{}", Uuid::new_v4()))
@@ -2054,30 +2000,32 @@ async fn send_reserved(
             let app_state = state.inner();
             let user_message = user_message.clone();
             let provisional_title = provisional_title.clone();
-            let goal_started = goal_started.clone();
-            let waiting_goal_guard = waiting_goal_guard.clone();
             let selected_plan = selected_plan.clone();
             let plan_message_id = plan_message_id.clone();
-            let transfer_scope = context_transfer.as_ref().map(|t|t.target_scope.clone());
+            let transfer_scope = context_transfer.as_ref().map(|t| t.target_scope.clone());
             move |latest| {
-                if let Some(expected)=transfer_scope.as_deref() {
-                    if crate::chat::orchestration::credential_stamp(&app,latest)? != expected {
+                if let Some(expected) = transfer_scope.as_deref() {
+                    if crate::chat::orchestration::credential_stamp(&app, latest)? != expected {
                         return Err("The context transfer destination changed".into());
                     }
                 }
                 if let Some(check) = check_target {
                     check(latest)?;
                 }
-                if reuse_saved_input(&latest.messages, &user_message.id, direct_input)? != is_direct_retry {
+                if reuse_saved_input(&latest.messages, &user_message.id, direct_input)?
+                    != is_direct_retry
+                {
                     return Err("接收话题的私聊输入已变更".into());
                 }
                 if direct_input {
-                    crate::bots::direct::incoming(&app,latest,&user_message.id,is_direct_retry)?;
+                    crate::bots::direct::incoming(&app, latest, &user_message.id, is_direct_retry)?;
                 }
-                if let Some(quoted)=user_message.bot_direct_reply_to.as_deref() {
-                    let bot=latest.bot_id.as_deref().ok_or("当前话题不属于 Bot")?;
-                    crate::bots::routing::validate_binding(latest,bot)?;
-                    crate::bots::service(&app).store.direct_check_quote(quoted,bot,&latest.id)?;
+                if let Some(quoted) = user_message.bot_direct_reply_to.as_deref() {
+                    let bot = latest.bot_id.as_deref().ok_or("当前话题不属于 Bot")?;
+                    crate::bots::routing::validate_binding(latest, bot)?;
+                    crate::bots::service(&app)
+                        .store
+                        .direct_check_quote(quoted, bot, &latest.id)?;
                 }
                 if is_direct_retry {
                     if !latest.agent_runtime.is_external() {
@@ -2090,47 +2038,49 @@ async fn send_reserved(
                     }
                     if !fan_out {
                         let index = latest.messages.len() - 1;
-                        super::turn_model::record_turn_model_with_options(latest, index, &app_state.settings_read(), options);
+                        super::turn_model::record_turn_model_with_options(
+                            latest,
+                            index,
+                            &app_state.settings_read(),
+                            options,
+                        );
                     }
                 } else {
                     if latest.agent_runtime.is_external() {
-                        crate::external_agents::session::handoff::check_before_user_append(&app, latest)?;
+                        crate::external_agents::session::handoff::check_before_user_append(
+                            &app, latest,
+                        )?;
                     } else {
                         crate::chat::session_history::ensure_migrated(latest)?;
                         crate::chat::session_history::admit_pending_reports(latest)?;
-                        crate::chat::session_history::admit_input(latest, &user_message.id, vec![user_fact])?;
+                        crate::chat::session_history::admit_input(
+                            latest,
+                            &user_message.id,
+                            vec![user_fact],
+                        )?;
                     }
                     latest.messages.push(user_message);
                     if !fan_out {
                         let index = latest.messages.len() - 1;
-                        super::turn_model::record_turn_model_with_options(latest, index, &app_state.settings_read(), options);
+                        super::turn_model::record_turn_model_with_options(
+                            latest,
+                            index,
+                            &app_state.settings_read(),
+                            options,
+                        );
                     }
                 }
                 // 往归档对话里继续发 = 重新启用。否则侧栏排除归档后，乐观行一剪这条就消失。
                 latest.archived = false;
                 if let Some(plan) = selected_plan {
-                    if let Some(message) = latest.messages.iter_mut().find(|m| Some(m.id.as_str()) == plan_message_id.as_deref()) {
+                    if let Some(message) = latest
+                        .messages
+                        .iter_mut()
+                        .find(|m| Some(m.id.as_str()) == plan_message_id.as_deref())
+                    {
                         message.agent_plan = Some(plan.clone());
                     }
                     latest.agent_plan_state = plan;
-                }
-                if let Some(objective) = goal_started.as_deref() {
-                    if latest.goal_state.as_ref().is_some_and(|goal| {
-                        !matches!(goal.status, crate::chat::types::GoalStatus::Completed | crate::chat::types::GoalStatus::Cancelled)
-                    }) {
-                        return Err("An unfinished Goal already exists. Use the Goal card's edit action to replace it.".into());
-                    }
-                    crate::chat::goal::start(latest, objective)?;
-                } else if let Some((goal_id, goal_version)) = waiting_goal_guard.as_ref() {
-                    let goal = latest.goal_state.as_mut().ok_or("The waiting Goal no longer exists")?;
-                    if goal.id != *goal_id || goal.version != *goal_version || goal.status != crate::chat::types::GoalStatus::Waiting {
-                        return Err("The Goal changed before the user reply was saved; retry the message".into());
-                    }
-                    goal.version += 1;
-                    goal.status = crate::chat::types::GoalStatus::Active;
-                    goal.status_reason = None;
-                    goal.active_run_id = None;
-                    goal.updated_at = chrono::Local::now().timestamp();
                 }
                 if let Some(title) = provisional_title {
                     if is_placeholder_title(&latest.title) {
@@ -2186,9 +2136,6 @@ async fn send_reserved(
     let resumed = state
         .sub_agents
         .resume_user_turn(&conversation_id, interruption_epoch);
-    if goal_started.is_some() || resumed_waiting_goal {
-        crate::chat::goal::emit_goal_state(&app, &conversation);
-    }
     if let Some(on_user_message_saved) = on_user_message_saved {
         on_user_message_saved();
     }

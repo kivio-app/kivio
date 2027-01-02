@@ -85,6 +85,8 @@ interface SidebarSessionSnapshot {
   conversationPins: Record<string, ConversationPin[]>
   rowsReady: boolean
   groupsReady: boolean
+  savedAt: number
+  snapshotSequence: number
 }
 
 const MAX_SESSION_SIDEBAR_SNAPSHOTS = 8
@@ -100,9 +102,16 @@ function updateSessionSidebarSnapshot(session: number, patch: Partial<SidebarSes
     conversationPins: {},
     rowsReady: false,
     groupsReady: false,
+    savedAt: 0,
+    snapshotSequence: 0,
   }
   sessionSidebarSnapshots.delete(session)
-  sessionSidebarSnapshots.set(session, { ...previous, ...patch })
+  sessionSidebarSnapshots.set(session, {
+    ...previous,
+    ...patch,
+    savedAt: patch.savedAt ?? Date.now(),
+    snapshotSequence: Math.max(previous.snapshotSequence, patch.snapshotSequence ?? 0),
+  })
   if (sessionSidebarSnapshots.size > MAX_SESSION_SIDEBAR_SNAPSHOTS) {
     sessionSidebarSnapshots.delete(sessionSidebarSnapshots.keys().next().value!)
   }
@@ -650,7 +659,9 @@ export const Sidebar = memo(function Sidebar({
   const [hasAuthoritativeCatalogRuns, setHasAuthoritativeCatalogRuns] = useState(false)
   const view = useSyncExternalStore(subscribeEnvironmentView, environmentView)
   const propsMatchView = !ownerEnvironmentId || !view.environmentId || ownerEnvironmentId === view.environmentId
-  const activeCurrentConversationId = transitionConversationId ?? (propsMatchView ? currentConversationId : undefined)
+  const activeCurrentConversationId =
+    transitionConversationId
+    ?? (propsMatchView ? currentConversationId : (getRouteConversationId() ?? undefined))
   const activeOpenConversation = propsMatchView
     && (!openConversation || !(openConversation.environmentId ?? openConversation.environment_id) || !view.environmentId
       || (openConversation.environmentId ?? openConversation.environment_id) === view.environmentId)
@@ -791,7 +802,18 @@ export const Sidebar = memo(function Sidebar({
   const [source, setSource] = useState(view)
   if (source !== view) {
     const nextSession = environmentReadScope()
-    const warm = nextSession > 0 ? sessionSidebarSnapshots.get(nextSession) : undefined
+    const candidateWarm = nextSession > 0 ? sessionSidebarSnapshots.get(nextSession) : undefined
+    const nextDevice = directory.catalog.find(host => host.environmentId === view.environmentId)
+    const warmStale = Boolean(
+      candidateWarm
+      && nextDevice?.snapshot
+      && (
+        (nextDevice.snapshot.snapshotSequence ?? 0) > candidateWarm.snapshotSequence
+        || (nextDevice.snapshotAt ?? 0) > candidateWarm.savedAt
+      ),
+    )
+    const warm = warmStale ? undefined : candidateWarm
+    const nextFlatScope = initialFlatScope(flatView)
     setSource(view)
     setConversations(warm?.conversations ?? [])
     setDelegatedParents(warm?.delegatedParents ?? {})
@@ -813,7 +835,7 @@ export const Sidebar = memo(function Sidebar({
     setProjectSaving(false)
     setSetDialogSaving(false)
     setSectionMenuAnchor(null)
-    setFlatScope(initialFlatScope(flatView))
+    setFlatScope((prev) => (nextFlatScope === 'all' && prev === 'ungrouped' ? prev : nextFlatScope))
     setRowsReady(warm?.rowsReady ?? false)
     setGroupsReady(warm?.groupsReady ?? false)
     setLoading(!(warm?.rowsReady || warm?.groupsReady))
@@ -858,6 +880,8 @@ export const Sidebar = memo(function Sidebar({
 
   // Selection/callbacks are navigation state, not catalog invalidations. Read the
   // latest committed props when a request finishes without restarting it.
+  const activeDeviceSnapshotRef = useRef({ snapshotSequence: 0 })
+  activeDeviceSnapshotRef.current.snapshotSequence = activeDevice?.snapshot?.snapshotSequence ?? 0
   const sidebarInputsRef = useRef({
     propsMatchView,
     selectedProject: activeSelectedProject,
@@ -928,6 +952,7 @@ export const Sidebar = memo(function Sidebar({
                 conversations: catalog.conversations,
                 delegatedParents: catalog.delegatedParents,
                 rowsReady: true,
+                snapshotSequence: activeDeviceSnapshotRef.current.snapshotSequence,
               })
               if (Array.isArray(catalog.runningConversationIds)) {
                 setHasAuthoritativeCatalogRuns(true)
@@ -957,6 +982,7 @@ export const Sidebar = memo(function Sidebar({
                 sets: setResult.value,
                 conversationPins: pinResult.value,
                 groupsReady: true,
+                snapshotSequence: activeDeviceSnapshotRef.current.snapshotSequence,
               })
               // A late response must never clear the group the user has since
               // selected using a closure from a previous navigation, nor wipe an
@@ -1472,16 +1498,31 @@ export const Sidebar = memo(function Sidebar({
   const sidebarOpenConversation = delegatedParent
     ?? (activeOpenConversation && !delegatedParents[activeOpenConversation.id] ? activeOpenConversation : null)
 
+  const showingSummary = !!onNavigateDevice && !!activeDevice?.snapshot && (!groupsReady || !rowsReady)
+  const showingSummaryRef = useRef(showingSummary)
+  showingSummaryRef.current = showingSummary
+
   const visibleConversations = useMemo(() => {
     // 侧栏永不展示已归档（后端 list 也会滤；这里再兜一层防脏数据/旧索引）
-    const active = conversations.filter(
-      (item) => !item.archived && !suppressedConversationIds.has(item.id),
-    )
+    const active = showingSummary
+      ? []
+      : conversations.filter(
+        (item) => !item.archived && !suppressedConversationIds.has(item.id),
+      )
     // 当前打开的对话即使已被归档 / 不在最近 80 里，也要留在侧栏，否则用户对着正文找不到入口。
     // 刚从侧栏归档的除外：那条在 suppressed 里，不能又并回来。
+    // 跨设备切换尚未完整水合（showingSummary）且目标设备摘要里已有该会话时，不提前拆出单行。
     const withOpen = (() => {
       if (!sidebarOpenConversation || suppressedConversationIds.has(sidebarOpenConversation.id)) return active
       if (active.some((item) => item.id === sidebarOpenConversation.id)) return active
+      if (
+        showingSummary
+        && activeDevice?.snapshot?.threads.some(
+          (thread) => thread.id === sidebarOpenConversation.id && !thread.archived && thread.archivedAt == null,
+        )
+      ) {
+        return active
+      }
       return [{ ...sidebarOpenConversation, archived: false }, ...active]
     })()
     if (activeOptimisticConversations.length === 0) return applyPinOverrides(withOpen, pinOverrides)
@@ -1508,7 +1549,7 @@ export const Sidebar = memo(function Sidebar({
       ...visibleOptimisticConversations,
       ...withOpen.filter((item) => !optimisticIds.has(item.id)),
     ], pinOverrides)
-  }, [conversations, delegatedParents, effectiveGeneratingConversationIds, sidebarOpenConversation, activeOptimisticConversations, pinOverrides, suppressedConversationIds])
+  }, [activeDevice, conversations, delegatedParents, effectiveGeneratingConversationIds, showingSummary, sidebarOpenConversation, activeOptimisticConversations, pinOverrides, suppressedConversationIds])
 
   const projectConversationMap = useMemo(() => {
     const map = new Map<string, ForkConversationGroup[]>()
@@ -1538,7 +1579,6 @@ export const Sidebar = memo(function Sidebar({
       rememberPins?.(conversationPins, rowScope.current === pinScope.current ? conversations : undefined)
     }
   }, [groupsReady, rememberPins, conversationPins, conversations, view, directory.owner])
-  const showingSummary = !!onNavigateDevice && !!activeDevice?.snapshot && (!groupsReady || !rowsReady)
   const groupHosts = showingSummary ? directory.catalog : directory.devices
   const groupThreads = useMemo(() => groupHosts === directory.devices ? otherThreads : otherDeviceThreads(groupHosts),
     [groupHosts, directory.devices, otherThreads])
@@ -1585,7 +1625,14 @@ export const Sidebar = memo(function Sidebar({
   const handleGroupListScroll = useCallback(() => {
     const el = groupScrollRef.current
     if (el && (el.scrollTop > 0 || el.scrollHeight > el.clientHeight)) {
-      lastScrollTopRef.current = el.scrollTop
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+      const clampedDuringHandoff =
+        showingSummaryRef.current
+        && lastScrollTopRef.current > maxScroll
+        && el.scrollTop >= maxScroll - 1
+      if (!clampedDuringHandoff) {
+        lastScrollTopRef.current = el.scrollTop
+      }
     }
     const owner = scrollOwnerRef.current
     setListScrolling(true, owner)
@@ -1622,6 +1669,7 @@ export const Sidebar = memo(function Sidebar({
   const projectDrag = useInsertionReorder({
     listRef: groupScrollRef,
     rowSelector: '.kv-sidebar-group',
+    verticalDragThreshold: 12,
     onDrop: (id, toIndex) => {
       const nextIds = moveIdToIndex(projectIds, id, toIndex)
       setProjects((previous) => applyIdOrder(previous, nextIds))
@@ -1671,6 +1719,7 @@ export const Sidebar = memo(function Sidebar({
   const setDrag = useInsertionReorder({
     listRef: groupScrollRef,
     rowSelector: '.kv-sidebar-group',
+    verticalDragThreshold: 12,
     onDrop: (id, toIndex) => {
       const nextIds = moveIdToIndex(setIds, id, toIndex)
       setSets((previous) => applyIdOrder(previous, nextIds))
@@ -1774,19 +1823,25 @@ export const Sidebar = memo(function Sidebar({
       ? flatConversations
       // 只影响经典视图「最近」的显示；分组列表、搜索与清空不受影响。
       : recentConversations.filter(conversation =>
-        (!recentHidesProjects || !projects.some(project => conversationBelongsToProject(conversation, project)))
+        (!recentHidesProjects || (!conversationProjectId(conversation) && !projects.some(project => conversationBelongsToProject(conversation, project))))
         && (!recentHidesSets || !(conversation.set_id ?? conversation.setId)))
     return flattenForkGroups(orderForkedRecentConversations(scoped))
   }, [flatView, flatConversations, recentConversations, recentHidesProjects, recentHidesSets, projects])
-  // Keep the authorized, navigation-only directory on screen until the editor owns its rows.
+  // Keep the authorized, navigation-only directory on screen until the editor owns its rows and groups.
   const recentThreads = useMemo(() => {
-    if (rowsReady || !activeDevice?.snapshot) return otherThreads
+    if (!showingSummary || !activeDevice?.snapshot) return otherThreads
     const owned = new Set(visibleConversations.map(item => item.id))
     return [...otherThreads, ...otherDeviceThreads([activeDevice]).filter(row => !owned.has(row.thread.id))]
-  }, [rowsReady, activeDevice, otherThreads, visibleConversations])
-  const listedDeviceThreads = recentThreads.filter(({ thread }) => flatView
-    ? effectiveFlatScope === 'all' || (effectiveFlatScope === 'ungrouped' && !thread.projectId && !thread.setId)
-    : (!recentHidesProjects || !thread.projectId) && (!recentHidesSets || !thread.setId))
+  }, [showingSummary, activeDevice, otherThreads, visibleConversations])
+  const listedDeviceThreads = recentThreads.filter(({ host, thread }) => {
+    const inProject = Boolean(
+      thread.projectId
+      || (thread.folder && host.snapshot?.projects.some(project => project.name === thread.folder)),
+    )
+    return flatView
+      ? effectiveFlatScope === 'all' || (effectiveFlatScope === 'ungrouped' && !inProject && !thread.setId)
+      : (!recentHidesProjects || !inProject) && (!recentHidesSets || !thread.setId)
+  })
   const openFlatScope = (scope: string) => {
     const linked = linkedScopes.find(item => item.value === scope)
     if (linked) {
@@ -1945,6 +2000,7 @@ export const Sidebar = memo(function Sidebar({
       <SidebarBotsSection
         onCollaborate={directory.hosts.length > 1 ? onOpenDevices : undefined}
         directory={directory}
+        conversationsReady={!showingSummary}
         onNavigateDevice={onNavigateDevice}
         lang={lang}
         conversations={visibleConversations}

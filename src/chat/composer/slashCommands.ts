@@ -186,7 +186,7 @@ export function findComposerFileMentions(value: string): ComposerFileMentionMatc
 }
 
 const KNOWN_INLINE_COMMANDS = new Set([
-  'plan', 'goal', 'compact', 'review', 'schedule', 'help', 'new', 'reload',
+  'plan', 'goal', 'persistent', 'compact', 'review', 'schedule', 'help', 'new', 'reload',
   'settings', 'clear', 'tools', 'attach', 'swarm', 'commit',
   'grill-me', 'teamwork', 'learn', 'boost', 'browser', 'caveman',
   'caveman-review', 'caveman-commit', 'caveman-compress', 'caveman-help', 'caveman-stats',

@@ -1083,6 +1083,8 @@ export type ModelInfo = {
   /** Latest upstream capability, separate from the user's explicit override. */
   advertisedVideoInput?: boolean
   advertisedVideoGeneration?: boolean
+  /** Provider discovery metadata, distinct from the user's reasoningEfforts override. */
+  advertisedReasoningEfforts?: string[]
   advertisedDisplayName?: string
   contextWindow?: number
   maxOutput?: number
@@ -2034,7 +2036,7 @@ export const api = {
   getSettings: async () => normalizeSettingsSnapshot(await invokeEntity<SettingsSnapshot>('get_settings')),
   onKivioSettingsChanged: (listener: (event: SettingsChangedEvent) => void) =>
     on<SettingsChangedEvent>('kivio-settings-changed', listener),
-  // 某模型可选的思考等级列表（用户覆盖 modelOverrides → 模型库 reasoningEfforts → 家族兜底）。
+  // 某模型可选的思考等级列表（手动选择 → 供应商声明 → 模型库 → 家族兜底）。
   thinkingCapabilitiesForModel: (model: string, providerId?: string) =>
     invokeEntity<ThinkingCapabilities>('chat_thinking_capabilities_for_model', { model, providerId }),
   getDefaultPromptTemplates: () => invokeEntity<DefaultPromptTemplates>('get_default_prompt_templates'),
@@ -2102,7 +2104,12 @@ export const api = {
   fetchModels: (providerId: string, provider?: ProviderConnectionInput) =>
     invokeEntity<string[]>('fetch_models', { providerId, provider }),
   fetchModelCatalog: (providerId: string, provider?: ProviderConnectionInput) =>
-    invokeEntity<{ models: string[]; displayNames?: Record<string, string>; capabilities: Record<string, NonNullable<ModelInfo['capabilities']>> }>('fetch_models', { providerId, provider, includeCapabilities: true }),
+    invokeEntity<{
+      models: string[]
+      displayNames?: Record<string, string>
+      reasoningEfforts?: Record<string, string[]>
+      capabilities: Record<string, NonNullable<ModelInfo['capabilities']>>
+    }>('fetch_models', { providerId, provider, includeCapabilities: true }),
   testProviderConnection: (providerId: string, provider?: ProviderConnectionInput) =>
     invokeEntity<{ success: boolean; error?: string }>('test_provider_connection', { providerId, provider }),
 

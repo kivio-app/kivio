@@ -339,6 +339,7 @@ impl ChatProtocolState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn running_snapshot(
         &self,
         conversation_id: &str,

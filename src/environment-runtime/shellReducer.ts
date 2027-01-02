@@ -78,6 +78,8 @@ export interface ShellThreadRow {
   readonly model?: string
   readonly pinned?: boolean
   readonly pinnedAt?: string | number | null
+  readonly folder?: string | null
+  readonly forkedFrom?: { readonly conversationId: string; readonly title?: string | null } | null
   readonly unread?: boolean
   readonly archived?: boolean
   readonly archivedAt?: string | number | null
@@ -630,6 +632,24 @@ export function normalizeShellThreadRow(raw: unknown): ShellThreadRow {
           relationshipToParent: isSubagent ? 'subagent' : 'delegation',
         }
       : undefined
+  const rawFork = source.forked_from ?? source.forkedFrom
+  const forkRec = isPlainRecord(rawFork) ? rawFork : null
+  const forkParentId = forkRec
+    ? (typeof forkRec.conversation_id === 'string'
+        ? forkRec.conversation_id
+        : typeof forkRec.conversationId === 'string'
+          ? forkRec.conversationId
+          : '').trim()
+    : ''
+  const forkedFrom = forkParentId
+    ? {
+        conversationId: forkParentId,
+        ...(typeof forkRec?.title === 'string' ? { title: forkRec.title } : {}),
+      }
+    : undefined
+  const folder = typeof source.folder === 'string' && source.folder.trim()
+    ? source.folder
+    : undefined
   const createdAt =
     typeof rec.createdAt === 'number' || typeof rec.createdAt === 'string'
       ? rec.createdAt
@@ -652,6 +672,8 @@ export function normalizeShellThreadRow(raw: unknown): ShellThreadRow {
     ...(typeof externalReasoning === 'string' && externalReasoning ? { externalReasoning } : {}),
     ...(typeof externalServiceTier === 'string' && externalServiceTier ? { externalServiceTier } : {}),
     ...(pinned !== undefined ? { pinned } : {}),
+    ...(folder !== undefined ? { folder } : {}),
+    ...(forkedFrom !== undefined ? { forkedFrom } : {}),
     ...(status !== undefined ? { status } : {}),
     ...(waitKind !== undefined ? { waitKind } : {}),
     ...(lineage !== undefined ? { lineage } : {}),
@@ -831,7 +853,11 @@ export function normalizeShellStoredEvent(raw: unknown): ShellStreamDeltaEvent |
           ...(rowRec.waitKind !== undefined || rowRec.wait_kind !== undefined || patchSource.status === 'idle'
             ? { waitKind: patchSource.waitKind ?? null }
             : {}),
-          ...(rowRec.pinned !== undefined || rowRec.isPinned !== undefined || rowRec.is_pinned !== undefined
+          // `conversation.patched` with bare `isPinned` signals a group drag-pin change
+          // (snapshot retention), not top-pin (`conversation.pinned`). Only apply `pinned`
+          // when the patch explicitly carries `pinned` or `extra.pinned`.
+          ...(typeof rowRec.pinned === 'boolean'
+            || (isPlainRecord(rowRec.extra) && typeof rowRec.extra.pinned === 'boolean')
             ? { pinned: patchSource.pinned }
             : {}),
           ...(rowRec.unread !== undefined ? { unread: Boolean(rowRec.unread) } : {}),

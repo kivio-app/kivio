@@ -226,7 +226,7 @@ async fn stop_generation(
             conversation_id,
             move || {
                 // Capture the stopped Goal/turn while holding the same storage
-                // lock used by Send, Goal Resume/Edit and conversation deletion.
+                // lock used by Send and conversation deletion.
                 let path = crate::chat::storage::conversation_file_path(&app_for_stop, &stopped_id);
                 let goal = path
                     .as_ref()
@@ -435,7 +435,7 @@ fn delayed_stop_only_pauses_the_goal_version_it_captured() {
     }))
     .unwrap();
     assert!(conversation.goal_state.is_none());
-    let goal = crate::chat::goal::start(&mut conversation, "Check the run").unwrap();
+    let goal = crate::chat::goal::attach_legacy_goal(&mut conversation, "Check the run");
     let mut stopped = crate::chat::storage::RestartGoal {
         id: goal.id,
         version: goal.version,

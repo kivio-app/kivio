@@ -4,6 +4,13 @@ use crate::mcp::ChatToolDefinition;
 use crate::settings::{ChatToolsConfig, ModelProvider, Settings};
 use serde_json::Value;
 
+#[derive(Clone, Copy)]
+pub(crate) enum PlanningMode {
+    Off,
+    Auto,
+    Persistent,
+}
+
 #[derive(Clone)]
 pub struct ApplicationRunConfig<'a> {
     pub(crate) state: &'a crate::state::AppState,
@@ -46,7 +53,7 @@ pub struct ApplicationRunConfig<'a> {
     /// 决定本 run 是否暴露 `search_web`（ThirdParty）或请求内置搜索（Builtin，且模型支持）。
     pub web_search_mode: crate::chat::types::WebSearchMode,
     pub max_output_tokens: u32,
-    pub(crate) automatic_planning: bool,
+    pub(crate) planning: PlanningMode,
     pub max_model_steps: Option<u32>,
     pub retry_attempts: usize,
     pub provider_tools_fallback_prompt: crate::chat::agent_preparation::PreparedChatPrompt,
@@ -173,9 +180,11 @@ impl<'a> AppSessionPolicy<'a> {
             bot_turn_context: config.bot_turn_context.clone(),
             fallback_prompt: config.provider_tools_fallback_prompt.clone(),
             tried_skill_only_tools: false,
-            auto_plan: config
-                .automatic_planning
-                .then(super::auto_plan::AutoPlan::default),
+            auto_plan: match config.planning {
+                PlanningMode::Off => None,
+                PlanningMode::Auto => Some(super::auto_plan::AutoPlan::default()),
+                PlanningMode::Persistent => Some(super::auto_plan::AutoPlan::persistent()),
+            },
             wait_check: Default::default(),
             commands: config.state.background_commands_handle(),
             limit_summary: false,
@@ -285,6 +294,14 @@ impl SessionPolicy for AppSessionPolicy<'_> {
     }
 
     fn tools_rejected(&mut self, run: RunSnapshot<'_>) -> ToolsRejected {
+        // A provider that rejected tools cannot execute the verification pass.
+        if self
+            .auto_plan
+            .as_ref()
+            .is_some_and(|plan| plan.is_persistent())
+        {
+            self.auto_plan = None;
+        }
         let skill_only: Vec<_> = run
             .tools
             .iter()
@@ -481,6 +498,18 @@ impl SessionPolicy for AppSessionPolicy<'_> {
                 {
                     return Ok(TurnDecision::Stop);
                 }
+                // The SDK calls this hook after tool rounds too. Only intercept
+                // a proposed final answer. Queued input and cancellation win.
+                if !self.limit_summary
+                    && run.history.last().and_then(RuntimeMessage::role)
+                        == Some(crate::chat::model::ModelRole::Assistant)
+                    && control.active()
+                    && !control.has_pending(InputKind::Steer)
+                    && !control.has_pending(InputKind::FollowUp)
+                    && plan.request_review()
+                {
+                    return Ok(TurnDecision::Continue);
+                }
             }
             Ok(TurnDecision::Default)
         })
@@ -493,7 +522,20 @@ impl SessionPolicy for AppSessionPolicy<'_> {
         control: AgentRunHandle,
     ) -> PolicyFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            if let Some(plan) = &self.auto_plan {
+            if let Some(plan) = &mut self.auto_plan {
+                // Request-only context. Neither the instruction nor this internal
+                // review becomes a saved user message or leaks to the next run.
+                if plan.is_persistent() {
+                    request
+                        .history
+                        .push(RuntimeMessage::system(super::auto_plan::PERSISTENT));
+                    if plan.take_review() {
+                        request.history.push(RuntimeMessage::text(
+                            crate::chat::model::ModelRole::User,
+                            super::auto_plan::VERIFY,
+                        ));
+                    }
+                }
                 // Follow-ups are admitted at the answer boundary. If one is waiting
                 // behind a poll or stalled tools, summarize once to reach that boundary.
                 if plan.stalled()
@@ -720,7 +762,7 @@ pub(crate) async fn run_session(
 }
 
 fn application_result(
-    result: crate::chat::agent::types::AgentRunResult,
+    mut result: crate::chat::agent::types::AgentRunResult,
     policy: &mut AppSessionPolicy<'_>,
 ) -> ApplicationRunResult {
     use crate::chat::agent::history::export_history;
@@ -785,6 +827,11 @@ fn application_result(
         }
         _ => None,
     };
+    if matches!(result.status, AgentRunStatus::Completed) && degraded.is_none() {
+        if let Some(plan) = &policy.auto_plan {
+            plan.settle_review(&mut result.segments, &result.content);
+        }
+    }
     ApplicationRunResult {
         content: result.content,
         reasoning: result.reasoning,

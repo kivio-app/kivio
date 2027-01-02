@@ -142,3 +142,9 @@ describe('resolveModelInfo', () => {
     expect(resolved.omitTemperature).toBe(true)
   })
 })
+
+it('matches spaced and underscored catalog names without promoting a different minor release', () => {
+  expect(matchModel('vendor/Model_4.6_1214')).toEqual(matchModelExact('vendor/model-4.6'))
+  expect(matchModel('Model 4.6 Custom')).toEqual(matchModelExact('model-4.6'))
+  expect(matchModel('Model_4_9')).toBeNull()
+})

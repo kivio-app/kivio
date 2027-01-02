@@ -1210,7 +1210,7 @@ async fn run_builtin_agent_node(
             .and_then(|c| c.thinking_level.map(str::to_string)),
         web_search_mode,
         max_output_tokens,
-        automatic_planning: false,
+        planning: crate::chat::session_policy::PlanningMode::Off,
         max_model_steps: Some(30),
         retry_attempts,
         provider_tools_fallback_prompt: system_prompt,

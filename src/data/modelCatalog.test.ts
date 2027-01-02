@@ -64,3 +64,32 @@ describe('imported model video capabilities', () => {
       .toMatchObject({ vision: true, videoInput: false })
   })
 })
+
+it('refreshes advertised levels separately from manual selections and old host responses', () => {
+  const previous = {
+    ...provider,
+    modelOverrides: {
+      'known-video': { reasoningEfforts: ['high'], advertisedReasoningEfforts: ['low'] },
+      old: { advertisedReasoningEfforts: ['max'] },
+      off: { reasoningEfforts: [] },
+    },
+  }
+  const models = ['known-video', 'new', 'off', 'none']
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+  const catalog = { models, capabilities: {} }
+  const imported = applyModelCatalog(previous, {
+    ...catalog, reasoningEfforts: { 'known-video': levels, new: levels, off: levels, none: [], hidden: levels },
+  })
+  const overrides = imported.modelOverrides
+  expect(overrides).not.toHaveProperty('hidden')
+  expect(overrides).not.toHaveProperty('old')
+  expect(overrides?.['known-video']?.advertisedReasoningEfforts).toEqual(levels)
+  expect(resolveModelInfo('known-video', overrides).reasoningEfforts).toEqual(['high'])
+  expect(resolveModelInfo('new', overrides)).toMatchObject({ reasoningEfforts: levels, capabilities: { reasoning: true } })
+  expect(resolveModelInfo('off', overrides).reasoningEfforts).toEqual([])
+  expect(resolveModelInfo('none', overrides).reasoningEfforts).toEqual([])
+  expect(applyModelCatalog({ ...previous, ...imported }, catalog).modelOverrides).toEqual(overrides)
+  expect(applyModelCatalog({ ...previous, ...imported }, { ...catalog, reasoningEfforts: {} }).modelOverrides)
+    .toEqual({ 'known-video': { reasoningEfforts: ['high'] }, off: { reasoningEfforts: [] } })
+  expect(previous.modelOverrides['known-video'].advertisedReasoningEfforts).toEqual(['low'])
+})

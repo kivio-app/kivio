@@ -1,15 +1,29 @@
 import type { ConversationListItem } from './types'
 import { orderGroupConversations, partitionPinnedFirst, type ConversationPin } from './conversationPins'
 
-export interface ForkConversationGroup {
-  root: ConversationListItem
-  children: ConversationListItem[]
+export interface ForkOriginRef {
+  readonly conversation_id?: string | null
+  readonly conversationId?: string | null
+  readonly title?: string | null
+}
+
+export interface ForkableConversation {
+  readonly id: string
+  readonly updated_at?: number
+  readonly pinned?: boolean | null
+  readonly forked_from?: ForkOriginRef | null
+  readonly forkedFrom?: ForkOriginRef | null
+}
+
+export interface ForkConversationGroup<T extends ForkableConversation = ConversationListItem> {
+  root: T
+  children: T[]
   /** 根对话与子分支中最新的更新时间，用于时间线排序时让活跃分支带动主对话上浮。 */
   effectiveUpdatedAt: number
 }
 
 /** 读取对话的直接分叉来源对话 ID（兼容 snake_case 与 camelCase）。 */
-export function forkParentId(conv: Pick<ConversationListItem, 'forked_from' | 'forkedFrom'>): string | null {
+export function forkParentId(conv: Pick<ForkableConversation, 'forked_from' | 'forkedFrom'>): string | null {
   const origin = conv.forked_from ?? conv.forkedFrom
   const id = (origin?.conversation_id ?? origin?.conversationId)?.trim()
   return id || null
@@ -22,18 +36,20 @@ export function forkParentId(conv: Pick<ConversationListItem, 'forked_from' | 'f
  * - 若子分支被显式置顶而祖先未置顶，子分支保留在顶层，避免置顶项藏进未置顶的折叠行中；
  * - 子分支按置顶优先、更新时间倒序排列。
  */
-export function buildForkGroups(conversations: readonly ConversationListItem[]): ForkConversationGroup[] {
+export function buildForkGroups<T extends ForkableConversation>(
+  conversations: readonly T[],
+): ForkConversationGroup<T>[] {
   if (conversations.length === 0) return []
-  const byId = new Map<string, ConversationListItem>()
+  const byId = new Map<string, T>()
   for (const conv of conversations) {
     byId.set(conv.id, conv)
   }
 
-  const resolveVisibleRoot = (conv: ConversationListItem): ConversationListItem | null => {
+  const resolveVisibleRoot = (conv: T): T | null => {
     let cursor = forkParentId(conv)
     if (!cursor || cursor === conv.id || !byId.has(cursor)) return null
     const visited = new Set<string>([conv.id])
-    let ancestor: ConversationListItem | null = null
+    let ancestor: T | null = null
     while (cursor && !visited.has(cursor)) {
       const candidate = byId.get(cursor)
       if (!candidate) break
@@ -55,7 +71,7 @@ export function buildForkGroups(conversations: readonly ConversationListItem[]):
     return ancestor
   }
 
-  const childrenByRoot = new Map<string, ConversationListItem[]>()
+  const childrenByRoot = new Map<string, T[]>()
   const nestedIds = new Set<string>()
   for (const conv of conversations) {
     const root = resolveVisibleRoot(conv)
@@ -66,7 +82,7 @@ export function buildForkGroups(conversations: readonly ConversationListItem[]):
     else childrenByRoot.set(root.id, [conv])
   }
 
-  const groups: ForkConversationGroup[] = []
+  const groups: ForkConversationGroup<T>[] = []
   for (const conv of conversations) {
     if (nestedIds.has(conv.id)) continue
     const children = childrenByRoot.get(conv.id) ?? []
@@ -88,10 +104,10 @@ export function buildForkGroups(conversations: readonly ConversationListItem[]):
  * 项目 / 集分组排序：先按分叉关系收拢，再以「根对话 + 家族最新活跃时间」应用置顶与手动钉住顺序。
  * 返回的每个元素代表一个顶层槽位，供 `PROJECT_PREVIEW_LIMIT` 计数及拖拽钉住下标严格对齐。
  */
-export function orderForkedGroupConversations(
-  conversations: readonly ConversationListItem[],
+export function orderForkedGroupConversations<T extends ForkableConversation>(
+  conversations: readonly T[],
   pins: readonly ConversationPin[],
-): ForkConversationGroup[] {
+): ForkConversationGroup<T>[] {
   const groups = buildForkGroups(conversations)
   if (groups.length <= 1) return groups
   const sortable = groups.map((group) => ({
@@ -107,9 +123,9 @@ export function orderForkedGroupConversations(
  * 「最近」平铺时间线排序：先按分叉关系收拢，再按置顶优先 + 家族最新活跃时间倒序。
  * 这样主对话即使多日未聊，只要其子分支刚产生回复，整组也会上浮到顶部。
  */
-export function orderForkedRecentConversations(
-  conversations: readonly ConversationListItem[],
-): ForkConversationGroup[] {
+export function orderForkedRecentConversations<T extends ForkableConversation>(
+  conversations: readonly T[],
+): ForkConversationGroup<T>[] {
   const groups = buildForkGroups(conversations)
   if (groups.length <= 1) return groups
   const sorted = [...groups].sort((a, b) => b.effectiveUpdatedAt - a.effectiveUpdatedAt)
@@ -119,8 +135,8 @@ export function orderForkedRecentConversations(
 }
 
 /** 将已排好序的顶层组还原为列表项数组（根在前、子紧随其后），便于传给 ConversationList。 */
-export function flattenForkGroups(groups: readonly ForkConversationGroup[]): ConversationListItem[] {
-  const out: ConversationListItem[] = []
+export function flattenForkGroups<T extends ForkableConversation>(groups: readonly ForkConversationGroup<T>[]): T[] {
+  const out: T[] = []
   for (const group of groups) {
     out.push(group.root)
     for (const child of group.children) out.push(child)

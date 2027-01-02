@@ -1,13 +1,14 @@
 import { CheckCircle2, ListTodo, X } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { IconButton } from '../../components/Button'
 import { useT, type I18n } from '../../components/i18n'
 import type { AgentTodoItem, AgentTodoState } from '../types'
+import { usePopoverMaxHeight } from '../usePopoverMaxHeight'
 import { usePopoverMenu } from '../usePopoverMenu'
 
 interface AgentTodoIndicatorProps {
   todoState?: AgentTodoState | null
-  /** status = 输入框上方的状态条：整行铺开显示完整任务，弹层向上开。 */
+  /** The composer shows a compact count and open above the trigger. */
   placement?: 'titlebar' | 'status'
 }
 
@@ -65,8 +66,23 @@ export function AgentTodoIndicator({ todoState, placement = 'titlebar' }: AgentT
   const t = useT()
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   usePopoverMenu(open, () => setOpen(false), containerRef)
-  const inStatusBar = placement === 'status'
+  useEffect(() => {
+    if (!open) return
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Node && !containerRef.current?.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', dismiss, true)
+    document.addEventListener('focusin', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true)
+      document.removeEventListener('focusin', dismiss)
+    }
+  }, [open])
+  const inStatusBar = placement !== 'titlebar'
+  const panelRef = useRef<HTMLDivElement>(null)
+  const maxHeight = usePopoverMaxHeight(open, panelRef, inStatusBar ? 'up' : 'down')
   const items = todoState?.items ?? EMPTY_TODO_ITEMS
   const completedCount = items.filter((item) => item.status === 'completed').length
   // 取消的条目不计入分母：全部处理完时显示 3/3，而不是 3/5。
@@ -84,14 +100,23 @@ export function AgentTodoIndicator({ todoState, placement = 'titlebar' }: AgentT
   const allDone = items.length > 0 && !items.some((item) => item.status === 'pending' || item.status === 'in_progress')
 
   if (items.length === 0) return null
+  const panelAnchor = inStatusBar ? 'bottom-8 left-0 max-w-[calc(100vw-2rem)]' : 'right-0 top-9 max-w-[calc(100vw-2rem)]'
 
   return (
-    <div ref={containerRef} className="relative min-w-0 shrink-0" data-tauri-drag-region="false">
+    <div ref={containerRef} className="relative min-w-0 shrink-0" data-tauri-drag-region="false"
+      onKeyDown={event => {
+        if (!open || event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }}>
       <button
+        ref={triggerRef}
         type="button"
         className={
           inStatusBar
-            ? 'flex h-[22px] shrink-0 items-center gap-1.5 rounded-[6px] px-1.5 text-[12px] font-medium text-neutral-700 transition-colors duration-[var(--kv-dur-instant)] hover:bg-neutral-900/[0.05]'
+            ? 'chat-todo-status shrink-0 gap-1.5 rounded-lg px-1.5 transition-colors duration-[var(--kv-dur-instant)] hover:bg-neutral-900/[0.05]'
             : `flex h-8 min-w-0 max-w-[18rem] shrink items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium transition duration-[var(--kv-dur-instant)] active:scale-[0.97] ${
                 allDone
                   ? 'text-neutral-500 hover:bg-neutral-900/[0.05] hover:text-neutral-800'
@@ -104,12 +129,12 @@ export function AgentTodoIndicator({ todoState, placement = 'titlebar' }: AgentT
         onClick={() => setOpen((value) => !value)}
       >
         {allDone ? (
-          <CheckCircle2 size={14} strokeWidth={2} className="shrink-0 text-success" />
+          <CheckCircle2 size={inStatusBar ? 16 : 14} strokeWidth={2} className="shrink-0 text-success" />
         ) : (
-          <ListTodo size={14} strokeWidth={2} className="shrink-0 text-neutral-500" />
+          <ListTodo size={inStatusBar ? 16 : 14} strokeWidth={2} className="shrink-0 text-neutral-500" />
         )}
         <span className="shrink-0 tabular-nums">
-          {allDone ? t.agentTodoChipDone : t.agentTodoChip} {completedCount}/{countedTotal}
+          <span className="chat-todo-caption">{allDone ? t.agentTodoChipDone : t.agentTodoChip} </span>{completedCount}/{countedTotal}
         </span>
         {/* ponytail: 状态条只放计数，当前任务文本点开弹层看 —— 铺满整行读起来是噪音。 */}
         {!inStatusBar && !allDone && currentItem && (
@@ -123,9 +148,9 @@ export function AgentTodoIndicator({ todoState, placement = 'titlebar' }: AgentT
 
       {open && (
         <div
-          className={`chat-motion-popover absolute z-40 w-[21rem] max-w-[calc(100vw-2rem)] rounded-xl border border-neutral-200/90 bg-neutral-50 p-3 shadow-xl ${
-            inStatusBar ? 'bottom-8 left-0' : 'right-0 top-9'
-          }`}
+          ref={panelRef}
+          style={{ maxHeight }}
+          className={`chat-motion-popover absolute z-40 flex w-[21rem] flex-col rounded-xl border border-neutral-200/90 bg-neutral-50 p-3 shadow-xl ${panelAnchor}`}
         >
           <div className="mb-3 flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -148,14 +173,14 @@ export function AgentTodoIndicator({ todoState, placement = 'titlebar' }: AgentT
                 variant="ghost"
                 size="sm"
                 label={t.agentTodoClose}
-                onClick={() => setOpen(false)}
+                onClick={() => { setOpen(false); triggerRef.current?.focus() }}
               >
                 <X size={14} />
               </IconButton>
             </span>
           </div>
 
-          <div className="chat-popover-scroll max-h-72 space-y-2 overflow-auto pr-1">
+          <div className="chat-popover-scroll min-h-0 max-h-72 space-y-2 overflow-auto pr-1 [overflow-wrap:anywhere]">
             {items.map((item) => (
               <div key={item.id} className="chat-motion-fade grid grid-cols-[14px_1fr] gap-2 text-[12px] leading-relaxed">
                 <span className={`mt-[7px] size-2.5 rounded-full transition-colors duration-[var(--kv-dur-normal)] ${dotClass(item.status)}`} />

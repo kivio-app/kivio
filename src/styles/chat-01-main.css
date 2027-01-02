@@ -1181,19 +1181,36 @@ button.chat-inline-entity:focus-visible {
   max-width: 100%;
 }
 
-.chat-composer-status > [data-chat-goal-card] {
-  flex-basis: 18rem;
-  min-width: min(18rem, 100%);
+.chat-composer-environment:empty { display: none; }
+.chat-persistent-run,
+.chat-todo-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
-.chat-composer-status [data-chat-goal-card] button[aria-controls] {
-  flex-wrap: wrap;
+.chat-persistent-run > .kv-persistent-mark {
+  margin-inline: 2px 9px;
 }
 
-.chat-composer-status [data-chat-goal-card] button[aria-controls] > span:last-child {
-  flex-basis: 8rem;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.chat-persistent-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-inline-start: 12px;
+  margin-inline-start: 12px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+.chat-persistent-clock b {
+  margin-inline-end: 2px;
+  font-weight: inherit;
 }
 
 /* 状态条内的一格（项目、集、知识库…）：图标 + 文字，可点则有 hover */

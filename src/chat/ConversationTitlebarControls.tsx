@@ -11,7 +11,7 @@ import { BUILTIN_AGENT_RUNTIME } from './api'
 import { getRouteConversationId } from './chatRoutes'
 import { awaitingConversationBody, useConversationTransition } from './conversationTransitionStore'
 import { SidebarCatalogContext } from './devices/useSidebarDevices'
-import { AgentModelPicker } from './AgentModelPicker'
+import { AgentModelPicker, type AgentModelPickerProps } from './AgentModelPicker'
 import { PermissionPicker } from './composer/PermissionPicker'
 import { ExternalCliAccount } from './ExternalCliAccount'
 import type { CliAccountConversation } from './useChatCliAccountScope'
@@ -55,6 +55,7 @@ export interface ConversationTitlebarControlsProps {
   usesChatRuntime: boolean
   activeProviderId: string
   activeModel: string
+  persistent?: AgentModelPickerProps['persistent']
   thinkingLevel: ThinkingLevel | null
   approvalPolicy: string
   dockOpen: boolean
@@ -162,6 +163,7 @@ function ConversationTitlebarControlsBody({
   activeProviderId,
   activeModel,
   thinkingLevel,
+  persistent,
   approvalPolicy,
   dockOpen,
   uiLang,
@@ -368,6 +370,7 @@ function ConversationTitlebarControlsBody({
                 providerId={displayProviderId}
                 model={displayModel}
                 thinkingLevel={displayThinkingLevel}
+                persistent={pending ? undefined : persistent}
                 onRuntimeChange={onRuntimeChange}
                 onModelChange={onModelChange}
                 onExternalModelChange={onExternalModelChange}

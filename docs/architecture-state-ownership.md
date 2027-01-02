@@ -25,7 +25,7 @@
 | 状态组 | 当前 owner | 调用与生命周期约束 | 批次 |
 |---|---|---|---|
 | 桌面弹窗创建、会话资源缓存 | `chat::popout::PopoutCreation`、`chat::resources::ResourceSessions` | 只有桌面入口注册窗口锁。删除会话会释放资源缓存，插件变化会触发失效 | R3-A |
-| Chat generation、active replies、steering/follow-up/goal-user-queue、创建会话 | `kivio_host_core::turns::ChatRuntimeState` | 每 run 自然结束与全对话取消不同；send 检查与占位保持同一原子区间；无裸索引外泄 | R3-A |
+| Chat generation、active replies、steering/follow-up、创建会话 | `kivio_host_core::turns::ChatRuntimeState` | 每 run 自然结束与全对话取消不同；send 检查与占位保持同一原子区间；无裸索引外泄 | R3-A |
 | Chat protocol replay、subscribers | `chat::protocol::ChatProtocolState` | 保留 replay/cursor/事件归属；协议转换与窗口 channel 生命周期由 owner 管理 | R3-A |
 | live external sessions | `external_agents::session::live::LiveSessionRegistry` | 控制通道与会话复用/移除归 owner；不跨 await 持同步锁；退出先 drain，发送 Close 与等 actor 关闭共用 1.5s 超时，超时按 PID 杀进程树；进程回收不抹持久会话绑定 | R3-B |
 | Lens → Chat pending external sends | `chat::external_send::ChatExternalSendMailbox` | enqueue / failed-open rollback / claim / renew / release / ack；同进程内至少一次交接，前端发送状态机按 request ID 去重；不保证跨进程恢复或恰好一次 | R3-B、R4 |

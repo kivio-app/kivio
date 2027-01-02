@@ -1484,75 +1484,34 @@ async fn dispatch_direct_rust_command(
             )
             .await,
         ),
-        "chat_start_goal" => ok_result(
-            crate::chat::goal::chat_start_goal(
-                app,
-                req_arg(&args, "conversationId", "conversation_id")?,
-                req_arg(&args, "objective", "objective")?,
-            )
-            .await,
-        ),
-        "chat_edit_goal" => {
+        // A Goal RPC only edits metadata. Older clients must send an explicit
+        // message to start a turn, including when the objective was saved.
+        "chat_start_goal" | "chat_edit_goal" | "chat_resume_goal" | "chat_continue_goal" => {
             let state = app.state::<crate::state::AppState>();
-            ok_result(
-                crate::chat::goal::chat_edit_goal(
-                    app.clone(),
-                    state,
-                    req_arg(&args, "conversationId", "conversation_id")?,
-                    req_arg(&args, "objective", "objective")?,
-                )
-                .await,
-            )
+            let hint = if crate::settings::resolve_chat_language(&state.settings_read())
+                .starts_with("zh")
+            {
+                "目标模式已合并到持续模式。请在对话里发送 /persistent 加任务内容。"
+            } else {
+                "Goal has moved to Persistent. Send /persistent followed by your task in the chat."
+            };
+            ok_result(Err::<(), _>(hint))
         }
-        "chat_pause_goal" => {
-            let state = app.state::<crate::state::AppState>();
-            ok_result(
-                crate::chat::goal::chat_pause_goal(
-                    app.clone(),
-                    state,
-                    req_arg(&args, "conversationId", "conversation_id")?,
-                )
-                .await,
-            )
-        }
-        "chat_resume_goal" => ok_result(
-            crate::chat::goal::chat_resume_goal(
+        "chat_pause_goal" => ok_result(
+            crate::chat::goal::chat_pause_goal(
                 app,
                 req_arg(&args, "conversationId", "conversation_id")?,
             )
             .await,
         ),
-        "chat_cancel_goal" => {
-            let state = app.state::<crate::state::AppState>();
-            ok_result(
-                crate::chat::goal::chat_cancel_goal(
-                    app.clone(),
-                    state,
-                    req_arg(&args, "conversationId", "conversation_id")?,
-                )
-                .await,
-            )
-        }
-        "chat_set_goal_user_queue_pending" => {
-            let state = app.state::<crate::state::AppState>();
-            crate::chat::goal::chat_set_goal_user_queue_pending(
-                state,
+        "chat_cancel_goal" => ok_result(
+            crate::chat::goal::chat_cancel_goal(
+                app,
                 req_arg(&args, "conversationId", "conversation_id")?,
-                req_arg(&args, "pending", "pending")?,
-            );
-            ok_body(())
-        }
-        "chat_continue_goal" => {
-            let state = app.state::<crate::state::AppState>();
-            ok_result(
-                crate::chat::commands::send::chat_continue_goal(
-                    app.clone(),
-                    state,
-                    req_arg(&args, "conversationId", "conversation_id")?,
-                )
-                .await,
             )
-        }
+            .await,
+        ),
+        "chat_set_goal_user_queue_pending" => ok_body(()),
         "chat_retry_failed_reply" => {
             let state = app.state::<crate::state::AppState>();
             ok_result(

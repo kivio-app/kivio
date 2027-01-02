@@ -45,7 +45,7 @@ export interface QueuedMessage {
   botDirectReply?: BotDirectReplyQuote
   /** 已提交「立刻引导」、等下一个轮次边界生效。仍在队列里（见下方自愈规则）。 */
   steering: boolean
-  /** Finish this step before preparing images, skills or a new Goal in a full turn. */
+  /** Finish this step before preparing images, skills or a Persistent request in a full turn. */
   handoff?: boolean
   /** 正在提交原生 follow-up；确认前不能撤回或被普通 drain 抢走。 */
   followingUp?: boolean
@@ -74,7 +74,6 @@ interface UseMessageQueueParams {
     options: { conversationOverride: Conversation; botDirectReplyTo?: string },
   ) => Promise<boolean>
   onRestoreToComposer: (message: QueuedMessage) => void
-  onPendingChange?: (conversationId: string, pending: boolean) => void
 }
 
 // A view switch unmounts Chat. Keep unsent entries with their owning environment.
@@ -92,15 +91,15 @@ function nextQueuedId(): string {
  * 只在内存里。`steer` / `followUp` 成功只标记已提交，**不出队**；出队等插话卡
  * （实时事件或落库对账）。收尾一律走 `settleAfterRun`。
  */
-export function useMessageQueue({ onSendMessage, onRestoreToComposer, onPendingChange, onCompactContext }: UseMessageQueueParams) {
+export function useMessageQueue({ onSendMessage, onRestoreToComposer, onCompactContext }: UseMessageQueueParams) {
   const view = useRef(environmentView()).current
   const [queued, setQueued] = useState<Record<string, QueuedMessage[]>>(() => pendingByEnvironment.get(view.environmentId) ?? {})
   const queuedRef = useRef(queued)
   /** 每会话只能有一条正在交付；run 收尾会显式转交下一条的交付权。 */
   const deliveringRef = useRef<Map<string, QueuedMessage>>(new Map())
   const clearedEpochRef = useRef<Map<string, number>>(new Map())
-  const callbacksRef = useRef({ onSendMessage, onRestoreToComposer, onPendingChange, onCompactContext })
-  callbacksRef.current = { onSendMessage, onRestoreToComposer, onPendingChange, onCompactContext }
+  const callbacksRef = useRef({ onSendMessage, onRestoreToComposer, onCompactContext })
+  callbacksRef.current = { onSendMessage, onRestoreToComposer, onCompactContext }
 
   useLayoutEffect(() => {
     if (!view.environmentId) return
@@ -141,10 +140,6 @@ export function useMessageQueue({ onSendMessage, onRestoreToComposer, onPendingC
     }
     queuedRef.current = next
     setQueued(next)
-    callbacksRef.current.onPendingChange?.(
-      conversationId,
-      nextItems.some((item) => item.handoff || !isQueuedSubmitted(item)),
-    )
   }, [view])
 
   const find = (conversationId: string, messageId: string) => (

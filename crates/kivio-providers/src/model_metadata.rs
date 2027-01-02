@@ -108,14 +108,28 @@ pub struct ThinkingCapabilities {
     pub off_mode: ThinkingOffMode,
 }
 
+fn reasoning_override(info: &ModelInfo) -> Option<bool> {
+    info.capabilities
+        .as_ref()
+        .and_then(|caps| caps.reasoning)
+        .or_else(|| {
+            // An effort list implies reasoning. An empty list only means the
+            // strength is not adjustable; toggle-only models can still reason.
+            info.reasoning_efforts
+                .as_ref()
+                .or(info.advertised_reasoning_efforts.as_ref())
+                .filter(|levels| !levels.is_empty())
+                .map(|_| true)
+        })
+}
+
 pub fn thinking_capabilities_for_model(
     provider: Option<&ModelProvider>,
     model: &str,
 ) -> ThinkingCapabilities {
     let reasoning = provider
         .and_then(|p| override_model_info(p, model))
-        .and_then(|info| info.capabilities.as_ref())
-        .and_then(|caps| caps.reasoning)
+        .and_then(reasoning_override)
         .or_else(|| {
             model_database_entry(provider_model_database_id(provider, model))
                 .as_ref()
@@ -254,8 +268,8 @@ pub fn agent_model_capabilities(
         tools: overrides
             .and_then(|caps| caps.function_calling)
             .or_else(|| database("functionCalling")),
-        reasoning: overrides
-            .and_then(|caps| caps.reasoning)
+        reasoning: override_model_info(provider, model)
+            .and_then(reasoning_override)
             .or_else(|| {
                 (provider.api_format_kind() == kivio_host_core::settings::ProviderApiFormat::Gemini)
                     .then(|| gemini_thinking_profile(model))
@@ -901,6 +915,50 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn advertised_efforts_are_per_provider_and_manual_choices_win() {
+        let id = "deepseek-v4.1-flash-1214";
+        let mut provider = test_provider_with_overrides(HashMap::new());
+        let original = reasoning_efforts_for_model(Some(&provider), id);
+        for alias in [
+            "DeepSeek V4.1 Flash 1214",
+            "models/DEEPSEEK_V4_1_FLASH_1214-uncensored",
+        ] {
+            assert_eq!(
+                reasoning_efforts_for_model(Some(&provider), alias),
+                original
+            );
+        }
+        let five = ["low", "medium", "high", "xhigh", "max"];
+        provider.model_overrides.insert(
+            id.into(),
+            ModelInfo {
+                advertised_reasoning_efforts: Some(five.map(String::from).to_vec()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            thinking_capabilities_for_model(Some(&provider), id).levels,
+            five
+        );
+        assert_eq!(reasoning_efforts_for_model(None, id), original);
+        provider
+            .model_overrides
+            .get_mut(id)
+            .unwrap()
+            .reasoning_efforts = Some(vec!["medium".into()]);
+        assert_eq!(
+            thinking_capabilities_for_model(Some(&provider), id).levels,
+            ["medium"]
+        );
+        provider
+            .model_overrides
+            .get_mut(id)
+            .unwrap()
+            .reasoning_efforts = Some(vec![]);
+        assert!(reasoning_efforts_for_model(Some(&provider), id).is_empty());
     }
 
     #[test]

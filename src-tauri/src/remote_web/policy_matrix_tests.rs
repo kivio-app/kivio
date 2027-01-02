@@ -27,6 +27,13 @@ const REMOTE_WEB_ONLY_RPC_COMMANDS: &[&str] = &[
     "kivio_command_status",
     "chat_stop_run",
     "chat_consent_run",
+    // Legacy Goal clients still reach the remote compatibility handlers.
+    // No desktop IPC command can start or resume the retired execution loop.
+    "chat_start_goal",
+    "chat_edit_goal",
+    "chat_resume_goal",
+    "chat_continue_goal",
+    "chat_set_goal_user_queue_pending",
     "mobile_catalog",
     "mobile_library_read",
     "device_push_key",
@@ -350,12 +357,12 @@ fn command_policy_manifest_covers_all_tauri_commands_without_drift_or_duplicates
         missing_in_policy.len()
     );
 
-    // 4. Explicit 13 Remote-Web-only RPC commands must all exist in COMMAND_POLICIES and not collide with generate_handler!
+    // 4. Explicit 18 Remote-Web-only RPC commands must all exist in COMMAND_POLICIES and not collide with generate_handler!
     let remote_only_set: BTreeSet<&str> = REMOTE_WEB_ONLY_RPC_COMMANDS.iter().copied().collect();
     assert_eq!(
         remote_only_set.len(),
-        13,
-        "expected 13 unique Remote-Web-only RPC commands"
+        18,
+        "expected 18 unique Remote-Web-only RPC commands"
     );
     for cmd in &remote_only_set {
         assert!(

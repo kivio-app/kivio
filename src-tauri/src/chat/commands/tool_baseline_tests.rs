@@ -3,8 +3,8 @@
 //! sub-agent order in `sub_agent/executor.rs`, without MCP servers.
 
 use super::tooling::{
-    append_agent_ask_user_tools, append_agent_todo_tools, append_goal_tools,
-    apply_agent_plan_tool_filter, apply_chat_mode_tool_filter, move_mcp_tools_to_end,
+    append_agent_ask_user_tools, append_agent_todo_tools, apply_agent_plan_tool_filter,
+    apply_chat_mode_tool_filter, move_mcp_tools_to_end,
 };
 use crate::chat::model::ModelTool;
 use crate::mcp::ChatToolDefinition;
@@ -13,7 +13,6 @@ use crate::settings::Settings;
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Agent,
-    AgentGoal,
     Plan,
     Chat,
 }
@@ -57,11 +56,6 @@ fn main_tools(settings: &Settings, mode: Mode) -> Vec<ChatToolDefinition> {
     }
     if settings.chat_tools.native_tools.scheduled_tasks && !plan_mode {
         tools.extend(scheduled_tools());
-    }
-    if mode == Mode::AgentGoal {
-        tools.extend(crate::chat::goal::tool_definitions());
-    } else if !chat_mode && !plan_mode {
-        append_goal_tools(&mut tools, None);
     }
     move_mcp_tools_to_end(&mut tools);
     crate::chat::code_exec::maybe_mount_tool(
@@ -241,11 +235,7 @@ fn with_meta_tools<'a>(base: &[&'a str], enabled: bool, include_code_exec: bool)
     let mut out = Vec::with_capacity(base.len() + 3);
     let mut inserted = false;
     for &name in base {
-        if !inserted
-            && (crate::chat::goal::is_goal_tool_name(name)
-                || name == "schedule"
-                || name == "orchestrator_capabilities")
-        {
+        if !inserted && (name == "schedule" || name == "orchestrator_capabilities") {
             if include_code_exec {
                 out.push("code_exec");
             }
@@ -274,18 +264,11 @@ fn default_tool_list_baseline() {
     for enabled in [true, false] {
         let mut settings = Settings::default();
         settings.chat_tools.tools_on_demand = enabled;
-        let agent_goal: Vec<&str> = AGENT_TOOLS.iter().chain(GOAL_TOOLS).copied().collect();
         for (label, tools, base_expected, include_code_exec) in [
             (
                 "agent",
                 main_tools(&settings, Mode::Agent),
                 AGENT_TOOLS,
-                true,
-            ),
-            (
-                "agent+goal",
-                main_tools(&settings, Mode::AgentGoal),
-                agent_goal.as_slice(),
                 true,
             ),
             ("plan", main_tools(&settings, Mode::Plan), PLAN_TOOLS, true),
@@ -339,20 +322,13 @@ fn default_tool_list_baseline() {
 }
 
 #[test]
-fn goal_toggle_preserves_stable_tool_prefix() {
+fn legacy_goal_tools_are_absent_and_schedule_preserves_stable_tool_prefix() {
     let settings = Settings::default();
     let without = main_tools(&settings, Mode::Agent);
-    let with = main_tools(&settings, Mode::AgentGoal);
-    let goal_at = with
-        .iter()
-        .position(|tool| crate::chat::goal::is_goal_tool_name(&tool.name))
-        .unwrap();
-    assert_eq!(
-        serde_json::to_value(&with[..goal_at]).unwrap(),
-        serde_json::to_value(&without).unwrap()
-    );
-    assert_eq!(names(&with[goal_at..]), GOAL_TOOLS);
 
+    assert!(names(&without)
+        .iter()
+        .all(|name| !GOAL_TOOLS.contains(&name.as_str())));
     let mut scheduled_turn = without.clone();
     scheduled_turn.retain(|tool| tool.name != "schedule");
     assert_eq!(
@@ -365,7 +341,7 @@ fn goal_toggle_preserves_stable_tool_prefix() {
 fn mcp_discovery_preserves_non_mcp_prefix_and_tool_set() {
     let settings = Settings::default();
     for mut tools in [
-        main_tools(&settings, Mode::AgentGoal),
+        main_tools(&settings, Mode::Agent),
         sub_agent_tools(&settings, "general"),
     ] {
         let prefix = serde_json::to_value(&tools).unwrap();

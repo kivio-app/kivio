@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { selectEnvironmentView } from '../api/environmentView'
 import { InputBar } from './InputBar'
+import { useComposerMode } from './composer/persistentMode'
 import { setBotsSnapshotLocal } from './bots/botsStore'
 import { clearComposerPluginsLocal, type ComposerPluginItem } from './composer/composerPluginsStore'
 import { clearComposerConversationsLocal, setComposerConversationsLocal } from './composer/composerConversationsStore'
@@ -309,12 +310,95 @@ describe('InputBar with real command editor', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
-  it('offers Goal only in the built-in Agent, not the read-only Chat runtime', async () => {
+  it('limits the persistent command to the leading token in the built-in Agent', async () => {
+    const { rerender } = render(<InputBar onSend={vi.fn()} conversationId="persistent-picker" usesChatRuntime />)
+    paste('/persistent')
+    expect(screen.queryByRole('option', { name: /^persistent\b/ })).not.toBeInTheDocument()
+    rerender(<InputBar onSend={vi.fn()} conversationId="persistent-picker" />)
+    expect(await screen.findByRole('option', { name: /^persistent\b/ })).toHaveTextContent('在本轮持续推进')
+  })
+
+  it('serializes the picker mode once per accepted send and keeps a rejected draft editable', async () => {
+    const send = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+    const id = 'persistent-ui'
+    function ChatComposer() {
+      const { persistent } = useComposerMode(id, undefined, true, false)
+      return <>
+        <button aria-pressed={persistent?.active} onClick={persistent?.toggle}>∞</button>
+        <InputBar conversationId={id} onSend={send} persistent={persistent} />
+      </>
+    }
+    render(<ChatComposer />)
+    const toggle = screen.getByRole('button', { name: '∞' })
+    fireEvent.click(toggle)
+    paste('检查安装包')
+    expect(getComposerDraft(id)?.input).toBe('检查安装包')
+    for (const count of [1, 2]) {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })) })
+      expect(send).toHaveBeenNthCalledWith(count, '/persistent 检查安装包', [], expect.anything())
+      expect(toggle).toHaveAttribute('aria-pressed', count === 1 ? 'true' : 'false')
+    }
+    paste('普通消息')
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(send).toHaveBeenLastCalledWith('普通消息', [], expect.anything()))
+  })
+
+  it('removes persistent mode without losing the task', async () => {
+    const conversationId = 'remove-persistent'
+    setComposerDraft(conversationId, { input: '/persistent 验证这次修改', quotes: [], attachments: [] })
+    const send = vi.fn().mockResolvedValue(true)
+    render(<InputBar onSend={send} conversationId={conversationId} />)
+    fireEvent.click(screen.getByRole('button', { name: '取消这条消息的持续模式' }))
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveTextContent('验证这次修改'))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(send).toHaveBeenCalledWith('验证这次修改', [], expect.anything()))
+  })
+
+  it('preserves persistent task arguments as text and stops on an empty task', async () => {
+    const conversationId = 'send-persistent'
+    const input = '/persistent check the /reload command'
+    setComposerDraft(conversationId, { input, quotes: [], attachments: [] })
+    const send = vi.fn().mockResolvedValue(true)
+    const reload = vi.fn()
+    render(<InputBar onSend={send} onReloadSkills={reload} conversationId={conversationId} />)
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(send).toHaveBeenCalledWith(input, [], expect.anything()))
+    expect(reload).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByRole('textbox')).not.toHaveTextContent('persistent'))
+    paste('/persistent')
+    fireEvent.click(await screen.findByRole('option', { name: /^persistent\b/ }))
+    await screen.findByRole('button', { name: '取消这条消息的持续模式' })
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(await screen.findByText('在 /persistent 后写下任务。')).toBeInTheDocument()
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('resolves /goal to the single Persistent suggestion in the built-in Agent', async () => {
     const { rerender } = render(<InputBar onSend={vi.fn()} conversationId="builtin-goal-picker" usesChatRuntime />)
     paste('/goal')
     expect(screen.queryByRole('option', { name: /^goal\b/ })).not.toBeInTheDocument()
     rerender(<InputBar onSend={vi.fn()} conversationId="builtin-goal-picker" />)
-    expect(await screen.findByRole('option', { name: /^goal\b/ })).toBeInTheDocument()
+    expect(await screen.findByRole('option', { name: /^persistent\b/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /^goal\b/ })).toBeNull()
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    expect(screen.getByRole('textbox')).toHaveTextContent('/persistent')
+  })
+
+  it('arms a bare /goal without sending and normalizes a complete task only once', async () => {
+    const id = 'goal-alias'
+    const send = vi.fn().mockResolvedValue(true)
+    const reload = vi.fn()
+    render(<InputBar conversationId={id} onSend={send} onReloadSkills={reload} />)
+    paste('/goal')
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(screen.getByRole('textbox')).toHaveTextContent('/persistent')
+    expect(send).not.toHaveBeenCalled()
+    act(() => setComposerDraft(id, { input: '/Goal check /reload', quotes: [], attachments: [] }))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(send).toHaveBeenCalledWith('/persistent check /reload', [], expect.anything()))
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it.each([false, true])('submits image + /goal as a single steer with the configured key (Enter steers: %s)', async enterSteers => {
@@ -329,7 +413,7 @@ describe('InputBar with real command editor', () => {
     const editor = screen.getByRole('textbox')
     expect(editor).toHaveTextContent('test.png/goal 按截图修复')
     fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: !enterSteers })
-    await waitFor(() => expect(steer).toHaveBeenCalledWith(input, [image], undefined, 'steer'))
+    await waitFor(() => expect(steer).toHaveBeenCalledWith('/persistent 按截图修复', [image], undefined, 'steer'))
     expect(steer).toHaveBeenCalledOnce()
     expect(send).not.toHaveBeenCalled()
   })

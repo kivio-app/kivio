@@ -182,11 +182,6 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
         updateComposerDraft(draftKey(activeId), (draft) => ({ ...draft, botDirectReply: message.botDirectReply }))
       }
     },
-    onPendingChange: (id, pending) => {
-      void chatApi.setGoalUserQueuePending?.(id, pending)?.catch((err) => {
-        console.error('Failed to sync goal user queue pending state:', err)
-      })
-    },
   })
   const queueCommands = messageQueue.commands
 
@@ -691,7 +686,8 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
   const canSteerCurrentConversation =
     (!usesExternalRuntime || externalAgent?.capabilities.steering === 'native')
     && activeReplyModels.length < 2
-  const currentInFlight = executionOwner.snapshot(conversationId).inFlight
+  const currentRun = executionOwner.snapshot(conversationId)
+  const currentInFlight = currentRun.inFlight
 
   const handleSendWhileRunning = useCallback((
     content: string,
@@ -750,10 +746,6 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
     changeExternalModel = NOOP_ASYNC,
     changeExternalSandbox = NOOP_ASYNC,
     persistApprovedExternalSandbox = NOOP_ASYNC,
-    editGoal = NOOP_ASYNC,
-    pauseGoal = NOOP_ASYNC,
-    resumeGoal = NOOP_ASYNC,
-    cancelGoal = NOOP_ASYNC,
     refreshContextStats,
     compressConversation,
     ...inputBarProps
@@ -856,6 +848,8 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
     inputBarProps,
     projectName,
     messageListProps,
+    turnRunning: currentInFlight || previewOwner.isStreaming(conversationId),
+    turnStartedAt: currentRun.startedAt ?? previewOwner.timing(conversationId)?.startedAt,
     streamError: streamCoarse.streamError,
     interactionSnapshot,
     cancellingInteractions,
@@ -885,10 +879,6 @@ export function usePopoutSession(conversationId: string, lang: Lang) {
     handleApprovalPolicyChange: setApprovalPolicy,
     handleSandboxChange: changeExternalSandbox,
     handleSwitchBranch,
-    editGoal,
-    pauseGoal,
-    resumeGoal,
-    cancelGoal,
     asyncQuestionsValue,
   }
 }

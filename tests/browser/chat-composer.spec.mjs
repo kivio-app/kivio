@@ -149,14 +149,14 @@ test('keeps the effort fill and knob on the previewed step while dragging in eit
     const { knobOffset, fillDelta } = await step(name).evaluate(dot => {
       const track = dot.parentElement
       const knob = track.querySelector('.kv-effort__knob').getBoundingClientRect()
-      const fill = track.querySelector('svg g[clip-path] rect').getBoundingClientRect()
+      const fill = track.querySelector('.kv-effort__progress')
+      const rail = track.getBoundingClientRect()
       const bounds = dot.getBoundingClientRect()
       const x = bounds.left + bounds.width / 2
-      // Liquid capsule extends 16 SVG viewBox units (half of the 30-unit height + 1) past knob center.
-      const capRadius = (16 / 30) * fill.height
+      const painted = rail.left + 12 + Number(fill.style.getPropertyValue('--kv-effort-ratio')) * (rail.width - 24)
       return {
         knobOffset: Math.abs(knob.left + knob.width / 2 - x),
-        fillDelta: Math.abs((fill.right - capRadius) - (knob.left + knob.width / 2)),
+        fillDelta: Math.abs(painted - (knob.left + knob.width / 2)),
       }
     })
     expect(knobOffset).toBeLessThan(1)

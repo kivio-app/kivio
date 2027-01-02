@@ -36,7 +36,6 @@ import type {
   ConversationSearchScope,
   DeferredToolResult,
   AgentPlanMode,
-  GoalState,
   PendingAttachment,
 } from './types'
 import type { ThinkingLevel, WebSearchMode, ModelRef, AdditionalDirectory } from './types'
@@ -108,18 +107,6 @@ function historyMessages(conversationId: string, messages: ChatMessage[], hashes
   })
 }
 
-
-function mockGoalStatus(conversationId: string, status: GoalState['status']): Conversation {
-  const conversations = loadMockConversations()
-  const index = conversations.findIndex((item) => item.id === conversationId)
-  if (index < 0) throw new Error('Conversation not found')
-  const old = conversations[index].goal_state ?? conversations[index].goalState
-  if (!old) throw new Error('No Goal exists')
-  const goal: GoalState = { ...old, version: old.version + 1, status, status_reason: status === 'active' ? null : `Goal ${status}`, updated_at: nowSeconds() }
-  conversations[index] = { ...conversations[index], goal_state: goal, goalState: goal, updated_at: nowSeconds() }
-  saveMockConversations(conversations)
-  return conversations[index]
-}
 
 export type {
   CcSwitchProvider, CcSwitchScan, DshPluginSettingsSnapshot, DshPluginSettingsPatch,
@@ -817,33 +804,6 @@ const mockChatApi = {
     return conversation
   },
 
-  async startGoal(conversationId: string, objective: string): Promise<Conversation> {
-    const conversations = loadMockConversations()
-    const index = conversations.findIndex((item) => item.id === conversationId)
-    if (index < 0) throw new Error('Conversation not found')
-    const now = nowSeconds()
-    const goal: GoalState = { id: `goal_${crypto.randomUUID()}`, version: 1, objective, status: 'active', criteria: [], automatic_runs: 0, no_progress_runs: 0, created_at: now, updated_at: now }
-    conversations[index] = { ...conversations[index], goal_state: goal, goalState: goal, updated_at: now }
-    saveMockConversations(conversations)
-    return conversations[index]
-  },
-  async editGoal(conversationId: string, objective: string): Promise<Conversation> {
-    const conversations = loadMockConversations(); const index = conversations.findIndex((item) => item.id === conversationId)
-    if (index < 0) throw new Error('Conversation not found')
-    const old = conversations[index].goal_state ?? conversations[index].goalState
-    if (!old) throw new Error('No Goal exists')
-    const goal: GoalState = { ...old, version: old.version + 1, objective, status: 'active', criteria: [], status_reason: null, progress_summary: null, no_progress_runs: 0, updated_at: nowSeconds() }
-    conversations[index] = { ...conversations[index], goal_state: goal, goalState: goal, updated_at: nowSeconds() }; saveMockConversations(conversations); return conversations[index]
-  },
-  async pauseGoal(conversationId: string): Promise<Conversation> { return mockGoalStatus(conversationId, 'paused') },
-  async resumeGoal(conversationId: string): Promise<Conversation> { return mockGoalStatus(conversationId, 'active') },
-  async continueGoal(conversationId: string): Promise<Conversation> { return mockGoalStatus(conversationId, 'active') },
-  async setGoalUserQueuePending(conversationId: string, pending: boolean): Promise<void> {
-    void conversationId
-    void pending
-  },
-  async cancelGoal(conversationId: string): Promise<Conversation> { return mockGoalStatus(conversationId, 'cancelled') },
-
   async executeAgentPlan(conversationId: string, messageId?: string): Promise<Conversation> {
     void conversationId
     void messageId
@@ -1328,15 +1288,9 @@ export function chatApiFor(view?: EnvironmentView) {
     return { ...item, environmentId, ...('environment_id' in item ? { environment_id: environmentId } : {}) }
   }
 
-  async function invokeGoalMutation(command: string, conversationId: string, extra: Record<string, unknown> = {}): Promise<Conversation> {
-    const result = await invoke<{ success: boolean; conversation?: Conversation; error?: string }>(command, { conversationId, ...extra })
-    if (!result.success || !result.conversation) throw new Error(result.error || 'Goal update failed')
-    return owned(result.conversation)
-  }
-
   return {
   async getSidebarConversations(): Promise<SidebarConversations> {
-    const limit = 80
+    const limit = 200
     if (!isTauriRuntime()) {
       return { conversations: await chatApi.getConversations(0, limit), delegatedParents: {} }
     }
@@ -2421,29 +2375,6 @@ export function chatApiFor(view?: EnvironmentView) {
       throw new Error(result.error || 'Failed to set plan mode')
     }
     return owned(result.conversation)
-  },
-
-  async startGoal(conversationId: string, objective: string): Promise<Conversation> {
-    return invokeGoalMutation('chat_start_goal', conversationId, { objective })
-  },
-  async editGoal(conversationId: string, objective: string): Promise<Conversation> {
-    return invokeGoalMutation('chat_edit_goal', conversationId, { objective })
-  },
-  async pauseGoal(conversationId: string): Promise<Conversation> {
-    return invokeGoalMutation('chat_pause_goal', conversationId)
-  },
-  async resumeGoal(conversationId: string): Promise<Conversation> {
-    return invokeGoalMutation('chat_resume_goal', conversationId)
-  },
-  async continueGoal(conversationId: string): Promise<Conversation> {
-    return invokeGoalMutation('chat_continue_goal', conversationId)
-  },
-  async setGoalUserQueuePending(conversationId: string, pending: boolean): Promise<void> {
-    if (!isTauriRuntime()) return
-    await invoke<void>('chat_set_goal_user_queue_pending', { conversationId, pending })
-  },
-  async cancelGoal(conversationId: string): Promise<Conversation> {
-    return invokeGoalMutation('chat_cancel_goal', conversationId)
   },
 
   async executeAgentPlan(conversationId: string, messageId?: string): Promise<Conversation> {

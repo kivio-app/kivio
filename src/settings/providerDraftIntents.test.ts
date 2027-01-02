@@ -66,3 +66,17 @@ describe('provider draft intents', () => {
     expect(applyProviderDraftIntent(original, { type: 'update', id: 'missing', updates: { name: 'Absent' } })).toBe(original)
   })
 })
+
+it('keeps provider levels when clearing the manual whitelist', () => {
+  const current = settings()
+  current.providers[0].modelOverrides = { m1: { reasoningEfforts: [], advertisedReasoningEfforts: ['low', 'max'] } }
+  const next = applyProviderDraftIntent(current, { type: 'reset-override', id: 'one', model: 'm1' })
+  expect(next.providers[0].modelOverrides?.m1).toEqual({ advertisedReasoningEfforts: ['low', 'max'] })
+})
+
+it('keeps an advertised video generator when its manual settings are reset', () => {
+  const current = settings()
+  current.providers[0].modelOverrides = { m1: { capabilities: { videoGeneration: false }, advertisedVideoGeneration: true } }
+  const next = applyProviderDraftIntent(current, { type: 'reset-override', id: 'one', model: 'm1' })
+  expect(next.providers[0].modelOverrides?.m1).toEqual({ advertisedVideoGeneration: true })
+})

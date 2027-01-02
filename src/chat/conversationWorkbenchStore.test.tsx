@@ -41,12 +41,10 @@ function makeBaseSlices(overrides?: {
   sidebarCollapsed?: boolean
   messages?: MessageListProps['messages']
   disabled?: boolean
-  goalLabel?: string | null
 }): ConversationWorkbenchSlices {
   const conversationId = overrides?.conversationId ?? 'conv-1'
   const noop = () => {}
   const noopSend = () => false
-  const goalSlot = overrides?.goalLabel ? <span>{overrides.goalLabel}</span> : null
 
   return {
     pane: {
@@ -96,7 +94,6 @@ function makeBaseSlices(overrides?: {
         onSend: noopSend,
         disabled: overrides?.disabled ?? false,
       } as InputBarProps,
-      goalSlot,
       isMovedReadOnly: false,
     },
   }
@@ -126,7 +123,6 @@ describe('conversationWorkbenchStore & slice render isolation', () => {
       const slice = useWorkbenchComposerSlice()
       return (
         <div data-testid="composer" data-id={slice.inputBarProps.conversationId ?? ''} data-disabled={String(Boolean(slice.inputBarProps.disabled))}>
-          {slice.goalSlot}
         </div>
       )
     })
@@ -184,7 +180,7 @@ describe('conversationWorkbenchStore & slice render isolation', () => {
     expect(timelineRenders).toBe(1)
     expect(composerRenders).toBe(1)
 
-    // 2. Updating composer state (e.g. inputBarProps.disabled or goalSlot) only re-renders ComposerConsumer.
+    // 2. Updating composer state (e.g. inputBarProps.disabled) only re-renders ComposerConsumer.
     act(() => {
       setHarnessState((prev) => ({
         ...prev,

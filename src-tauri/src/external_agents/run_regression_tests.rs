@@ -603,18 +603,22 @@ fn scheduled_task_editor_routes_new_cli_threads_and_records_the_actual_reply() {
                     conversation.agent_runtime.external_sandbox.as_deref(),
                     Some("ask")
                 );
-                if mode == "error" {
+                let retained_goal = if mode == "error" {
                     let mut previous = conversation.clone();
                     previous.agent_runtime = Default::default();
-                    let goal = crate::chat::goal::start(&mut previous, "retained goal").unwrap();
+                    let goal =
+                        crate::chat::goal::attach_legacy_goal(&mut previous, "retained goal");
                     repository(app)
                         .mutate(app, &task.conversation_id, |thread| {
-                            thread.goal_state = Some(goal);
+                            thread.goal_state = Some(goal.clone());
                             Ok(())
                         })
                         .await
                         .unwrap();
-                }
+                    Some(goal)
+                } else {
+                    None
+                };
                 if mode == "complete" {
                     repository(app)
                         .mutate(app, &task.conversation_id, |thread| {
@@ -655,11 +659,9 @@ fn scheduled_task_editor_routes_new_cli_threads_and_records_the_actual_reply() {
                 assert_eq!(thread.messages[0].content, "scheduled editor marker");
                 assert!(thread.messages[0].group_id.is_none());
                 assert!(thread.messages[1].content.contains("partial answer"));
-                if mode == "error" {
-                    assert_eq!(
-                        thread.goal_state.unwrap().status,
-                        crate::chat::types::GoalStatus::Paused
-                    );
+                if let Some(goal) = retained_goal {
+                    // A failed scheduled CLI run must leave archived Goal metadata intact.
+                    assert_eq!(thread.goal_state, Some(goal));
                 }
                 app.state::<AppState>()
                     .external_live_sessions()

@@ -108,8 +108,8 @@ function EmptyHeroHeading({
 }
 
 const ConnectedHeroComposer = memo(function ConnectedHeroComposer() {
-  const { inputBarProps, goalSlot } = useWorkbenchComposerSlice()
-  return <InputBar {...inputBarProps} goalSlot={goalSlot} layout="inline" />
+  const { inputBarProps } = useWorkbenchComposerSlice()
+  return <InputBar {...inputBarProps} layout="inline" />
 })
 
 const ConnectedDockedComposer = memo(function ConnectedDockedComposer({
@@ -117,9 +117,9 @@ const ConnectedDockedComposer = memo(function ConnectedDockedComposer({
 }: {
   stopBackgroundWait: (() => void) | undefined
 }) {
-  const { inputBarProps, goalSlot, isMovedReadOnly } = useWorkbenchComposerSlice()
+  const { inputBarProps, isMovedReadOnly } = useWorkbenchComposerSlice()
   const effectiveProps = isMovedReadOnly ? { ...inputBarProps, disabled: true } : inputBarProps
-  return <InputBar {...effectiveProps} goalSlot={goalSlot} onStopBackgroundWait={stopBackgroundWait} />
+  return <InputBar {...effectiveProps} onStopBackgroundWait={stopBackgroundWait} />
 })
 
 const ConnectedTimeline = memo(function ConnectedTimeline({
@@ -156,6 +156,7 @@ const ConnectedTimeline = memo(function ConnectedTimeline({
  */
 export const ChatConversationPane = memo(function ChatConversationPane() {
   const {
+    skipPaneEnter = false,
     titlebarControls,
     usesNativeTitlebar,
     sidebarCollapsed,
@@ -225,7 +226,7 @@ export const ChatConversationPane = memo(function ChatConversationPane() {
   }), [loadingTargetId, usesExternalRuntime, noopSend])
 
   return (
-    <div className="chat-motion-pane-in chat-main-pane relative flex min-w-0 flex-1 flex-col">
+    <div className={`${skipPaneEnter ? '' : 'chat-motion-pane-in '}chat-main-pane relative flex min-w-0 flex-1 flex-col`}>
       {usesNativeTitlebar && (
         <header
           className={`chat-titlebar-row ${titlebarRowClass} min-w-0 gap-2 ${

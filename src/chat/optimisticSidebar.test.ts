@@ -42,6 +42,16 @@ describe('optimisticConversationListItem', () => {
     expect(item.bot_id).toBe('bot_1')
     expect(item.botId).toBe('bot_1')
   })
+
+  it('preserves conversation.updated_at when preserveUpdatedAt is set so opened old threads do not jump to the top', () => {
+    const item = optimisticConversationListItem(
+      conversation({ title: '旧对话', created_at: 100, updated_at: 500 }),
+      'old reply',
+      [],
+      { preserveUpdatedAt: true },
+    )
+    expect(item.updated_at).toBe(500)
+  })
 })
 
 describe('conversationLastMessageContent', () => {

@@ -22,6 +22,18 @@ type ModelDetailDrawerProps = {
   onReset: (modelName: string) => void
 }
 
+// Keep automatic levels out of the editable whitelist, even when other fields are saved.
+function editorModelInfo(modelName: string, overrides?: Record<string, ModelInfo>, provider?: ModelProvider) {
+  return {
+    ...resolveModelInfo(modelName, overrides, provider),
+    reasoningEfforts: overrides?.[modelName]?.reasoningEfforts,
+  }
+}
+
+function effortLabel(level: string) {
+  return level === 'xhigh' ? 'XHigh' : level.charAt(0).toUpperCase() + level.slice(1)
+}
+
 function deepEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
@@ -36,8 +48,10 @@ export function ModelDetailDrawer({
   onReset,
 }: ModelDetailDrawerProps) {
   const database = useModelDatabase()
-  const resolved = resolveModelInfo(modelName, overrides, provider)
+  const resolved = editorModelInfo(modelName, overrides, provider)
   const dbDefaults = matchModel(providerModelDatabaseId(modelName, provider))
+  const advertised = overrides?.[modelName]?.advertisedReasoningEfforts
+  const automaticLevels = advertised ?? dbDefaults?.reasoningEfforts
   const hasOverride = !!overrides?.[modelName]
 
   const [baseline, setBaseline] = useState<ModelInfo>(resolved)
@@ -64,7 +78,7 @@ export function ModelDetailDrawer({
       || current.extraBodyInput !== (current.baseline.extraBody ? JSON.stringify(current.baseline.extraBody, null, 2) : '')
     // A catalog event may refresh defaults, but must not erase an open editor's draft.
     if (sameTarget && edited) return
-    const next = resolveModelInfo(modelName, overrides, provider)
+    const next = editorModelInfo(modelName, overrides, provider)
     setBaseline(next)
     setForm(next)
     setVideoInputEdited(false)
@@ -94,7 +108,7 @@ export function ModelDetailDrawer({
     }))
   }, [])
 
-  // 思考等级白名单：undefined=跟随模型库/家族兜底；[]=该模型不发送等级字段；否则只这几档。
+  // 思考等级白名单：undefined=跟随供应商/模型库/家族兜底；[]=该模型不发送等级字段；否则只这几档。
   const toggleEffort = useCallback((level: string) => {
     setForm(prev => {
       const current = prev.reasoningEfforts
@@ -178,20 +192,24 @@ export function ModelDetailDrawer({
         advertisedDisplayName: overrides[modelName].advertisedDisplayName,
         displayName: form.displayName === baseline.displayName ? overrides[modelName].displayName : form.displayName,
       }),
+      advertisedReasoningEfforts: overrides?.[modelName]?.advertisedReasoningEfforts,
       advertisedVideoInput: overrides?.[modelName]?.advertisedVideoInput,
       advertisedVideoGeneration: overrides?.[modelName]?.advertisedVideoGeneration,
       capabilities: {
         ...form.capabilities,
+        reasoning: form.capabilities?.reasoning === baseline.capabilities?.reasoning
+          ? overrides?.[modelName]?.capabilities?.reasoning
+          : form.capabilities?.reasoning,
         videoInput: videoInputEdited ? form.capabilities?.videoInput : overrides?.[modelName]?.capabilities?.videoInput,
       },
     })
-  }, [modelName, form, baseline.displayName, onSave, temperatureInvalid, extraBodyInvalid, pricingInvalid, pricingEdited, videoInputEdited, overrides])
+  }, [modelName, form, baseline.displayName, baseline.capabilities?.reasoning, onSave, temperatureInvalid, extraBodyInvalid, pricingInvalid, pricingEdited, videoInputEdited, overrides])
 
   const handleReset = useCallback(() => {
     onReset(modelName)
     setPricingEdited(false)
     if (dbDefaults) {
-      setForm(dbDefaults)
+      setForm({ ...dbDefaults, reasoningEfforts: undefined })
       setTemperatureInput(dbDefaults.temperature?.toString() ?? '')
       setExtraBodyInput(dbDefaults.extraBody ? JSON.stringify(dbDefaults.extraBody, null, 2) : '')
     }
@@ -218,16 +236,18 @@ export function ModelDetailDrawer({
     imageGeneration: lang === 'zh' ? '生图' : 'Image Generation',
     videoGeneration: lang === 'zh' ? '生视频' : 'Video Generation',
     efforts: lang === 'zh' ? '思考等级' : 'Reasoning Effort',
-    effortsFollow: lang === 'zh' ? '跟随模型库' : 'Follow database',
-    effortsFollowHint: lang === 'zh'
-      ? '跟随模型库；模型库也没列时按家族兜底（Anthropic 全档，其余 low/medium/high）。'
-      : 'Follows the model database; falls back per family (Anthropic all levels, others low/medium/high).',
+    effortsFollow: lang === 'zh' ? '自动匹配' : 'Match automatically',
+    effortsSource: advertised
+      ? (lang === 'zh' ? '供应商声明' : 'Provider')
+      : (lang === 'zh' ? '模型库' : 'Model database'),
+    effortsNone: lang === 'zh' ? '无可调档位' : 'No adjustable levels',
+    effortsFollowHint: lang === 'zh' ? '未列出具体档位，按模型系列匹配。' : 'No levels listed. Using model family defaults.',
     effortsEmptyHint: lang === 'zh'
-      ? '全部取消 = 该模型没有思考等级旋钮，请求不发送等级字段，工具栏也不显示选择器。'
-      : 'None selected = no effort knob: requests omit the level and the picker is hidden.',
+      ? '未选择档位，请求中将省略思考等级。'
+      : 'No levels selected. Requests will omit reasoning effort.',
     effortsHint: lang === 'zh'
-      ? '只有勾选的等级可选、可下发。发错等级会被上游直接 400，不做静默降级。'
-      : 'Only checked levels are selectable and sent. A wrong level 400s upstream; no silent downgrade.',
+      ? '手动选择的档位优先。请只选择供应商支持的等级。'
+      : 'Manual choices take priority. Select only levels supported by the provider.',
     pricing: lang === 'zh' ? '定价 (per 1M tokens, USD)' : 'Pricing (per 1M tokens, USD)',
     pricingModel: lang === 'zh' ? '计费参考型号' : 'Billing reference model',
     pricingModelHint: lang === 'zh'
@@ -347,12 +367,13 @@ export function ModelDetailDrawer({
               <div className="kv-drawer-toggle-row">
                 <span className="kv-drawer-toggle-label">{t.effortsFollow}</span>
                 <Toggle
+                  ariaLabel={t.effortsFollow}
                   checked={!form.reasoningEfforts}
                   onChange={(v) =>
                     updateField(
                       'reasoningEfforts',
                       // 关掉「跟随」时从当前生效档起步，而不是空/全档，免得一关就改了行为。
-                      v ? undefined : (dbDefaults?.reasoningEfforts ?? ['low', 'medium', 'high']),
+                      v ? undefined : (automaticLevels ?? ['low', 'medium', 'high']),
                     )
                   }
                 />
@@ -365,10 +386,11 @@ export function ModelDetailDrawer({
                         key={level}
                         type="button"
                         className={`shrink-0 ${form.reasoningEfforts?.includes(level) ? 'active' : ''}`}
+                        aria-pressed={form.reasoningEfforts?.includes(level)}
                         onClick={() => toggleEffort(level)}
                         data-tauri-drag-region="false"
                       >
-                        {level}
+                        {effortLabel(level)}
                       </button>
                     ))}
                   </div>
@@ -377,7 +399,9 @@ export function ModelDetailDrawer({
             </div>
             <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
               {!form.reasoningEfforts
-                ? t.effortsFollowHint
+                ? automaticLevels
+                  ? `${t.effortsSource} · ${automaticLevels.map(effortLabel).join(' / ') || t.effortsNone}`
+                  : t.effortsFollowHint
                 : form.reasoningEfforts.length === 0
                   ? t.effortsEmptyHint
                   : t.effortsHint}

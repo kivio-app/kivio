@@ -173,7 +173,7 @@ function externalSandboxModes(
  *
  * - 本地 CLI 会话：档位在**顶栏**权限按钮里，底栏不再有胶囊；CLI 本身没有档位时返回空表。
  * - Kivio Chat 运行时：不是 Agent，没有档位。
- * - 内置 Agent 会话：底栏没有档位（计划与目标是 /plan、/goal 命令），顶栏是工具审批策略。
+ * - 内置 Agent 会话：底栏没有档位（计划与持续模式使用 /plan、/persistent 命令），顶栏是工具审批策略。
  */
 export function derivePermissionModes({
   target,
@@ -189,7 +189,7 @@ export function derivePermissionModes({
     return externalSandboxModes(agentRuntime, agents)
   }
 
-  // Kivio Chat has no strategies; built-in Agent plan/goal are /plan and /goal commands.
+  // Kivio Chat has no strategies; built-in Agent uses /plan and /persistent.
   if (usesChat || target === 'composer') {
     return { options: [], current: '' }
   }

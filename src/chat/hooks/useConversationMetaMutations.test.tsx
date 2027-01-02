@@ -15,11 +15,6 @@ vi.mock('../api', () => ({
   chatApi: {
     updateConversation: vi.fn(),
     setAgentRuntime: vi.fn(),
-    pauseGoal: vi.fn(),
-    resumeGoal: vi.fn(),
-    cancelGoal: vi.fn(),
-    editGoal: vi.fn(),
-    continueGoal: vi.fn(),
   },
 }))
 vi.mock('../composer/composerPreferences', () => ({
@@ -32,9 +27,6 @@ vi.mock('../lastAgentRuntime', () => ({ saveLastAgentRuntime: vi.fn() }))
 
 const mockUpdate = vi.mocked(chatApi.updateConversation)
 const mockSetRuntime = vi.mocked(chatApi.setAgentRuntime)
-const mockPause = vi.mocked(chatApi.pauseGoal)
-const mockResume = vi.mocked(chatApi.resumeGoal)
-const mockContinue = vi.mocked(chatApi.continueGoal)
 
 const BUILTIN: AgentRuntimeConfig = { kind: 'builtin' }
 const EXTERNAL: AgentRuntimeConfig = { kind: 'external', externalAgentId: 'claude', externalModel: 'opus' }
@@ -150,7 +142,6 @@ describe('useConversationMetaMutations: runtime', () => {
     expect(applyConversationMeta).not.toHaveBeenCalled()
     expect(draft.setAgentRuntime).not.toHaveBeenCalled()
     expect(saveLastAgentRuntime).not.toHaveBeenCalled()
-    expect(mockPause).not.toHaveBeenCalled()
   })
 
   it('remembers a confirmed pick after navigation unless a newer model was picked', async () => {
@@ -259,30 +250,5 @@ describe('useConversationMetaMutations: runtime', () => {
     })
     expect(getNotices()).toContainEqual(expect.objectContaining({ tone: 'error', message: 'thinking sync rejected' }))
     botsUpdateSpy.mockRestore()
-  })
-})
-
-describe('useConversationMetaMutations: goal', () => {
-  it('continues the goal after resume when it is active again', async () => {
-    mockResume.mockResolvedValue(conversation({ goal_state: { status: 'active' } } as Partial<Conversation>))
-    mockContinue.mockResolvedValue(conversation({ revision: 5 }))
-    const { result, applyConversationIfCurrent } = setup()
-    await act(async () => { await result.current.resumeGoal() })
-    expect(mockContinue).toHaveBeenCalledWith('c1')
-    expect(applyConversationIfCurrent).toHaveBeenCalledTimes(2)
-  })
-
-  it('does not continue after pause / cancel', async () => {
-    mockPause.mockResolvedValue(conversation({ goal_state: { status: 'paused' } } as Partial<Conversation>))
-    const { result } = setup()
-    await act(async () => { await result.current.pauseGoal() })
-    expect(mockContinue).not.toHaveBeenCalled()
-  })
-
-  it('reports and rethrows goal failures so the caller can keep its own UI state', async () => {
-    mockPause.mockRejectedValue(new Error('goal down'))
-    const { result, setStreamErrorForConversation } = setup()
-    await expect(act(async () => { await result.current.pauseGoal() })).rejects.toThrow('goal down')
-    expect(setStreamErrorForConversation).toHaveBeenCalledWith('c1', 'goal down')
   })
 })

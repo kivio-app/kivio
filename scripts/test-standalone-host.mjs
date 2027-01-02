@@ -47,6 +47,7 @@ const taskPrompt = 'Task probe ' + randomUUID()
 const taskAnswer = 'Task result ' + randomUUID()
 let taskCalls = 0
 let completions = 0
+const persistentProbe = { task: 'Verify ' + randomUUID(), next: 'Follow-up ' + randomUUID(), calls: [] }
 const retryProbe = {
   marker: 'Original request ' + randomUUID(),
   notes: 'Project notes. '.repeat(200).trim(),
@@ -99,6 +100,13 @@ const provider = httpServer(async (req, res) => {
     await linkedBots.respond(body, message)
     if (body.stream) {
       const users = JSON.stringify(body.messages.filter(m => m.role === 'user'))
+      if (users.includes(persistentProbe.task)) {
+        persistentProbe.calls.push({
+          next: users.includes(persistentProbe.next),
+          persistent: JSON.stringify(body.messages).includes('<persistent_mode>'),
+          goalTools: body.tools?.some(tool => tool.function?.name === 'get_goal') ?? false,
+        })
+      }
       if (users.includes(retryProbe.marker)) {
         if (retryProbe.complete) {
           retryProbe.resumedInputs = users
@@ -303,6 +311,27 @@ async function rpc(cmd, args, commandId, replay = false) {
   const value = await command(cmd, args, commandId, replay)
   check(value.success === true, cmd + ' failed')
   return value.conversation
+}
+
+// Simulate an older client sending the command directly, bypassing the composer.
+async function verifyPersistentAlias(selection) {
+  const { id: conversationId } = await rpc('chat_create_conversation', selection, randomUUID())
+  await rpc('chat_update_conversation', { conversationId, title: 'Persistent fixture' }, randomUUID())
+  const send = content => rpc('chat_send_message', {
+    conversationId, content, userMessageId: 'msg_' + randomUUID(), attachments: [],
+  }, randomUUID())
+  const { task, next, calls } = persistentProbe
+  await send('/goal ' + task)
+  await send(next)
+  const saved = await rpc('chat_get_conversation', { conversationId })
+  check(!saved.goal_state && !saved.goalState && saved.messages.length === 4,
+    'legacy command created a separate goal or extra messages')
+  check(saved.messages[0].content === '/persistent ' + task && saved.messages[2].content === next,
+    'legacy command or ordinary follow-up was not preserved')
+  check(calls.length === 3 && calls.slice(0, 2).every(call => call.persistent && !call.next),
+    'expected one Persistent review before the next message')
+  check(calls[2].next && !calls[2].persistent && !calls.some(call => call.goalTools),
+    'mode leaked into the next turn or legacy goal tools were advertised')
 }
 
 // Exercise persisted history and the actual model payload, not only the UI projection.
@@ -540,6 +569,8 @@ try {
   const send = { conversationId, content: prompt, userMessageId, attachments: [] }
   await rpc('chat_send_message', send, sendId)
   verifyTurn(await read(), userMessageId)
+  phase = 'legacy Goal alias and ordinary follow-up'
+  await verifyPersistentAlias(selection)
   phase = 'failed reply recovery with steering and follow-up'
   await verifyFailedRetry(selection)
   phase = 'Bot and scheduled task execution'
@@ -591,7 +622,7 @@ try {
     clearTimeout(timer)
     check(result.code === 1 && !(await cli('status')).running, 'host stayed live after losing ownership')
   }
-  console.log('PASS standalone host:', frontend, 'status, bind failure, lock, auth, local model turn, retry with steering, Bot task, crash recovery, receipts, WebSocket events, shutdown')
+  console.log('PASS standalone host:', frontend, 'status, bind failure, lock, auth, local model turn, Goal alias, Persistent review, retry with steering, Bot task, crash recovery, receipts, WebSocket events, shutdown')
 } catch (error) {
   // Never print child output, HTTP bodies, WebSocket URLs or authentication material.
   const reason = error instanceof CheckFailed ? error.message : error.code ?? error.name

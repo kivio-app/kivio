@@ -1,11 +1,14 @@
 import { EffortTrack } from './EffortTrack'
-import { effortPalette, trackInset as TRACK_INSET } from './effortAppearance'
+import { PersistentMark } from './PersistentMark'
+import { effortPalette, stepPosition, trackInset as TRACK_INSET } from './effortAppearance'
+import { beginEffortDrag, effortStops } from './effortDrag'
 import { environmentReadScope, environmentView, subscribeReadScope } from '../api/environmentView'
 import type { ExternalModelChange } from './externalModelEffort'
 import { providerModelLabel } from '../data/modelCatalog'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Loader2, Lock, Zap } from 'lucide-react'
+import type { PersistentPicker } from './composer/persistentMode'
+import { Infinity as InfinityIcon, Loader2, Lock, Zap } from 'lucide-react'
 import { externalAgentLabel } from './externalAgentLabels'
 import { AgentIcon } from '../components/AgentIcon'
 import { DeviceEmblem } from '../components/DeviceGlyph'
@@ -144,6 +147,7 @@ export interface AgentModelPickerProps {
   /** 内置运行时的服务商与模型。 */
   providerId: string
   model: string
+  persistent?: PersistentPicker
   thinkingLevel: ThinkingLevel | null
   onRuntimeChange: (runtime: AgentRuntimeConfig) => void
   onModelChange: (providerId: string, model: string) => void
@@ -172,6 +176,7 @@ function AgentModelPickerBase({
   providerId,
   model,
   thinkingLevel,
+  persistent: persistentPicker,
   onRuntimeChange,
   onModelChange,
   onExternalModelChange,
@@ -231,19 +236,22 @@ function AgentModelPickerBase({
     readOnly,
     onModelChange: onExternalModelChange,
   })
+  // When a conversation inherits the provider's first model, use the same
+  // id for its title and effort list. A preview must not rewrite the draft.
+  const builtinModel = model || builtinCatalog.currentProvider?.enabledModels[0] || ''
   const thinking = useThinkingLevel({
     enabled: !usesExternal && !readOnly,
     value: thinkingLevel,
     currentProviderId: providerId,
-    currentModel: model,
-    onChange: onThinkingLevelChange,
+    currentModel: builtinModel,
+    onChange: model ? onThinkingLevelChange : undefined,
     lang: lang === 'zh' ? 'zh' : 'en',
   })
 
   const currentAgent = agents.find((item) => item.id === agentRuntime.externalAgentId)
   const liveModelLabel = usesExternal
     ? external.displayName
-    : providerModelLabel(model || builtinCatalog.currentProvider?.enabledModels[0] || t.chatSelectModel, builtinCatalog.currentProvider)
+    : providerModelLabel(builtinModel || t.chatSelectModel, builtinCatalog.currentProvider)
   const liveEffortLabel = usesExternal
     ? external.reasoningLabel
     : !thinking.loaded
@@ -278,7 +286,7 @@ function AgentModelPickerBase({
     : !presentationReady || waitingForProvider
   const remembered = showPreview ? saved : undefined
   const currentProviderName = !usesExternal && model ? builtinCatalog.currentProvider?.name : undefined
-  const { modelLabel, modelId, effortLabel, serviceTierId, serviceTierLabel } = remembered ?? {
+  const { modelLabel, modelId, effortLabel: normalEffort, serviceTierId, serviceTierLabel } = remembered ?? {
     modelLabel: liveModelLabel,
     modelId: liveModelId,
     effortLabel: liveEffortLabel,
@@ -313,6 +321,8 @@ function AgentModelPickerBase({
     : null
   const modelSummary = [providerName, modelLabel].filter(Boolean).join(' · ')
   const runtimeSummary = [deviceLabel, agentLabel].filter(Boolean).join(' · ')
+  const persistent = agentRuntime.kind === 'builtin' && !readOnly ? persistentPicker : undefined
+  const effortLabel = persistent?.active ? 'Persistent' : normalEffort
   const optionsSummary = [effortLabel ? t.chatThinkingLevel.replace('{level}', effortLabel) : null, speedSummary]
     .filter(Boolean).join(' · ')
   const boundHint = locked ? t.chatRuntimeBoundHint : null
@@ -421,7 +431,10 @@ function AgentModelPickerBase({
           {modelLabel}
         </span>
         {effortLabel && (
-          <span className="chat-thinking-level-label kv-agent-picker__effort-label">{effortLabel}</span>
+          <span className="kv-agent-picker__effort-label" data-persistent={persistent?.active}>
+            <span className="chat-thinking-level-label">{effortLabel}</span>
+            {persistent?.active && <InfinityIcon className="kv-effort__compact" size={16} aria-hidden="true" />}
+          </span>
         )}
         {serviceTierId && (
           ultrafastActive
@@ -433,7 +446,7 @@ function AgentModelPickerBase({
       {open && position && createPortal(
         (() => {
           const effortPending = usesExternal && external.initialLoading
-          const hasEffortFooter = effortSteps.length > 0 || (usesExternal && external.serviceTiers.length > 0) || effortPending
+          const hasEffortFooter = persistent?.active || effortSteps.length > 0 || (usesExternal && external.serviceTiers.length > 0) || effortPending
           const showDeviceFooter = Boolean(deviceEnvironmentId || deviceLabel)
           return (
             <>
@@ -533,8 +546,10 @@ function AgentModelPickerBase({
 
                 {hasEffortFooter && (
                   <EffortSlider
-                    key={JSON.stringify([session, environmentView().environmentId, conversationId, providerId, agentRuntime.externalAgentId, liveModelId, effortSteps.map(s => [s.value, s.disabled])])}
+                    key={JSON.stringify([session, environmentView().environmentId, conversationId, providerId, agentRuntime.externalAgentId, usesExternal ? liveModelId : builtinModel, effortSteps.map(s => [s.value, s.disabled])])}
                     steps={effortSteps}
+                    persistent={persistent}
+                    busy={busy}
                     value={usesExternal ? external.reasoningDisplayId : thinking.effective}
                     title={liveEffortLabel ?? ''}
                     disabled={!usesExternal && !thinking.loaded && !thinking.refreshing}
@@ -753,19 +768,13 @@ export interface EffortStep {
   disabled: boolean
 }
 
-function stepRatio(index: number, count: number): number {
-  return count > 1 ? index / (count - 1) : 1
-}
-
-function stepPosition(ratio: number): string {
-  return `calc(${TRACK_INSET}px + (100% - ${TRACK_INSET * 2}px) * ${ratio})`
-}
-
 /**
  * 思考强度滑杆（一行）：左侧档位名，中间轨道按档位等距落点，右侧速度按钮（单档开关 / 多档按两下切 Ultrafast）；
  * 拖动时保留连续位置，标题记录最后进入吸附区的可用档位。松手后向该档位弹性归位，动画不参与提交。
  */
 function EffortSlider({
+  persistent,
+  busy,
   steps,
   value,
   title,
@@ -777,6 +786,8 @@ function EffortSlider({
   activeServiceTier,
   onCycleServiceTier,
 }: {
+  persistent?: PersistentPicker
+  busy: boolean
   steps: EffortStep[]
   /** 当前所在档；null = 未落在任何档（Auto / CLI 默认）。 */
   value: string | null
@@ -792,20 +803,25 @@ function EffortSlider({
 }) {
   const t = useT()
   const zh = useLang() === 'zh'
-  const trackRef = useRef<HTMLDivElement>(null)
   const knobRef = useRef<HTMLSpanElement>(null)
   const dotRefs = useRef<(HTMLButtonElement | null)[]>([])
-  type Point = { ratio: number; index: number }
-  type Drag = Point & { pointer: number; offset: number }
+  type Drag = NonNullable<ReturnType<typeof beginEffortDrag>> & { pointer: number; onMode: boolean }
   // Pointerup can arrive before React paints the last move. Retain every
   // crossing synchronously, even for a quick reversal in a single frame.
   const gesture = useRef<Drag | null>(null)
-  const [drag, showDrag] = useState<Drag | null>(null)
-  const setDrag = (next: Drag | null) => {
+  // Keep the release pose independent of provider writes. Persistent is a
+  // real stop on the rail, but it never becomes a provider thinking level.
+  const [contact, showContact] = useState<Drag | { ratio: number } | null>(null)
+  const drag = contact && 'pointer' in contact ? contact : null
+  const setDrag = (next: Drag) => {
     gesture.current = next
-    showDrag(next)
+    showContact(next)
   }
-  type Landing = Point & { awaiting: (string | null)[]; write?: 'queued' | Promise<void>; cancelled?: boolean }
+  const finishDrag = (ratio: number) => {
+    gesture.current = null
+    showContact({ ratio })
+  }
+  type Landing = { index: number; awaiting: (string | null)[]; write?: 'queued' | Promise<void> }
   const [landing, setLanding] = useState<Landing | null>(null)
   const landedValue = landing && steps[landing.index]?.value
 
@@ -842,7 +858,7 @@ function EffortSlider({
     return () => window.clearTimeout(timer)
   }, [value, landing, landedValue])
   const hasSpeed = serviceTiers.length > 0
-  if (steps.length === 0 && !hasSpeed) {
+  if (steps.length === 0 && !hasSpeed && !persistent?.active) {
     if (!pending) return null
     return (
       <div className="kv-agent-picker__effort" aria-hidden="true">
@@ -852,73 +868,51 @@ function EffortSlider({
     )
   }
 
-  const count = steps.length
+  const modeIndex = persistent ? steps.length : -1
+  const modeLocked = !!(persistent?.restriction || busy || persistent?.running)
+  const locked = disabled || !!(persistent?.active && modeLocked)
+  const { stops, end: effortEnd } = effortStops(steps, !!persistent, modeLocked)
+  const count = stops.length
   const valueIndex = value == null ? -1 : steps.findIndex((step) => step.value === value)
-  const preview = drag ?? landing
-  const shownIndex = preview?.index ?? valueIndex
-  const firstEnabledIndex = steps.findIndex((step) => !step.disabled)
-  const tabStopIndex = shownIndex >= 0 && !steps[shownIndex]?.disabled ? shownIndex : firstEnabledIndex
-  const shownTitle = preview ? steps[preview.index].label : title
-  const mark = shownIndex >= 0 ? stepRatio(shownIndex, count) : 0
-  const ratio = preview?.ratio ?? mark
+  const selectedIndex = persistent?.active ? modeIndex : landing?.index ?? valueIndex
+  const shownIndex = drag?.index ?? selectedIndex
+  const continuous = !!persistent && shownIndex === modeIndex
+  const firstEnabledIndex = stops.findIndex((step) => !step.disabled)
+  const tabStopIndex = shownIndex >= 0 && !stops[shownIndex]?.disabled ? shownIndex : firstEnabledIndex
+  const persistentTip = persistent?.restriction ? t[persistent.restriction]
+    : persistent?.running ? t.chatPersistentRunning
+    : busy ? t.chatPersistentBusy
+    : persistent?.active ? t.chatPersistentOff : t.chatPersistentDescription
+  const shownTitle = continuous ? 'Persistent' : drag || landing ? steps[shownIndex]?.label ?? title : title
+  const mark = stops[shownIndex]?.ratio ?? 0
+  const ratio = contact?.ratio ?? mark
 
-  const pointAt = (clientX: number, offset: number, previous: number): Point | null => {
-    const rect = trackRef.current?.getBoundingClientRect()
-    if (!rect || !count) return null
-    const usable = Math.max(1, rect.width - TRACK_INSET * 2)
-    const position = count === 1 ? 1 : Math.min(1, Math.max(0, (clientX - offset - rect.left - TRACK_INSET) / usable))
-    // The outer fifth of each interval belongs to the adjacent mark.
-    // Between capture zones keep the last hit, even after reversing.
-    const target = position * (count - 1)
-    const captureRadius = 0.2 + Number.EPSILON * count // Include the exact boundary in both directions.
-    let index = previous
-    if (index < 0) {
-      // A CLI default may have no explicit starting level.
-      index = -1
-      for (let i = 0; i < count; i++) {
-        if (!steps[i].disabled && (index < 0 || Math.abs(i - target) < Math.abs(index - target))) index = i
-      }
-    } else if (target > index) {
-      for (let i = index + 1; i <= target + captureRadius && i < count; i++) {
-        if (!steps[i].disabled) index = i
-      }
-    } else {
-      for (let i = index - 1; i >= target - captureRadius && i >= 0; i--) {
-        if (!steps[i].disabled) index = i
-      }
-    }
-    return index < 0 ? null : { ratio: position, index }
-  }
+  const paintLevel = continuous ? 'persistent' : steps[shownIndex]?.value
 
-  const release = (point: Point) => {
-    if (steps[point.index].value === (landedValue ?? value)) {
-      // A small adjustment within the same level retains its pending write.
-      setLanding({ awaiting: [], ...landing, ...point, cancelled: false })
-      return
-    }
+  const release = (index: number) => {
+    if (locked || !stops[index] || stops[index].disabled) return
+    if (persistent && persistent.active !== (index === modeIndex)) persistent.toggle()
+    if (index === modeIndex || steps[index].value === (landedValue ?? value)) return
     const awaiting = new Set(landing?.awaiting)
     awaiting.add(value)
     if (landedValue) awaiting.add(landedValue)
-    setLanding({ ...point, awaiting: [...awaiting], write: 'queued', cancelled: false })
+    setLanding({ index, awaiting: [...awaiting], write: 'queued' })
   }
 
   const cancelDrag = (pointer: number) => {
     const active = gesture.current
     if (!active || pointer !== active.pointer) return
-    setDrag(null)
-    // Return from the visible thumb, not an earlier pointerup coordinate.
-    if (landing) setLanding({ ...landing, ratio: active.ratio, cancelled: true })
-    else if (valueIndex >= 0) setLanding({ index: valueIndex, ratio: active.ratio, awaiting: [], cancelled: true })
+    finishDrag(active.ratio)
   }
 
   const moveBy = (delta: number) => {
     const focusedIndex = dotRefs.current.findIndex((node) => node === document.activeElement)
-    let index = shownIndex >= 0 && !steps[shownIndex]?.disabled
+    let index = shownIndex >= 0 && !stops[shownIndex]?.disabled
       ? shownIndex
       : (focusedIndex >= 0 ? focusedIndex : (delta > 0 ? -1 : count))
-    do { index += delta } while (index >= 0 && index < count && steps[index].disabled)
+    do { index += delta } while (index >= 0 && index < count && stops[index].disabled)
     if (index < 0 || index >= count) return
-    release({ index, ratio: stepRatio(index, count) })
+    release(index)
     dotRefs.current[index]?.focus()
   }
 
@@ -957,80 +951,112 @@ function EffortSlider({
   )
 
   return (
-    <div className="kv-agent-picker__effort" style={effortPalette(steps[shownIndex]?.value)}>
+    <div className="kv-agent-picker__effort" data-persistent={continuous}
+      style={effortPalette(paintLevel)}>
       {/* 一行：档位名（定宽，换档时轨道不跳）→ 滑杆 → 速度图标（单档开关 / 多档循环）。 */}
-      <span className={`kv-effort__value${count > 0 ? '' : ' kv-effort__value--solo'}`} title={count > 0 ? `${t.chatThinkingEffort}${zh ? '：' : ': '}${shownTitle}` : t.chatFastMode} aria-live="polite">
+      <span className={`kv-effort__value${continuous || count > 0 ? '' : ' kv-effort__value--solo'}`}
+        title={continuous ? persistentTip : count > 0 ? `${t.chatThinkingEffort}${zh ? '：' : ': '}${shownTitle}` : t.chatFastMode}
+        aria-live="polite">
         <span className="kv-effort__value-text">
-          {count > 0 ? shownTitle : (activeTierLabel ?? t.chatFastMode)}
+          {continuous || count > 0 ? shownTitle : (activeTierLabel ?? t.chatFastMode)}
         </span>
       </span>
       {count > 0 && (
         <div
-          ref={trackRef}
           role="group"
           aria-label={t.chatThinkingEffort}
-          aria-disabled={disabled || undefined}
+          aria-disabled={locked || undefined}
           aria-busy={refreshing || undefined}
-          className={`kv-effort__track${drag != null ? ' is-dragging' : ''}${disabled ? ' is-disabled' : ''}`}
+          className={`kv-effort__track${continuous ? ' kv-effort__continuous' : ''}${drag ? ' is-dragging' : ''}${locked ? ' is-disabled' : ''}`}
           onPointerDown={(event) => {
-            if (gesture.current || disabled || event.button !== 0) return
+            if (gesture.current || locked || event.button !== 0) return
+            const onMode = !!dotRefs.current[modeIndex]?.contains(event.target as Node)
+            if (onMode && modeLocked) return
+            // Measure once so rapid pointer samples never force a layout.
+            const rect = event.currentTarget.getBoundingClientRect()
             const knob = knobRef.current?.getBoundingClientRect()
             const grabbed = knob && knob.width > 0 && event.clientX >= knob.left && event.clientX <= knob.right
-            // Grabbing the knob preserves the grip. Direct clicks on a
-            // mark use its whole button as a target, including the edges.
-            const anchor = grabbed ? knob : dotRefs.current.find(node => node === event.target)?.getBoundingClientRect()
-            const offset = anchor?.width ? event.clientX - anchor.left - anchor.width / 2 : 0
-            const point = pointAt(event.clientX, offset, shownIndex)
-            if (!point) return
+            const offset = grabbed ? event.clientX - knob.left - knob.width / 2 : 0
+            const rail = { start: rect.left + TRACK_INSET + offset, travel: Math.max(1, rect.width - 2 * TRACK_INSET) }
+            // Crossing the gap keeps pointer capture. A new press on the
+            // empty surface must not accidentally enable a different mode.
+            if (persistent && !grabbed && !onMode && event.clientX > rail.start + rail.travel * effortEnd + TRACK_INSET) return
+            const grip = beginEffortDrag(stops, modeIndex, rail.start, rail.travel,
+              event.clientX, event.timeStamp, grabbed ? shownIndex : -1)
+            if (!grip) return
             event.preventDefault()
             event.currentTarget.setPointerCapture?.(event.pointerId)
-            setDrag({ ...point, pointer: event.pointerId, offset })
+            setDrag({ ...grip, pointer: event.pointerId, onMode })
           }}
           onPointerMove={(event) => {
             const active = gesture.current
             if (!active || event.pointerId !== active.pointer) return
-            const point = pointAt(event.clientX, active.offset, active.index)
-            if (point) setDrag({ ...active, ...point })
+            // A fast turn can cross a mark and come back in one frame.
+            // Process the crossings in order and paint only the last sample.
+            for (const sample of event.nativeEvent.getCoalescedEvents?.() ?? []) {
+              active.sample(sample.clientX, sample.timeStamp ?? event.timeStamp)
+            }
+            const point = active.sample(event.clientX, event.timeStamp)
+            if (point.index !== active.index || point.ratio !== active.ratio) setDrag({ ...active, ...point })
           }}
           onPointerUp={(event) => {
             const active = gesture.current
             if (!active || event.pointerId !== active.pointer) return
-            const point = pointAt(event.clientX, active.offset, active.index)
-            setDrag(null)
-            if (!point) return
-            release(point)
+            const point = active.sample(event.clientX, event.timeStamp, true)
+            finishDrag(point.ratio)
+            if (locked || stops[point.index]?.disabled) return
+            if (!point.moved && active.onMode && persistent?.active) persistent.toggle()
+            else release(point.index)
             dotRefs.current[point.index]?.focus({ preventScroll: true })
           }}
           onPointerCancel={event => cancelDrag(event.pointerId)}
           onLostPointerCapture={event => cancelDrag(event.pointerId)}
           onKeyDown={(event) => {
-            if (disabled || drag) return
+            if (event.key === 'Escape' && gesture.current) {
+              event.preventDefault()
+              event.stopPropagation()
+              cancelDrag(gesture.current.pointer)
+              return
+            }
+            if (locked || drag) return
             if (event.key === 'ArrowRight') { event.preventDefault(); moveBy(1) }
             if (event.key === 'ArrowLeft') { event.preventDefault(); moveBy(-1) }
           }}
         >
           <EffortTrack ratio={ratio} mark={mark} held={drag != null} automatic={shownIndex < 0}
-            cancelled={Boolean(landing?.cancelled)} steps={steps} knobRef={knobRef} />
+            level={paintLevel} stops={stops} effortEnd={effortEnd} knobRef={knobRef}
+            knobIcon={continuous && <PersistentMark running={persistent?.running} />} />
           {steps.map((step, index) => (
             <button
               key={step.value}
               ref={(node) => { dotRefs.current[index] = node }}
               type="button"
               role="menuitemradio"
-              aria-checked={index === valueIndex}
+              aria-checked={!persistent?.active && index === valueIndex}
               aria-label={step.label}
               title={step.title ?? step.label}
-              disabled={disabled || step.disabled}
-              tabIndex={!disabled && index === tabStopIndex ? 0 : -1}
+              disabled={locked || step.disabled}
+              tabIndex={!locked && index === tabStopIndex ? 0 : -1}
               // 指针操作由轨道统一处理（连续预览、松手提交）；这里只接键盘触发的 click。
               onClick={(event) => {
                 if (event.detail !== 0 || drag) return
-                release({ index, ratio: stepRatio(index, count) })
+                release(index)
               }}
               className="kv-effort__dot"
-              style={{ left: stepPosition(stepRatio(index, count)) }}
+              style={{ left: stepPosition(stops[index].ratio) }}
             />
           ))}
+          {persistent && (
+            <span className="kv-effort__infinity" style={{ ...effortPalette('persistent'), left: stepPosition(1) }}>
+              <IconButton ref={node => { dotRefs.current[modeIndex] = node }}
+                shape="circle" size="sm" variant="ghost" label={t.chatPersistentToggle}
+                aria-pressed={persistent.active} title={persistentTip} aria-description={persistentTip}
+                disabled={modeLocked || disabled}
+                onClick={event => { if (event.detail === 0 && !drag) persistent.toggle() }}>
+                {!continuous && <InfinityIcon className="kv-effort__mode-icon" aria-hidden="true" strokeWidth={2.2} />}
+              </IconButton>
+            </span>
+          )}
         </div>
       )}
       {speedButton}

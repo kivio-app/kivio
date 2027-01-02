@@ -4,10 +4,11 @@ import { useExternalAgents } from './externalRuntimeCatalog'
 import { onExternalAgentsUpdated } from '../api/externalCliSettings'
 import { useBuiltinModelCatalog } from './builtinModelCatalog'
 import { getSettingsCached, peekSettings, peekSettingsSnapshot } from '../api/settingsCache'
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentModelPicker, type AgentModelPickerProps } from './AgentModelPicker'
 import { LAST_AGENT_RUNTIME_KEY } from './lastAgentRuntime'
+import { useComposerMode } from './composer/persistentMode'
 import type { AgentRuntimeConfig } from './types'
 import type { ExternalAgentModels } from '../api/externalCliSettings'
 
@@ -918,6 +919,26 @@ describe('AgentModelPicker · 切换代理', () => {
 })
 
 describe('AgentModelPicker · built-in models and thinking level', () => {
+  it('reads the efforts of the displayed provider default without rewriting the pending model', async () => {
+    const five = ['low', 'medium', 'high', 'xhigh', 'max']
+    thinkingCapabilitiesForModel.mockImplementation(async (id: string) => ({
+      levels: id === 'm1' ? five : ['low', 'high', 'max'], offMode: 'unsupported',
+    }))
+    const save = vi.fn()
+    const view = renderPicker({ model: '', thinkingLevel: 'off', onThinkingLevelChange: save })
+    await waitFor(() => expect(trigger()).toHaveTextContent('m1'))
+    openPicker()
+    expect(thinkingCapabilitiesForModel).toHaveBeenCalledWith('m1', 'p1')
+    await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'XHigh' })).toBeEnabled())
+    expect(screen.getByRole('menuitemradio', { name: 'Max' })).toBeEnabled()
+    expect(save).not.toHaveBeenCalled()
+    view.rerenderWith({ model: 'm2', thinkingLevel: 'max' })
+    await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Max' })).toBeChecked())
+    expect(screen.queryByRole('menuitemradio', { name: 'XHigh' })).toBeNull()
+    expect(screen.queryByRole('menuitemradio', { name: 'Medium' })).toBeNull()
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('previews a verified project label only on the same host session before settings arrive', async () => {
     const win = {}
     selectEnvironmentView('win', false, win)
@@ -1052,6 +1073,192 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
     expect(onThinkingLevelChange).not.toHaveBeenCalled()
   })
 
+  it('explains the unavailable Persistent button and keeps the underlying effort accessible', async () => {
+    const persistent = { active: false, selected: false, running: false, toggle: vi.fn(), onSent: vi.fn() }
+    const { rerenderWith } = renderPicker({
+      thinkingLevel: 'high', persistent: { ...persistent, restriction: 'chatPersistentPlan' },
+    })
+    await waitFor(() => expect(trigger()).toHaveTextContent('High'))
+    openPicker()
+    const toggle = screen.getByRole('button', { name: '切换持续模式' })
+    expect(toggle).toBeDisabled()
+    expect(toggle.getAttribute('aria-description')).toContain('切换到执行模式')
+    fireEvent.click(toggle)
+    expect(persistent.toggle).not.toHaveBeenCalled()
+    expect(screen.getByRole('menuitemradio', { name: 'High' })).toBeEnabled()
+    rerenderWith({ persistent, busy: true })
+    expect(toggle.getAttribute('aria-description')).toContain('本轮结束')
+    rerenderWith({ persistent, busy: false })
+    expect(toggle).toBeEnabled()
+  })
+
+  it('switches to Persistent at the track endpoint without writing a new provider effort', async () => {
+    const persistent = { active: false, selected: false, running: false, toggle: vi.fn(), onSent: vi.fn() }
+    const { props, rerenderWith } = renderPicker({ thinkingLevel: 'high', persistent })
+    await waitFor(() => expect(trigger()).toHaveTextContent('High'))
+    openPicker()
+    const toggle = screen.getByRole('button', { name: '切换持续模式' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(toggle)
+    expect(persistent.toggle).toHaveBeenCalledOnce()
+    rerenderWith({ persistent: { ...persistent, active: true, selected: true } })
+    expect(trigger()).toHaveTextContent('Persistent')
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(within(panel()).getByRole('menuitemradio', { name: 'High' })).toHaveAttribute('aria-checked', 'false')
+    expect(panel().querySelector('.kv-effort__knob')).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(persistent.toggle).toHaveBeenCalledTimes(2)
+    rerenderWith({ persistent })
+    expect(screen.getByRole('menuitemradio', { name: 'High' })).toHaveAttribute('aria-checked', 'true')
+    expect(trigger()).toHaveTextContent('High')
+    expect(props.onThinkingLevelChange).not.toHaveBeenCalled()
+    rerenderWith({ persistent: { ...persistent, active: true, running: true } })
+    expect(toggle).toBeDisabled()
+    expect(panel().querySelector('.kv-effort__continuous .kv-effort__progress')).not.toBeNull()
+    expect(panel().querySelector('.kv-effort__knob .kv-persistent-mark__orbit')).not.toBeNull()
+    rerenderWith({ persistent })
+    expect(panel().querySelector('.kv-effort__knob .kv-persistent-mark')).toBeNull()
+    expect(screen.getByRole('menuitemradio', { name: 'High' })).toHaveAttribute('aria-checked', 'true')
+    rerenderWith({ agentRuntime: { kind: 'chat' } })
+    expect(trigger()).not.toHaveTextContent('Persistent')
+    expect(screen.queryByRole('button', { name: '切换持续模式' })).toBeNull()
+  })
+
+  it('leaves the gap before Persistent inert but allows dragging across it on short effort lists', async () => {
+    thinkingCapabilitiesForModel.mockResolvedValue({ levels: ['low', 'high'], offMode: 'unsupported' })
+    const persistent = { active: false, selected: false, running: false, toggle: vi.fn(), onSent: vi.fn() }
+    const { props, rerenderWith } = renderPicker({ thinkingLevel: 'high', persistent })
+    await waitFor(() => expect(trigger()).toHaveTextContent('High'))
+    openPicker()
+    const track = screen.getByRole('group', { name: '思考强度' })
+    const toggle = screen.getByRole('button', { name: '切换持续模式' })
+    const knob = track.querySelector('.kv-effort__knob')
+    // 254px axis with 12px insets: High at 196, then a gap, then ∞ at 242.
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 254, 30))
+    const pressGap = (clientX: number) => {
+      fireEvent.pointerDown(track, { button: 0, clientX, pointerId: 3 })
+      fireEvent.pointerUp(track, { clientX, pointerId: 3 })
+      expect(persistent.toggle).not.toHaveBeenCalled()
+      expect(props.onThinkingLevelChange).not.toHaveBeenCalled()
+    }
+    pressGap(225)
+    fireEvent.pointerDown(track, { button: 0, clientX: 196, pointerId: 3 })
+    fireEvent.pointerMove(track, { clientX: 225, pointerId: 3 })
+    expect(track.previousElementSibling).toHaveTextContent('High')
+    fireEvent.pointerMove(track, { clientX: 235, pointerId: 3 })
+    expect(track.previousElementSibling).toHaveTextContent('Persistent')
+    expect(persistent.toggle).not.toHaveBeenCalled()
+    fireEvent.pointerUp(track, { clientX: 235, pointerId: 3 })
+    expect(persistent.toggle).toHaveBeenCalledOnce()
+    persistent.toggle.mockClear()
+    rerenderWith({ persistent: { ...persistent, active: true, selected: true } })
+    pressGap(212)
+    fireEvent.pointerDown(toggle, { button: 0, clientX: 242, pointerId: 3 })
+    fireEvent.pointerMove(track, { clientX: 217, pointerId: 3 })
+    expect(track.previousElementSibling).toHaveTextContent('Persistent')
+    fireEvent.pointerUp(track, { clientX: 196, pointerId: 3 })
+    expect(persistent.toggle).toHaveBeenCalledOnce()
+    expect(props.onThinkingLevelChange).not.toHaveBeenCalled()
+    expect(track.querySelector('.kv-effort__knob')).toBe(knob)
+  })
+
+  it('drags across Max and Persistent in either direction on one rail, committing only on release', async () => {
+    thinkingCapabilitiesForModel.mockResolvedValue({ levels: ['low', 'high', 'max'], offMode: 'supported' })
+    const save = vi.fn()
+    const toggleMode = vi.fn()
+    function Picker() {
+      const { persistent } = useComposerMode('persistent-grip', undefined, true, false)
+      if (!persistent) throw new Error('Expected a built-in picker')
+      return <AgentModelPicker agentRuntime={builtin} providerId="p1" model="persistent-grip"
+        thinkingLevel="max" onThinkingLevelChange={save} onRuntimeChange={vi.fn()}
+        onModelChange={vi.fn()} onExternalModelChange={vi.fn()} persistent={{
+          ...persistent,
+          toggle: () => { toggleMode(); persistent.toggle() },
+        }} />
+    }
+    render(<Picker />)
+    await waitFor(() => expect(trigger()).toHaveTextContent('Max'))
+    openPicker()
+    const track = screen.getByRole('group', { name: '思考强度' })
+    const knob = track.querySelector('.kv-effort__knob')
+    const toggle = screen.getByRole('button', { name: '切换持续模式' })
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 424, 30))
+    const move = (clientX: number, expected: string) => {
+      fireEvent.pointerMove(track, { pointerId: 8, clientX })
+      expect(track.previousElementSibling).toHaveTextContent(expected)
+      expect(track.querySelector('.kv-effort__knob')).toBe(knob)
+    }
+    fireEvent.pointerDown(track, { button: 0, clientX: 312, pointerId: 8 })
+    move(370, 'Max')
+    move(398, 'Persistent')
+    move(370, 'Persistent')
+    expect(toggleMode).not.toHaveBeenCalled()
+    fireEvent.pointerUp(track, { clientX: 370, pointerId: 8 })
+    expect(toggleMode).toHaveBeenCalledTimes(1)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(track.querySelector('.kv-effort__knob')).toBe(knob)
+    expect(track.querySelector<HTMLElement>('.kv-effort__progress')!.style.getPropertyValue('--kv-effort-ratio')).toBe(String(358 / 400))
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.pointerDown(toggle, { button: 0, clientX: 412, pointerId: 8 })
+    move(367, 'Persistent')
+    move(326, 'Max')
+    move(412, 'Persistent')
+    fireEvent.pointerUp(track, { clientX: 412, pointerId: 8 })
+    expect(toggleMode).toHaveBeenCalledTimes(1)
+    fireEvent.pointerDown(toggle, { button: 0, clientX: 412, pointerId: 8 })
+    move(210, 'High')
+    fireEvent.pointerCancel(track, { pointerId: 8 })
+    expect(track.previousElementSibling).toHaveTextContent('Persistent')
+    expect(toggleMode).toHaveBeenCalledTimes(1)
+    fireEvent.pointerDown(toggle, { button: 0, clientX: 412, pointerId: 8 })
+    move(310, 'Max')
+    move(210, 'High')
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.pointerUp(track, { clientX: 210, pointerId: 8 })
+    expect(toggleMode).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenCalledOnce()
+    expect(save).toHaveBeenCalledWith('high')
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(track.previousElementSibling).toHaveTextContent('High')
+    expect(track.querySelector('.kv-effort__knob')).toBe(knob)
+  })
+
+  it('supports keyboard transitions and keeps the provider level when returning from the last stop', async () => {
+    const persistent = { active: false, selected: false, running: false, toggle: vi.fn(), onSent: vi.fn() }
+    const { props, rerenderWith } = renderPicker({ thinkingLevel: 'high', persistent })
+    await waitFor(() => expect(trigger()).toHaveTextContent('High'))
+    openPicker()
+    const last = screen.getByRole('menuitemradio', { name: 'High' })
+    const toggle = screen.getByRole('button', { name: '切换持续模式' })
+    fireEvent.keyDown(last, { key: 'ArrowRight' })
+    expect(persistent.toggle).toHaveBeenCalledOnce()
+    rerenderWith({ persistent: { ...persistent, active: true, selected: true } })
+    expect(toggle).toHaveFocus()
+    fireEvent.keyDown(toggle, { key: 'ArrowLeft' })
+    expect(persistent.toggle).toHaveBeenCalledTimes(2)
+    expect(props.onThinkingLevelChange).not.toHaveBeenCalled()
+    expect(last).toHaveFocus()
+  })
+
+  it('locks a running Persistent turn and skips its disabled endpoint in Plan mode', async () => {
+    const persistent = { active: true, selected: false, running: true, toggle: vi.fn(), onSent: vi.fn() }
+    const { props, rerenderWith } = renderPicker({ thinkingLevel: 'high', persistent })
+    await waitFor(() => expect(trigger()).toHaveTextContent('Persistent'))
+    openPicker()
+    const track = screen.getByRole('group', { name: '思考强度' })
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 424, 30))
+    fireEvent.pointerDown(track, { button: 0, clientX: 412, pointerId: 1 })
+    fireEvent.pointerUp(track, { clientX: 12, pointerId: 1 })
+    expect(track.previousElementSibling).toHaveTextContent('Persistent')
+    rerenderWith({ persistent: { ...persistent, active: false, running: false, restriction: 'chatPersistentPlan' } })
+    fireEvent.pointerDown(track, { button: 0, clientX: 312, pointerId: 1 })
+    fireEvent.pointerMove(track, { clientX: 500, pointerId: 1 })
+    fireEvent.pointerUp(track, { clientX: 500, pointerId: 1 })
+    expect(track.previousElementSibling).toHaveTextContent('High')
+    expect(persistent.toggle).not.toHaveBeenCalled()
+    expect(props.onThinkingLevelChange).not.toHaveBeenCalled()
+  })
+
   it('选择某一档回调原始等级值，且不关闭弹层', async () => {
     const onThinkingLevelChange = vi.fn()
     renderPicker({ thinkingLevel: 'high', onThinkingLevelChange })
@@ -1126,11 +1333,11 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
     expect(onThinkingLevelChange).not.toHaveBeenCalled()
   })
 
-  it('「是否支持关闭思考」只作为 Off 的悬停提示，不常驻一段说明', async () => {
+  it('能力未知时不添加未经确认的 Off 档', async () => {
     thinkingCapabilitiesForModel.mockResolvedValue({ levels: ['low', 'high'], offMode: 'unknown' })
     await act(async () => { renderPicker({ thinkingLevel: 'high', model: 'unverified-off' }) })
     openPicker()
-    expect(screen.getByRole('menuitemradio', { name: 'Off' })).toHaveAttribute('title', 'Off · 尚未确认此模型是否支持关闭思考。')
+    expect(screen.queryByRole('menuitemradio', { name: 'Off' })).not.toBeInTheDocument()
     expect(screen.queryByRole('note')).not.toBeInTheDocument()
     expect(screen.queryByText('尚未确认此模型是否支持关闭思考。')).not.toBeInTheDocument()
   })
@@ -1176,6 +1383,75 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
     expect(trigger()).not.toHaveTextContent('最大')
   })
 
+  it('chooses the nearest level on a rail click without requiring the drag threshold', async () => {
+    const save = vi.fn()
+    await act(async () => { renderPicker({ thinkingLevel: 'low', onThinkingLevelChange: save }) })
+    openPicker()
+    const track = screen.getByRole('group', { name: '思考强度' })
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 324, 30))
+    // A tap 60% of the way from Low to Medium should pick Medium.
+    fireEvent.pointerDown(track, { button: 0, clientX: 172, pointerId: 1 })
+    expect(track.previousElementSibling).toHaveTextContent('Medium')
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.pointerUp(track, { clientX: 172, pointerId: 1 })
+    expect(save.mock.calls).toEqual([['medium']])
+  })
+
+  it('preserves an off-centre grip, sampling layout only once per drag', async () => {
+    const save = vi.fn()
+    await act(async () => { renderPicker({ thinkingLevel: 'low', onThinkingLevelChange: save }) })
+    openPicker()
+    const track = screen.getByRole('group', { name: '思考强度' })
+    const knob = track.querySelector<HTMLElement>('.kv-effort__knob')!
+    const progress = track.querySelector<HTMLElement>('.kv-effort__progress')!
+    const position = () => Number(progress.style.getPropertyValue('--kv-effort-ratio'))
+    const measure = vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 0, 324, 30))
+    vi.spyOn(knob, 'getBoundingClientRect').mockReturnValue(new DOMRect(130, 0, 24, 24))
+    fireEvent.pointerDown(track, { button: 0, clientX: 152, pointerId: 1 })
+    expect(position()).toBeCloseTo(1 / 3)
+    fireEvent.pointerMove(track, { clientX: 200, pointerId: 1 })
+    expect(position()).toBeCloseTo(148 / 300)
+    fireEvent.pointerMove(track, { clientX: 250, pointerId: 2 })
+    expect(position()).toBeCloseTo(148 / 300)
+    fireEvent.pointerMove(track, { clientX: 206, pointerId: 1 })
+    expect(track.previousElementSibling).toHaveTextContent('Low')
+    fireEvent.pointerUp(track, { clientX: 232, pointerId: 1 })
+    expect(measure).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls).toEqual([['medium']])
+  })
+
+  it('keeps a crossing when the pointer turns back within one browser frame', async () => {
+    const save = vi.fn()
+    await act(async () => { renderPicker({ thinkingLevel: 'low', onThinkingLevelChange: save }) })
+    openPicker()
+    const track = screen.getByRole('group', { name: '思考强度' })
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 324, 30))
+    fireEvent.pointerDown(track, { button: 0, clientX: 112, pointerId: 1 })
+    const move = new window.PointerEvent('pointermove', { bubbles: true, clientX: 260, pointerId: 1 })
+    Object.defineProperty(move, 'getCoalescedEvents', { value: () => [{ clientX: 307 }, { clientX: 260 }] })
+    fireEvent(track, move)
+    expect(track.previousElementSibling).toHaveTextContent('High')
+    fireEvent.pointerUp(track, { clientX: 260, pointerId: 1 })
+    expect(save.mock.calls).toEqual([['high']])
+  })
+
+  it('makes short tracks easier to land on while preserving a neutral zone and cancelling lost grabs', async () => {
+    const save = vi.fn()
+    await act(async () => { renderPicker({ thinkingLevel: 'low', onThinkingLevelChange: save }) })
+    openPicker()
+    const track = screen.getByRole('group', { name: '思考强度' })
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 174, 30))
+    fireEvent.pointerDown(track, { button: 0, clientX: 62, pointerId: 3 })
+    fireEvent.pointerMove(track, { clientX: 89, pointerId: 3 })
+    expect(track.previousElementSibling).toHaveTextContent('Low')
+    fireEvent.pointerMove(track, { clientX: 90, pointerId: 3 })
+    expect(track.previousElementSibling).toHaveTextContent('Medium')
+    fireEvent.lostPointerCapture(track, { pointerId: 3 })
+    fireEvent.pointerUp(track, { clientX: 90, pointerId: 3 })
+    expect(track.previousElementSibling).toHaveTextContent('Low')
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('keeps the last reached stop through midpoints, reversals and a second grab', async () => {
     const save = vi.fn()
     await act(async () => { renderPicker({ thinkingLevel: 'low', onThinkingLevelChange: save }) })
@@ -1188,26 +1464,26 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
     }
     fireEvent.pointerDown(track, { button: 0, clientX: 112, pointerId: 2 })
     move(60, 'Low')
-    move(33, 'Low')
-    fireEvent.pointerUp(track, { clientX: 33, pointerId: 2 })
+    move(59, 'Low')
+    fireEvent.pointerUp(track, { clientX: 59, pointerId: 2 })
     expect(save).not.toHaveBeenCalled()
-    expect(track.querySelector<HTMLElement>('.kv-effort__progress')!.style.getPropertyValue('--kv-effort-ratio')).toBe(String(21 / 300))
+    expect(track.querySelector<HTMLElement>('.kv-effort__progress')!.style.getPropertyValue('--kv-effort-ratio')).toBe(String(47 / 300))
     fireEvent.pointerDown(track, { button: 0, clientX: 33, pointerId: 2 })
     move(32, 'Off')
-    move(91, 'Off')
-    move(92, 'Low')
-    move(191, 'Low')
-    move(192, 'Medium')
-    move(291, 'Medium')
-    move(292, 'High')
-    move(233, 'High')
-    move(232, 'Medium')
+    move(66, 'Off')
+    move(68, 'Low')
+    move(166, 'Low')
+    move(168, 'Medium')
+    move(266, 'Medium')
+    move(268, 'High')
+    move(258, 'High')
+    move(256, 'Medium')
     fireEvent.pointerUp(track, { clientX: 102, pointerId: 2 })
     expect(track.previousElementSibling).toHaveTextContent('Low')
     expect(save).not.toHaveBeenCalled()
   })
 
-  it.each([324, 414])('captures the next mark at 86% but keeps the current one at 58% on a %i px track', async width => {
+  it.each([324, 414])('captures before 86% and keeps the current effort when pausing at the midpoint on a %i px track', async width => {
     thinkingCapabilitiesForModel.mockResolvedValue({ levels: ['low', 'high', 'max'], offMode: 'supported' })
     const save = vi.fn()
     await act(async () => { renderPicker({ model: 'zones-' + width, thinkingLevel: 'low', onThinkingLevelChange: save }) })
@@ -1220,11 +1496,14 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
       expect(track.previousElementSibling).toHaveTextContent(label)
     }
     fireEvent.pointerDown(track, { button: 0, clientX: x(1), pointerId: 4 })
-    move(1.58, 'Low')
+    move(1.5, 'Low')
     move(1.86, 'High')
     move(1.75, 'High')
-    move(2.58, 'High')
-    fireEvent.pointerUp(track, { clientX: x(2.58), pointerId: 4 })
+    move(2.5, 'High')
+    // Pause before releasing so CI load cannot turn the last move into a flick.
+    const up = createEvent.pointerUp(track, { clientX: x(2.5), pointerId: 4 })
+    Object.defineProperty(up, 'timeStamp', { value: up.timeStamp + 120 })
+    fireEvent(track, up)
     expect(save.mock.calls).toEqual([['high']])
   })
 
@@ -1307,7 +1586,7 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
     }
   })
 
-  it('pulls the knob and liquid back to High even when Max is nearer and the host replies mid-flight', async () => {
+  it('pulls the knob and fill back to High inside the midpoint deadband and the host replies mid-flight', async () => {
     thinkingCapabilitiesForModel.mockResolvedValue({ levels: ['low', 'high', 'max'], offMode: 'supported' })
     const save = vi.fn()
     const view = renderPicker({ thinkingLevel: 'max', model: 'spring', onThinkingLevelChange: save })
@@ -1343,11 +1622,11 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
       fireEvent.pointerDown(track, { button: 0, pointerId: 9, clientX: 312 })
       fireEvent.pointerMove(track, { pointerId: 9, clientX: 212 })
       fireEvent.pointerMove(track, { pointerId: 9, clientX: 260 })
-      fireEvent.pointerUp(track, { pointerId: 9, clientX: 270 })
-      expect(position()).toBeCloseTo(0.86)
+      fireEvent.pointerUp(track, { pointerId: 9, clientX: 264 })
+      expect(position()).toBeCloseTo(0.84)
       paint(50)
       const halfway = position()
-      expect(halfway).toBeCloseTo(0.75, 2)
+      expect(halfway).toBeCloseTo(0.742, 2)
       view.rerenderWith({ thinkingLevel: 'high' })
       expect(position()).toBe(halfway)
       paint(80)
@@ -1358,7 +1637,8 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
       fireEvent.pointerDown(track, { button: 0, pointerId: 10, clientX: 212 })
       fireEvent.pointerMove(track, { pointerId: 10, clientX: 102 })
       fireEvent.pointerCancel(track, { pointerId: 10 })
-      expect(position()).toBeCloseTo(0.3)
+      expect(position()).toBeGreaterThan(0.30)
+      expect(position()).toBeLessThan(0.312)
       paint(60)
       expect(position()).toBeGreaterThan(0.3)
       expect(position()).toBeLessThan(2 / 3)
@@ -1384,16 +1664,19 @@ describe('AgentModelPicker · built-in models and thinking level', () => {
     const ratio = () => Number(track.querySelector<HTMLElement>('.kv-effort__progress')?.style.getPropertyValue('--kv-effort-ratio'))
     fireEvent.pointerDown(track, { button: 0, clientX: 112, pointerId: 1 })
     fireEvent.pointerMove(track, { clientX: 124, pointerId: 1 })
-    expect(ratio()).toBeCloseTo(112 / 300)
+    expect(ratio() * 300).toBeGreaterThanOrEqual(112 - 3.2)
+    expect(ratio() * 300).toBeLessThan(112)
     fireEvent.pointerMove(track, { clientX: 143, pointerId: 1 })
     expect(ratio()).toBeCloseTo(131 / 300)
     fireEvent.pointerMove(track, { clientX: 212, pointerId: 1 })
     fireEvent.pointerUp(track, { clientX: 188, pointerId: 1 })
-    expect(ratio()).toBeCloseTo(176 / 300)
+    const released = ratio()
+    expect(released * 300).toBeGreaterThanOrEqual(176)
+    expect(released * 300).toBeLessThanOrEqual(176 + 3.2)
     expect(onThinkingLevelChange).toHaveBeenCalledTimes(1)
     expect(onThinkingLevelChange).toHaveBeenCalledWith('medium')
     view.rerenderWith({ thinkingLevel: 'medium' })
-    expect(ratio()).toBeCloseTo(176 / 300)
+    expect(ratio()).toBe(released)
     fireEvent.pointerDown(track, { button: 0, clientX: 188, pointerId: 2 })
     fireEvent.pointerMove(track, { clientX: 385, pointerId: 2 })
     expect(ratio()).toBe(1)

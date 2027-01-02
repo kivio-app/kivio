@@ -82,7 +82,11 @@ describe('ChatPopout PendingInteractionSlot parity', () => {
     vi.doMock('../../api/chatProtocol', () => ({
       configureChatProtocolFilter: vi.fn(),
     }))
-    vi.doMock('../InputBar', () => ({ InputBar: () => null }))
+    vi.doMock('../InputBar', () => ({
+      InputBar: ({ persistent }: { persistent?: { restriction?: string } }) => (
+        <button disabled={!persistent || !!persistent.restriction}>Persistent</button>
+      ),
+    }))
     vi.doMock('../PendingInteractionSlot', () => ({ PendingInteractionSlot: () => null }))
     vi.doMock('../subagents/DelegationConversationStatus', () => ({ DelegationOrigin: () => null }))
     vi.doMock('../streamingStore', () => ({
@@ -93,7 +97,6 @@ describe('ChatPopout PendingInteractionSlot parity', () => {
     vi.doMock('../hooks/useDockSubagent', () => ({
       useDockSubagent: () => ({ selection: null, close: vi.fn() }),
     }))
-    vi.doMock('../subagents/GoalCard', () => ({ GoalCard: () => null }))
     vi.doMock('../ChatTitlebar', () => ({ ChatTitlebar: () => null }))
     vi.doMock('./PopoutTitlebar', () => ({ PopoutTitlebar: () => null }))
     vi.doMock('../../components/AppDialog', () => ({ AppDialogHost: () => null }))
@@ -103,7 +106,7 @@ describe('ChatPopout PendingInteractionSlot parity', () => {
     }))
     vi.doMock('./usePopoutSession', () => ({
       usePopoutSession: (_id: string, lang: Lang) => ({
-        conversation: null,
+        conversation: { id: 'pop-1', messages: [], goal_state: { status: 'waiting' } },
         runtime: { kind: 'builtin' },
         externalAgent: null,
         usesExternalRuntime: false,
@@ -127,10 +130,6 @@ describe('ChatPopout PendingInteractionSlot parity', () => {
         resolveSessionConsent: vi.fn(),
         dismissPendingUserPrompt: vi.fn(),
         persistApprovedExternalSandbox: vi.fn(),
-        editGoal: vi.fn(),
-        pauseGoal: vi.fn(),
-        resumeGoal: vi.fn(),
-        cancelGoal: vi.fn(),
         inputBarProps: { disabled: false },
         messageListProps: { lang, onOpenConversation: vi.fn() },
       }),
@@ -157,6 +156,8 @@ describe('ChatPopout PendingInteractionSlot parity', () => {
         expect(screen.getByTestId('popout-msg-list')).toHaveTextContent('Jump to bottom')
       })
       expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+      // Archived goals must never lock Persistent in a standalone window.
+      expect(screen.getByRole('button', { name: 'Persistent' })).toBeEnabled()
       await i18nMod.ensureLocale('en')
     } finally {
       window.location.hash = prevHash

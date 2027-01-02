@@ -587,6 +587,7 @@ function BotGroupContextMenu({
 export interface SidebarBotsSectionProps {
   onCollaborate?: (bot: BotEndpoint) => void
   directory?: SidebarDirectory
+  conversationsReady?: boolean
   onNavigateDevice?: NavigateDevice
   lang: Lang
   conversations: ConversationListItem[]
@@ -616,6 +617,7 @@ export interface SidebarBotsSectionProps {
 
 export const SidebarBotsSection = memo(function SidebarBotsSection({
   directory,
+  conversationsReady = true,
   onCollaborate,
   onNavigateDevice,
   lang,
@@ -710,6 +712,7 @@ export const SidebarBotsSection = memo(function SidebarBotsSection({
   const groupDrag = useInsertionReorder({
     listRef,
     rowSelector: '.kv-bot-group-sidebar-item',
+    verticalDragThreshold: 12,
     onDrop: (id, toIndex) => {
       const nextIds = moveIdToIndex(groupIds, id, toIndex)
       setBotsSnapshotLocal({
@@ -726,6 +729,7 @@ export const SidebarBotsSection = memo(function SidebarBotsSection({
   const botDrag = useInsertionReorder({
     listRef,
     rowSelector: '.kv-bot-sidebar-group',
+    verticalDragThreshold: 12,
     onDrop: (id, toIndex) => {
       const nextIds = moveIdToIndex(botIds, id, toIndex)
       setBotsSnapshotLocal({ bots: applyIdOrder(bots, nextIds) })
@@ -739,6 +743,7 @@ export const SidebarBotsSection = memo(function SidebarBotsSection({
   const topicDrag = useInsertionReorder({
     listRef,
     rowSelector: '[data-reorder-conv]',
+    verticalDragThreshold: 12,
     onDrop: (id, toIndex, groupId) => {
       if (!groupId) return
       const nextPins = withPinAt(conversationPins[groupId] ?? [], id, toIndex)
@@ -821,7 +826,7 @@ export const SidebarBotsSection = memo(function SidebarBotsSection({
     }
   }, [renamingKey])
 
-  const rows = useMemo(() => sidebarBotRows(snapshot.bots, directory, !isPendingBotsSnapshot(snapshot)), [snapshot, directory])
+  const rows = useMemo(() => sidebarBotRows(snapshot.bots, directory, !isPendingBotsSnapshot(snapshot) && conversationsReady), [snapshot, directory, conversationsReady])
 
   const startRenameBot = (row: SidebarBotRow) => {
     setRenamingKey(row.key)

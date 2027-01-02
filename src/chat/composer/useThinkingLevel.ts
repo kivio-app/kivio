@@ -156,8 +156,8 @@ export function useThinkingLevel({
 
   const options = useMemo<ThinkingLevelOption[]>(
     () => [
-      ...(offMode !== 'unsupported' || value === 'off'
-        ? [{ value: 'off' as const, label: offMode === 'upfront_only' ? 'Off (up-front)' : LABELS.off, disabled: offMode === 'unsupported' }]
+      ...(offMode === 'supported' || offMode === 'upfront_only' || value === 'off'
+        ? [{ value: 'off' as const, label: offMode === 'upfront_only' ? 'Off (up-front)' : LABELS.off, disabled: offMode !== 'supported' && offMode !== 'upfront_only' }]
         : []),
       ...(levels.length === 0 && (offMode === 'supported' || value === 'off')
         ? [{ value: 'high' as const, label: 'On', disabled: false }]

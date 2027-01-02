@@ -38,7 +38,6 @@ struct ChatRunIndexes {
     send_reservations: HashMap<String, (String, bool)>,
     pending_steering: HashMap<String, Vec<SteeringMessage>>,
     pending_follow_up: HashMap<String, Vec<SteeringMessage>>,
-    pending_goal_user_queue: HashSet<String>,
     // Only the requesting generation yields. The client still owns the draft.
     input_handoffs: HashSet<u64>,
     auto_compact_failures: HashMap<String, (String, u32)>,
@@ -408,23 +407,6 @@ impl ChatRuntimeState {
                 .is_some_and(|messages| !messages.is_empty())
     }
 
-    pub fn set_goal_user_queue_pending(&self, conversation_id: &str, pending: bool) {
-        let mut indexes = self.indexes();
-        if pending {
-            indexes
-                .pending_goal_user_queue
-                .insert(conversation_id.to_string());
-        } else {
-            indexes.pending_goal_user_queue.remove(conversation_id);
-        }
-    }
-
-    pub fn has_goal_user_queue_pending(&self, conversation_id: &str) -> bool {
-        self.indexes()
-            .pending_goal_user_queue
-            .contains(conversation_id)
-    }
-
     pub fn forget_conversation(&self, conversation_id: &str) {
         let gate = self.generation_effect_gate(conversation_id);
         let _effect = gate.lock().unwrap_or_else(|error| error.into_inner());
@@ -435,7 +417,6 @@ impl ChatRuntimeState {
             indexes.send_reservations.remove(conversation_id);
             indexes.pending_steering.remove(conversation_id);
             indexes.pending_follow_up.remove(conversation_id);
-            indexes.pending_goal_user_queue.remove(conversation_id);
             indexes.auto_compact_failures.remove(conversation_id);
             indexes.context_measurements.remove(conversation_id);
             self.generation_retired.notify_waiters();
@@ -1301,7 +1282,6 @@ mod tests {
         let a = runtime.begin_generation("a");
         let b = runtime.begin_generation("b");
         assert!(runtime.try_begin_reply("a", "run-a"));
-        runtime.set_goal_user_queue_pending("a", true);
         runtime.set_auto_compact_failures("a", 3);
         runtime.set_auto_compact_failures("b", 2);
 
@@ -1309,7 +1289,6 @@ mod tests {
 
         assert!(!runtime.is_generation_active("a", a));
         assert!(!runtime.has_active_reply("a"));
-        assert!(!runtime.has_goal_user_queue_pending("a"));
         assert_eq!(runtime.auto_compact_failures("a"), 0);
         assert!(runtime.is_generation_active("b", b));
         assert_eq!(runtime.auto_compact_failures("b"), 2);

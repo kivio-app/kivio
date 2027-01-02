@@ -64,3 +64,32 @@ it('requires complete non-negative custom pricing and preserves explicit zero', 
   await userEvent.click(screen.getByRole('button', { name: /保存/ }))
   expect(save).toHaveBeenCalledWith('unlisted-model', expect.objectContaining({ pricing: { input: 0, output: 0 } }))
 })
+
+it('shows provider levels and preserves automatic matching on unrelated saves', async () => {
+  const save = vi.fn()
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+  const overrides = { custom: { advertisedReasoningEfforts: levels } }
+  render(<ModelDetailDrawer modelName="custom" overrides={overrides} lang="zh" onSave={save} onReset={vi.fn()} onClose={vi.fn()} />)
+  expect(screen.getByText('供应商声明 · Low / Medium / High / XHigh / Max')).toBeVisible()
+  expect(screen.getByRole('switch', { name: '自动匹配' })).toBeChecked()
+  await userEvent.type(screen.getByRole('textbox', { name: '计费参考型号' }), 'example')
+  await userEvent.click(screen.getByRole('button', { name: /保存/ }))
+  expect(save.mock.calls[0][1].reasoningEfforts).toBeUndefined()
+  expect(save.mock.calls[0][1].capabilities?.reasoning).toBeUndefined()
+  expect(save.mock.calls[0][1].advertisedReasoningEfforts).toEqual(levels)
+})
+
+it('switches between manual and server levels, including an explicit empty selection', async () => {
+  const save = vi.fn()
+  const overrides = { custom: { advertisedReasoningEfforts: ['high', 'max'], reasoningEfforts: [] } }
+  render(<ModelDetailDrawer modelName="custom" overrides={overrides} lang="en" onSave={save} onReset={vi.fn()} onClose={vi.fn()} />)
+  const automatic = screen.getByRole('switch', { name: 'Match automatically' })
+  expect(automatic).not.toBeChecked()
+  await userEvent.click(automatic)
+  expect(screen.getByText('Provider · High / Max')).toBeVisible()
+  await userEvent.click(automatic)
+  expect(screen.getByRole('button', { name: 'High', pressed: true })).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Max', pressed: true }))
+  await userEvent.click(screen.getByRole('button', { name: /Save/ }))
+  expect(save.mock.calls[0][1].reasoningEfforts).toEqual(['high'])
+})

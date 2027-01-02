@@ -102,10 +102,6 @@ export type UsePopoutComposerResult = InputBarProps & {
   changeExternalModel: (model: string, reasoning?: string | null, serviceTier?: string | null) => Promise<void>
   changeExternalSandbox: (sandbox: string) => Promise<void>
   persistApprovedExternalSandbox: (conversationId: string, runtime: AgentRuntimeConfig, sandbox: string) => Promise<void>
-  editGoal: (objective: string) => Promise<void>
-  pauseGoal: () => Promise<void>
-  resumeGoal: () => Promise<void>
-  cancelGoal: () => Promise<void>
   refreshContextStats: (conversationId?: string) => Promise<void>
   compressConversation: (conversationId: string) => Promise<import('../types').ContextCompactionResult>
 }
@@ -220,10 +216,6 @@ export function usePopoutComposer({
     changeExternalSandbox,
     changeExternalPreset: handleExternalPresetChange,
     persistApprovedExternalSandbox,
-    editGoal,
-    pauseGoal,
-    resumeGoal,
-    cancelGoal,
   } = useConversationMetaMutations({
     currentConversationRef,
     activeAgentRuntime: runtime,
@@ -493,10 +485,6 @@ export function usePopoutComposer({
     changeExternalModel,
     changeExternalSandbox,
     persistApprovedExternalSandbox,
-    editGoal,
-    pauseGoal,
-    resumeGoal,
-    cancelGoal,
     refreshContextStats,
     compressConversation,
     onSend: send,

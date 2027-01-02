@@ -859,6 +859,7 @@ pub fn apply_headers(
 pub struct OAuthModelCatalog {
     pub models: Vec<String>,
     pub display_names: std::collections::BTreeMap<String, String>,
+    pub reasoning_efforts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 pub async fn models(provider: &ModelProvider) -> Result<OAuthModelCatalog, String> {
@@ -933,6 +934,7 @@ async fn fetch_model_catalog(
 }
 
 fn parse_models(value: &Value, chatgpt: bool) -> Result<OAuthModelCatalog, String> {
+    use kivio_host_core::model_database::advertised_reasoning_efforts;
     let mut catalog = OAuthModelCatalog::default();
     if chatgpt {
         for row in value["models"]
@@ -949,6 +951,9 @@ fn parse_models(value: &Value, chatgpt: bool) -> Result<OAuthModelCatalog, Strin
                 continue;
             }
             catalog.models.push(slug.into());
+            if let Some(levels) = advertised_reasoning_efforts(row) {
+                catalog.reasoning_efforts.insert(slug.into(), levels);
+            }
             if let Some(name) = row["display_name"].as_str().filter(|name| !name.is_empty()) {
                 catalog.display_names.insert(slug.into(), name.into());
             }
@@ -958,12 +963,15 @@ fn parse_models(value: &Value, chatgpt: bool) -> Result<OAuthModelCatalog, Strin
             .as_array()
             .or_else(|| value["data"].as_array())
             .ok_or("Invalid model list")?;
-        catalog.models = rows
-            .iter()
-            .filter(|row| row["visibility"] != "hide")
-            .filter_map(|row| row["slug"].as_str().or_else(|| row["id"].as_str()))
-            .map(str::to_owned)
-            .collect();
+        for row in rows.iter().filter(|row| row["visibility"] != "hide") {
+            let Some(id) = row["slug"].as_str().or_else(|| row["id"].as_str()) else {
+                continue;
+            };
+            catalog.models.push(id.to_owned());
+            if let Some(levels) = advertised_reasoning_efforts(row) {
+                catalog.reasoning_efforts.entry(id.into()).or_insert(levels);
+            }
+        }
         catalog.models.sort();
         catalog.models.dedup();
     }
@@ -1272,6 +1280,20 @@ mod tests {
         .unwrap();
         assert_eq!(t.refresh_token, "new");
     }
+    #[test]
+    fn advertised_efforts_follow_only_the_visible_oauth_slug() {
+        let catalog = parse_models(
+            &json!({"models":[
+                {"slug":"a","visibility":"list","supported_reasoning_levels":[{"effort":"high"}]},
+                {"slug":"b","visibility":"hide","supported_reasoning_levels":[{"effort":"max"}]}
+            ]}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(catalog.reasoning_efforts.len(), 1);
+        assert_eq!(catalog.reasoning_efforts["a"], ["high"]);
+    }
+
     #[test]
     fn account_catalog_exposes_only_listed_slugs_in_server_order() {
         let catalog = parse_models(

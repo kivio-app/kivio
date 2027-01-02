@@ -23,7 +23,10 @@ import { ComposerEditor, type AttachmentInsertion, type ComposerEditorHandle } f
 import { canOptimizeComposerText } from './composer/promptOptimize'
 import { AssistantPicker } from './centers/AssistantPicker'
 import { MultiModelSelector } from './MultiModelSelector'
+import { isPersistentDraft, persistentPrefix, persistentRestriction, type PersistentPicker } from './composer/persistentMode'
 import { AgentTodoIndicator } from './subagents/AgentTodoIndicator'
+import { PersistentStatus } from './PersistentStatus'
+import { PersistentMark } from './PersistentMark'
 import { Button, IconButton } from '../components/Button'
 import { TextArea } from '../settings/public/controls'
 import { notifyError } from '../components/appNoticeStore'
@@ -143,7 +146,7 @@ function isExternalMcpTool(tool: ChatToolDefinition): boolean {
 
 type SlashCommandId =
   | 'help'
-  | 'goal'
+  | 'persistent'
   | 'plan'
   | 'new'
   | 'reload'
@@ -171,13 +174,13 @@ const LOCAL_SLASH_COMMANDS: LocalSlashCommand[] = [
     keywords: ['help', 'commands', '帮助', '命令'],
   },
   {
-    id: 'goal',
-    slash: '/goal',
-    title: '/goal',
-    description: 'Start or manage a persistent Goal',
+    id: 'persistent',
+    slash: '/persistent',
+    title: '/persistent',
+    description: 'Keep working on this request',
     category: 'Local',
     kind: 'action',
-    keywords: ['goal', 'objective', '目标', '持续执行'],
+    keywords: ['persistent', 'goal', 'objective', '目标', 'continue', '持续', '持续模式', '自动推进'],
   },
   {
     id: 'plan',
@@ -341,7 +344,7 @@ export interface InputBarProps {
   sendDisabledReason?: string
   agentPlanState?: AgentPlanState | null
   agentTodoState?: AgentTodoState | null
-  goalSlot?: ReactNode
+  persistent?: PersistentPicker
   onAgentPlanModeChange?: (mode: AgentPlanMode) => void | Promise<void>
   enabledSkills?: SlashSkill[]
   onOpenSkillSettings?: () => void
@@ -362,7 +365,7 @@ export interface InputBarProps {
   appearance?: 'default' | 'embedded'
   /** 外部 CLI 模式：斜杠命令直通 Agent，不展示 Kivio 弹层 */
   usesExternalRuntime?: boolean
-  /** Kivio Chat 不提供 Agent 的 /plan、/goal 和技能命令。 */
+  /** Kivio Chat 不提供 Agent 的 /plan、/persistent 和技能命令。 */
   usesChatRuntime?: boolean
   externalAgentName?: string | null
   conversationId?: string | null
@@ -431,7 +434,7 @@ export const InputBar = memo(function InputBar({
   sendDisabledReason,
   agentPlanState = null,
   agentTodoState = null,
-  goalSlot,
+  persistent,
   onAgentPlanModeChange,
   enabledSkills = [],
   onOpenSkillSettings,
@@ -626,6 +629,12 @@ export const InputBar = memo(function InputBar({
   }, [optimizeMotion])
   const agentPlanMode = agentPlanState?.mode ?? 'act'
   const agentPlanActive = agentPlanMode === 'plan'
+  const builtinAgent = !usesChatRuntime && !usesExternalRuntime
+  const persistentDraft = builtinAgent && isPersistentDraft(input)
+  const restriction = persistentRestriction(agentPlanActive, replyModels.length)
+  const canPersist = builtinAgent && !botId && !restriction
+  const persistentActive = canPersist && persistent?.running
+  const persistentSelected = canPersist && persistent?.selected && !persistentDraft
   // 集：导航态选中的集（项目优先；两者在侧栏互斥）。
   const effectiveSet: { id: string; name: string } | null =
     projectId ? null : (selectedSet ? { id: selectedSet.id, name: selectedSet.name } : null)
@@ -634,6 +643,7 @@ export const InputBar = memo(function InputBar({
   const modeEntryEnabled = Boolean(onModeChange) && modeOptions.length > 0
   const presetEntryEnabled = Boolean(onPresetChange) && presetOptions.length > 0
   const todoBarVisible = (agentTodoState?.items?.length ?? 0) > 0
+  const todo = todoBarVisible ? <AgentTodoIndicator todoState={agentTodoState} placement="status" /> : null
   const statusBarVisible = Boolean(effectiveSet)
   const activePresetOption = presetOptions.find((option) => option.value === presetValue) ?? presetOptions[0]
   const activePresetPillClass = MODE_PILL_CLASS[activePresetOption?.tone ?? 'neutral']
@@ -740,13 +750,16 @@ export const InputBar = memo(function InputBar({
           .map(command => ({ ...command, slash, title: slash, description: t.chatSkillReloadDescription }))
         return [...reload, ...(scopedCatalog?.commands ?? []).filter(command => command.slash.toLowerCase() !== slash)]
       }
-      const local = usesChatRuntime
-        ? LOCAL_SLASH_COMMANDS.filter(command => command.id !== 'plan' && command.id !== 'goal')
-        : LOCAL_SLASH_COMMANDS
-      return buildSlashCommands(local.map(command => command.id === 'reload'
-        ? { ...command, description: t.chatSkillReloadDescription } : command), usesChatRuntime ? [] : enabledSkills)
+      const local = LOCAL_SLASH_COMMANDS.filter(command =>
+        (command.id !== 'persistent' || canPersist)
+        && (!usesChatRuntime || command.id !== 'plan'))
+      return buildSlashCommands(local.map(command => {
+        if (command.id === 'persistent') return { ...command, description: t.chatPersistentDescription }
+        if (command.id === 'reload') return { ...command, description: t.chatSkillReloadDescription }
+        return command
+      }), usesChatRuntime ? [] : enabledSkills)
     },
-    [enabledSkills, scopedCatalog, usesChatRuntime, usesExternalRuntime, t.chatSkillReloadDescription],
+    [canPersist, enabledSkills, scopedCatalog, usesChatRuntime, usesExternalRuntime, t],
   )
 
   const trigger = activeToken?.trigger
@@ -890,6 +903,7 @@ export const InputBar = memo(function InputBar({
       : null
     const rank = (command: SlashCommandDefinition) => {
       const name = command.slash.slice(1).toLowerCase()
+      if (command.id === 'persistent' && normalizedQuery === 'goal') return -1
       if (name === normalizedQuery) return 0
       if (!usesExternalRuntime) return 1
       if (name.startsWith(normalizedQuery)) return 1
@@ -897,6 +911,7 @@ export const InputBar = memo(function InputBar({
     }
     return allSlashCommands.filter(command => {
       if (trigger === '/' && command.slash.startsWith('$')) return false
+      if (command.id === 'persistent' && !leadingSlash) return false
       if (command.agentId === 'codex' && command.slash === '/goal' && !leadingSlash) return false
       if (reservedActions && (command.kind !== 'skill' || reservedActions.has(command.slash))) return false
       // A fuzzy match must not turn a typed native /reload into a host action.
@@ -1237,9 +1252,24 @@ export const InputBar = memo(function InputBar({
     const trimmed = input.trim()
     if (changingBranch || sendPending || (!trimmed && quotes.length === 0 && attachments.length === 0)) return
     const codexGoal = usesExternalRuntime && externalAgentName === 'codex' && isCodexGoalDraft(trimmed)
-    const action = codexGoal
+    if (persistentDraft && canPersist && trimmed.toLowerCase() === '/goal') {
+      // Match accepting the Persistent suggestion even if the menu was dismissed.
+      editorRef.current?.replaceText(0, input.length, '/persistent ')
+      editorRef.current?.focus({ preventScroll: true })
+      setCommandError('')
+      return
+    }
+    if (persistentDraft && (!canPersist || trimmed.toLowerCase() === '/persistent')) {
+      setCommandError(restriction ? t[restriction] : canPersist ? t.chatPersistentTask : t.chatPersistentConflict)
+      return
+    }
+    if (persistentSelected && !trimmed) {
+      setCommandError(t.chatPersistentNeedTask)
+      return
+    }
+    const action = codexGoal || persistentDraft
       ? undefined
-      : findComposerCommands(input, allSlashCommands).find(item => item.command.kind === 'action' && item.command.id !== 'goal')
+      : findComposerCommands(input, allSlashCommands).find(item => item.command.kind === 'action' && item.command.id !== 'persistent')
     if (sendDisabledReason && action?.command.id !== 'reload') return
     if (action) {
       if (disabled) return
@@ -1275,12 +1305,18 @@ export const InputBar = memo(function InputBar({
       .map(quote => formatChatQuote(quote, t.chatQuoteOpenSource, t.chatQuoteComment))
       .join('\n\n')
     // Keep native slash commands and their arguments verbatim.
-    const body = !quotedBlock && trimmed.startsWith('/')
+    const body = (persistentDraft || !quotedBlock) && trimmed.startsWith('/')
       ? trimmed
       : textWithImageReferences(input, attachments, t.chatComposerImageReference).trim()
-    const content = quotedBlock
-      ? (body ? `${quotedBlock}\n\n${body}` : quotedBlock)
-      : body
+    const message = quotedBlock && persistentDraft
+      ? `${body}\n\n${quotedBlock}`
+      : quotedBlock
+        ? (body ? `${quotedBlock}\n\n${body}` : quotedBlock)
+        : body
+    // Serialize once at the send boundary, leaving editor text, images and quote offsets intact.
+    const content = persistentDraft
+      ? message.replace(persistentPrefix, '/persistent ')
+      : persistentSelected ? `/persistent ${message}` : message
     const files = attachments.map(attachment => {
       const file = { ...attachment }
       delete file.offset
@@ -1289,6 +1325,7 @@ export const InputBar = memo(function InputBar({
     if (disabled && onSendWhileRunning) {
       if (botDirectReply) onSendWhileRunning(content, files, botDirectReply, runningAction)
       else onSendWhileRunning(content, files, undefined, runningAction)
+      if (persistentSelected) persistent.onSent()
       clearSentDraft(draftScopeRef.current.key)
     } else {
       const sendingScope = beginComposerDraftOperation(draftScopeRef.current.key)
@@ -1316,6 +1353,7 @@ export const InputBar = memo(function InputBar({
       const notifyAccepted = () => {
         if (sendingScope.view !== environmentView() || acceptedNotified) return
         acceptedNotified = true
+        if (persistentSelected) persistent.onSent()
         // Creation may migrate the scope even if the welcome composer unmounted.
         clearedDraftKey = sendingScope.key
         clearSentDraft(clearedDraftKey)
@@ -2164,7 +2202,7 @@ export const InputBar = memo(function InputBar({
           </div>
         )}
         {/* 状态条：集、目标及任务。 */}
-        {(statusBarVisible || todoBarVisible || goalSlot) && (
+        {(statusBarVisible || todoBarVisible || persistentActive || persistentDraft) && (
           <div className="chat-composer-status" data-tauri-drag-region="false">
             {statusBarVisible && (
               <div className="chat-composer-environment">
@@ -2185,10 +2223,20 @@ export const InputBar = memo(function InputBar({
             )}
               </div>
             )}
-            {goalSlot}
-            {!goalSlot && todoBarVisible && (
-              <AgentTodoIndicator todoState={agentTodoState} placement="status" />
+            {persistentActive && <PersistentStatus key={persistent.startedAt} startedAt={persistent.startedAt} cancelling={cancelling} />}
+            {persistentDraft && !persistentActive && (
+              <div className="flex min-h-7 min-w-0 items-center gap-1.5 text-muted-foreground" title={t.chatPersistentDescription}>
+                <PersistentMark />
+                <span className="font-medium">{t.chatPersistentMode}</span>
+                <IconButton size="xs" variant="ghost" label={t.chatPersistentOff}
+                  onClick={() => {
+                    const prefix = input.match(persistentPrefix)
+                    if (prefix) editorRef.current?.replaceText(0, prefix[0].length, '')
+                    editorRef.current?.focus({ preventScroll: true })
+                  }}><X /></IconButton>
+              </div>
             )}
+            {todo}
           </div>
         )}
 

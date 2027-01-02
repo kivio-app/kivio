@@ -6,7 +6,7 @@ import { resolveBotByRef, useBotsSnapshot } from '../bots/botsStore'
 import { ChatTitlebar } from '../ChatTitlebar'
 import { PermissionPicker } from '../composer/PermissionPicker'
 import { ExternalCliAccount } from '../ExternalCliAccount'
-import { AgentModelPicker } from '../AgentModelPicker'
+import { AgentModelPicker, type AgentModelPickerProps } from '../AgentModelPicker'
 import { conversationTitleSource, displayConversationTitle } from '../conversationTitle'
 import { chatTitlebarMacInsetClass, chatTitlebarRowClass, usesNativeTitlebar } from '../platform'
 import { WorkspaceActionsMenu } from '../dock/WorkspaceActionsMenu'
@@ -23,6 +23,7 @@ type PopoutTitlebarProps = {
   onRuntimeChange: (runtime: AgentRuntimeConfig) => void | Promise<void>
   onModelChange: (providerId: string, model: string) => void | Promise<void>
   onExternalModelChange: ExternalModelChange
+  persistent?: AgentModelPickerProps['persistent']
   onThinkingLevelChange: (level: ThinkingLevel | null) => void | Promise<void>
   onApprovalPolicyChange: (policy: string) => void | Promise<void>
   onSandboxChange: (value: string) => void | Promise<void>
@@ -45,6 +46,7 @@ function TitlebarPills({
   onModelChange,
   onExternalModelChange,
   onThinkingLevelChange,
+  persistent,
   onApprovalPolicyChange,
   onSandboxChange,
   busy,
@@ -118,6 +120,7 @@ function TitlebarPills({
                 onModelChange={onModelChange}
                 onExternalModelChange={onExternalModelChange}
                 onThinkingLevelChange={onThinkingLevelChange}
+                persistent={persistent}
               />
             </div>
             <div className="shrink-0" data-tauri-drag-region="false">

@@ -236,7 +236,7 @@ describe('Step 1B Bot lifecycle UI & contracts', () => {
 
     // Expand open item and edit title / doneMeans / description
     fireEvent.click(await screen.findByText('整理季度复盘'))
-    fireEvent.click(await screen.findByRole('button', { name: '编辑' }))
+    fireEvent.click(await screen.findByRole('button', { name: '编辑事项' }))
 
     fireEvent.change(screen.getByDisplayValue('整理季度复盘'), {
       target: { value: '更新后的季度复盘' },
@@ -259,11 +259,14 @@ describe('Step 1B Bot lifecycle UI & contracts', () => {
       })
     })
 
+    // Return from the item detail before opening the home page actions.
+    fireEvent.click(screen.getByRole('button', { name: '主页' }))
+
     // Switch to closed items and verify closeNote inline editing
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: '查看已完结事项' }))
     fireEvent.click(await screen.findByText('核对历史账单'))
-    fireEvent.click(await screen.findByRole('button', { name: '编辑' }))
+    fireEvent.click(await screen.findByRole('button', { name: '编辑事项' }))
 
     fireEvent.change(screen.getByDisplayValue('旧结项说明'), {
       target: { value: '已全部对平并归档' },
