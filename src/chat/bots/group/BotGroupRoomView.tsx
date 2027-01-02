@@ -11,7 +11,8 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { open as openDialog } from '../../../api/environmentDialog'
+import { open as openDialog, openLocalFilesForTransfer } from '../../../api/environmentDialog'
+import { isDesktopViewingRemote, uploadLocalPathsToActiveHost } from '../../remoteFileTransfer'
 import {
   Archive,
   ArchiveRestore,
@@ -801,6 +802,13 @@ export function BotGroupRoomView({
   const appendAttachmentsFromPaths = useCallback(async (paths: string[]) => {
     const clean = paths.map((p) => p.trim()).filter(Boolean)
     if (clean.length === 0) return
+    if (isDesktopViewingRemote()) {
+      const uploaded = await uploadLocalPathsToActiveHost(clean)
+      if (uploaded.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...uploaded])
+      }
+      return
+    }
     try {
       if (typeof api.chatInspectAttachmentPaths === 'function') {
         const inspected = await api.chatInspectAttachmentPaths(clean)
@@ -880,7 +888,8 @@ export function BotGroupRoomView({
       return
     }
     try {
-      const selected = await openDialog({
+      const picker = isDesktopViewingRemote() ? openLocalFilesForTransfer : openDialog
+      const selected = await picker({
         multiple: true,
         title: zh ? '选择图片或文件附件' : 'Select images or files',
       })

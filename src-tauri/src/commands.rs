@@ -878,6 +878,7 @@ fn resolve_existing_local_file_path(
 }
 
 /// `file://` URL / 绝对路径 / 相对路径 → 允许交给默认程序打开的本地文件路径。
+#[cfg(test)]
 fn local_file_path_from_href(
     href: &str,
     base: Option<&std::path::Path>,
@@ -924,14 +925,14 @@ async fn resolve_local_file_base(
 }
 
 /// 相对路径的基准取 `dock_resolve_cwd`——**与 agent 实际写文件的目录同一个解析器**（右侧
-/// Dock 也用它）。CLI 写完文件常给一条 `assets/index.html` 这样的相对链接。
-pub(crate) async fn resolve_local_file_link(
+/// Dock 也用它）。仅做存在性与目录逃逸校验（不做 `shell().open` 可执行扩展名限制），用于只读附件/文件拉取。
+pub(crate) async fn resolve_existing_local_file_link(
     app: AppHandle,
     href: &str,
     conversation_id: Option<String>,
 ) -> Result<PathBuf, String> {
     let base = resolve_local_file_base(app, href, conversation_id).await;
-    local_file_path_from_href(href, base.as_deref())
+    resolve_existing_local_file_path(href, base.as_deref())
 }
 
 #[cfg(feature = "desktop")]

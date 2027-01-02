@@ -1,7 +1,7 @@
 import { notifyError } from '../components/appNoticeStore'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { save } from '../api/environmentDialog'
+import { saveLocalFileForDownload } from '../api/environmentDialog'
 import { ArrowLeft, Check, Clipboard, Download, Minus, Plus, RotateCcw } from 'lucide-react'
 import type { ChatImageViewerItem } from './imageViewer'
 import { loadArtifactOriginalDataUrl } from './attachmentPreview'
@@ -79,7 +79,7 @@ export function ChatImageViewer({
     if (!base64) return
     try {
       const ext = imageExtension(activeSrc, item.name)
-      const path = await save({
+      const path = await saveLocalFileForDownload({
         defaultPath: item.name || `image.${ext}`,
         filters: [{ name: 'Image', extensions: [ext] }],
       })

@@ -1,7 +1,8 @@
 import { ErrorNotice } from '../../components/AppNotice'
 import { useModelDatabase } from '../../data/useModelDatabase'
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { open, save } from '../../api/environmentDialog'
+import { open, openLocalFilesForTransfer, save } from '../../api/environmentDialog'
+import { isDesktopViewingRemote, uploadLocalPathsToActiveHost } from '../../api/remoteFileUpload'
 import { createWindowStore, useWindowStore } from '../../utils/windowStore'
 import { Check, Circle, Film, ImagePlus, Images, Info, LoaderCircle, Play, RefreshCw, Sparkles, Timer, Trash2, X } from 'lucide-react'
 import { mediaStationApi, type MediaJob, type MediaKind, type MediaRequest } from '../../api/mediaStation'
@@ -217,9 +218,14 @@ export function MediaStation({ onOpenSettings }: { onOpenSettings: () => void })
     const revision = draftRevision
     void runMedia('references', ['references'], async () => {
       const serial = ++referenceSerial
-      const paths = await open({ multiple, filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] })
+      const picker = isDesktopViewingRemote() ? openLocalFilesForTransfer : open
+      const paths = await picker({ multiple, filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] })
       if (!paths || serial !== referenceSerial || revision !== draftRevision) return
-      const picked = Array.isArray(paths) ? paths : [paths]
+      const rawPicked = Array.isArray(paths) ? paths : [paths]
+      const picked = isDesktopViewingRemote()
+        ? (await uploadLocalPathsToActiveHost(rawPicked)).map((item) => item.path)
+        : rawPicked
+      if (serial !== referenceSerial || revision !== draftRevision) return
       const limitMessage = text('图片最多 4 张参考图，视频最多 1 张首帧。', 'Use up to 4 image references or 1 video first frame.')
       setMedia((state) => {
         const next = [...new Set([...state.draft.referencePaths, ...picked])]

@@ -48,6 +48,7 @@ import { useLang, useT, type I18n, type Lang } from '../components/i18n'
 import { automationHash, setHash } from './chatRoutes'
 import { loadAttachmentDataUrl } from './attachmentPreview'
 import { openChatImageViewer } from './imageViewer'
+import { isViewingRemoteEnvironment, openRemoteFileOnViewer } from './remoteFileTransfer'
 import type { ImageReadItem } from './segments'
 import { ReasoningPreviewContext } from './reasoningPreview'
 
@@ -558,6 +559,8 @@ function AntigravityCommandResult({
       .catch(() => null)
     if (src) {
       openChatImageViewer({ src, alt: name, name, path: imagePath, conversationId })
+    } else if (isViewingRemoteEnvironment()) {
+      await openRemoteFileOnViewer({ path: imagePath, name, conversationId })
     } else {
       await api.openLocalFile(imagePath)
     }
@@ -604,7 +607,12 @@ function AntigravityCommandResult({
               size="sm"
               title={outputFilePath}
               onClick={() => {
-                if (!requestDockPreview(outputFilePath)) void api.openLocalFile(outputFilePath).catch((error: unknown) => notifyError(String(error)))
+                if (!requestDockPreview(outputFilePath)) {
+                  const open = isViewingRemoteEnvironment()
+                    ? openRemoteFileOnViewer({ path: outputFilePath, conversationId })
+                    : api.openLocalFile(outputFilePath)
+                  void open.catch((error: unknown) => notifyError(String(error)))
+                }
               }}
             >
               {view.backgroundTask ? t.toolCardOpenTaskLog : t.toolCardOpenFullOutput}

@@ -15,8 +15,8 @@ use kivio_agent_sdk::model::types::{MessagePart, ModelArtifact as ChatToolArtifa
 use crate::storage::conversation_attachments_dir;
 use crate::types::{Attachment, ChatMessage, Conversation};
 
-const MAX_ATTACHMENT_PREVIEW_BYTES: u64 = 12 * 1024 * 1024;
-const MAX_PASTED_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+const MAX_ATTACHMENT_PREVIEW_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_PASTED_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 const MAX_PASTED_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
 /// 内存文本附件（粘贴长文本自动生成的虚拟 txt）：正文只存在于请求内存、不落盘。

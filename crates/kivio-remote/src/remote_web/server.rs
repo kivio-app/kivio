@@ -56,7 +56,7 @@ const PROTOCOL_VERSION: u32 = 1;
 const COOKIE: &str = "kivio_remote_session";
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_WS_BYTES: usize = 128 * 1024;
-const MAX_RPC_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RPC_BYTES: usize = 36 * 1024 * 1024;
 const REMOTE_META: &str = r#"<meta name="kivio-remote-web" content="1">"#;
 const SERVER_TIME_HEADER: &str = "x-kivio-server-time-ms";
 const COMMAND_SEQ_HEADER: &str = "x-kivio-command-sequence";

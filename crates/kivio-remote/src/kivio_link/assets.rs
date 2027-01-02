@@ -179,7 +179,10 @@ pub fn is_allowed_appdata_relative_asset(relative: &Path) -> bool {
     match parts[0].as_str() {
         "assets" | "conversations" | "media-station" | "media_station" | "artifacts"
         | "lens-history" | "notes" | "reading" => true,
-        "bots" => parts.len() >= 4 && matches!(parts[2].as_str(), "inbox" | "references" | "pages"),
+        "bots" => {
+            (parts.len() >= 3 && parts[1] != "groups")
+                || (parts.len() >= 5 && parts[1] == "groups" && parts[3] == "attachments")
+        }
         _ => false,
     }
 }

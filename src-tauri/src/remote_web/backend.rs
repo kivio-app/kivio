@@ -25,8 +25,8 @@ pub(super) use kivio_remote::remote_web::backend::{
 };
 use kivio_remote::remote_web::policy::{
     allowed_asset, authorize_rpc_command, bot_watch_path_allowed, canonical_file,
-    has_native_channel_arg, is_host_privileged_automation_node,
-    scheduled_task_precheck_forbidden_raw, validate_create_project_args_for_tier,
+    has_native_channel_arg, is_host_privileged_automation_node, is_valid_pasted_file,
+    private_asset, scheduled_task_precheck_forbidden_raw, validate_create_project_args_for_tier,
     validate_group_room_folders_for_tier, validate_im_channel_json_for_tier,
     validate_media_reference_paths_in, validate_pasted_paths, validate_project_root_path,
     validate_settings_change, validate_update_project_args_for_tier, DevelopmentCommand,
@@ -351,13 +351,33 @@ impl RemoteBackend for HostBackend {
     }
 
     fn allowed_workspace_roots(&self) -> Vec<PathBuf> {
-        crate::chat::storage::get_projects(&self.0)
+        let mut roots: Vec<PathBuf> = crate::chat::storage::get_projects(&self.0)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|project| project.root_path)
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from)
-            .collect()
+            .collect();
+        if let Some(bots) = self.0.try_state::<crate::bots::Bots>() {
+            if let Ok(rooms) = bots.store.list_group_rooms() {
+                for room in rooms {
+                    for folder in room.folders {
+                        let trimmed = folder.trim();
+                        if !trimmed.is_empty() {
+                            roots.push(PathBuf::from(trimmed));
+                        }
+                    }
+                }
+            }
+        }
+        let settings = crate::state::load_settings(&self.0);
+        if let Ok(default_dir) = crate::native_tools::default_working_directory(
+            &settings.chat_tools.native_tools.working_directory,
+        ) {
+            roots.push(default_dir);
+        }
+        roots.push(std::env::temp_dir().join("kivio-chat-paste"));
+        roots
     }
 
     fn serve_html_preview<'a>(
@@ -3026,6 +3046,93 @@ pub(super) fn listen_event<R: Runtime>(
     Box::new(move || app.unlisten(id))
 }
 
+pub(super) fn is_registered_bot_home_path(app: &AppHandle, canonical: &Path) -> bool {
+    let Some(bots) = app.try_state::<crate::bots::Bots>() else {
+        return false;
+    };
+    bots.store
+        .list_bots()
+        .into_iter()
+        .filter_map(|bot| crate::bots::resolve_bot_home(app, &bot.id).ok())
+        .filter_map(|home| home.canonicalize().ok())
+        .any(|home| canonical.starts_with(&home))
+}
+
+pub(super) fn basic_session_workspace_roots(
+    app: &AppHandle,
+    conversation_id: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = crate::chat::storage::load_project_index(app)
+        .map(|index| {
+            index
+                .projects
+                .into_iter()
+                .filter_map(|p| p.root_path)
+                .filter_map(|path| Path::new(&path).canonicalize().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(bots) = app.try_state::<crate::bots::Bots>() {
+        if let Ok(rooms) = bots.store.list_group_rooms() {
+            for room in rooms {
+                for folder in room.folders {
+                    if let Ok(canon) = Path::new(folder.trim()).canonicalize() {
+                        roots.push(canon);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(cid) = conversation_id.map(str::trim).filter(|id| !id.is_empty()) {
+        if let Ok(cwd) = crate::dock::resolve_cwd_sync(app, Some(cid), None, false) {
+            if let Ok(canon) = cwd.canonicalize() {
+                roots.push(canon);
+            }
+        }
+        if let Ok(conversation) = crate::chat::storage::load_conversation(app, cid) {
+            for dir in conversation.additional_directories {
+                if let Ok(canon) = Path::new(dir.path.trim()).canonicalize() {
+                    roots.push(canon);
+                }
+            }
+        }
+    }
+    roots
+}
+
+fn validate_attachment_paths_for_tier(
+    app: &AppHandle,
+    paths: &[Value],
+    tier: SessionTier,
+) -> ApiResult<()> {
+    if !tier.is_full_device_or_admin() {
+        return validate_pasted_paths(paths);
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let root = data_root(app)?;
+    for path in paths {
+        let raw = path
+            .as_str()
+            .ok_or_else(|| ApiError::policy_denied("Attachment path must be a string"))?;
+        let canonical = canonical_file(Path::new(raw))?;
+        if is_valid_pasted_file(&canonical) {
+            continue;
+        }
+        if let Ok(rel) = canonical.strip_prefix(&root) {
+            let bot_home_allowed =
+                !private_asset(rel) && is_registered_bot_home_path(app, &canonical);
+            if !allowed_asset(rel) && !bot_home_allowed {
+                return Err(ApiError::policy_denied(
+                    "Attachment path is outside permitted asset directories",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn data_root(app: &AppHandle) -> ApiResult<PathBuf> {
     app.path()
         .app_data_dir()
@@ -3363,7 +3470,7 @@ fn validate_args(app: &AppHandle, cmd: &str, args: &Value, tier: SessionTier) ->
             })
             .and_then(Value::as_array)
         {
-            validate_pasted_paths(paths)?;
+            validate_attachment_paths_for_tier(app, paths, tier)?;
         }
     }
 
@@ -3373,7 +3480,7 @@ fn validate_args(app: &AppHandle, cmd: &str, args: &Value, tier: SessionTier) ->
             .or_else(|| args.get("attachment_paths"))
             .and_then(Value::as_array)
         {
-            validate_pasted_paths(paths)?;
+            validate_attachment_paths_for_tier(app, paths, tier)?;
         }
     }
 
@@ -3540,7 +3647,11 @@ fn validate_args(app: &AppHandle, cmd: &str, args: &Value, tier: SessionTier) ->
         .into_iter()
         .flatten()
         {
-            validate_media_reference_paths_in(paths, &root)?;
+            if tier.is_full_device_or_admin() {
+                validate_attachment_paths_for_tier(app, paths, tier)?;
+            } else {
+                validate_media_reference_paths_in(paths, &root)?;
+            }
         }
     }
 
@@ -3548,40 +3659,80 @@ fn validate_args(app: &AppHandle, cmd: &str, args: &Value, tier: SessionTier) ->
         let paths = args["paths"]
             .as_array()
             .ok_or_else(|| ApiError::policy_denied("Attachment paths must be an array"))?;
-        validate_pasted_paths(paths)?;
+        validate_attachment_paths_for_tier(app, paths, tier)?;
     }
 
     for key in ["attachments", "attachmentPaths", "attachment_paths"] {
         if let Some(paths) = args[key].as_array().filter(|paths| !paths.is_empty()) {
-            validate_pasted_paths(paths)?;
+            validate_attachment_paths_for_tier(app, paths, tier)?;
         }
     }
 
     if cmd == "chat_read_attachment" {
-        let path = args["path"]
+        let raw_path = args["path"]
             .as_str()
             .ok_or_else(|| ApiError::policy_denied("Attachment path must be a string"))?;
         let workspace_relative: Option<bool> =
             opt_arg(args, "workspaceRelative", "workspace_relative")?;
         let conversation_id: Option<String> = opt_arg(args, "conversationId", "conversation_id")?;
-        let path = if workspace_relative == Some(true) {
-            return Err(ApiError::policy_denied(
-                "Workspace-relative attachment reads are not permitted in Remote Web",
-            ));
+        let resolved = if workspace_relative == Some(true) {
+            let cid = conversation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    ApiError::policy_denied(
+                        "Workspace-relative attachment reads require a conversationId",
+                    )
+                })?;
+            if raw_path.starts_with(['/', '\\']) || raw_path.contains(':') {
+                return Err(ApiError::policy_denied(
+                    "Workspace-relative attachment path must be relative",
+                ));
+            }
+            let base = crate::dock::resolve_cwd_sync(app, Some(cid), None, false)
+                .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error))?
+                .canonicalize()
+                .map_err(|_| {
+                    ApiError::policy_denied("Conversation workspace cannot be resolved")
+                })?;
+            let target = canonical_file(&base.join(raw_path))?;
+            if !target.starts_with(&base) {
+                return Err(ApiError::policy_denied(
+                    "Workspace-relative attachment path escapes conversation workspace",
+                ));
+            }
+            target
         } else {
-            crate::chat::attachments::resolve_attachment_file_path(
+            let path = crate::chat::attachments::resolve_attachment_file_path(
                 app,
                 conversation_id.as_deref(),
-                path,
+                raw_path,
             )
-            .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error))?
+            .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error))?;
+            canonical_file(&path)?
         };
-        let root = data_root(app)?;
-        let path = canonical_file(&path)?;
-        if !path.strip_prefix(&root).is_ok_and(allowed_asset) {
-            return Err(ApiError::policy_denied(
-                "Attachment path is outside permitted asset directories",
-            ));
+        if !is_valid_pasted_file(&resolved) {
+            let root = data_root(app)?;
+            if let Ok(rel) = resolved.strip_prefix(&root) {
+                let bot_home_allowed =
+                    !private_asset(rel) && is_registered_bot_home_path(app, &resolved);
+                if !allowed_asset(rel) && !bot_home_allowed {
+                    return Err(ApiError::policy_denied(
+                        "Attachment path is outside permitted asset directories",
+                    ));
+                }
+            } else if !tier.is_full_device_or_admin() {
+                let allowed_roots = basic_session_workspace_roots(app, conversation_id.as_deref());
+                if !allowed_roots
+                    .iter()
+                    .any(|allowed_root| resolved.starts_with(allowed_root))
+                {
+                    return Err(ApiError::policy_denied(
+                        "Attachment path is outside permitted workspace directories",
+                    ));
+                }
+            }
         }
     }
 
@@ -3589,7 +3740,7 @@ fn validate_args(app: &AppHandle, cmd: &str, args: &Value, tier: SessionTier) ->
         if let Some(image_path) =
             opt_arg::<String>(args, "imagePath", "image_path")?.filter(|p| !p.trim().is_empty())
         {
-            validate_pasted_paths(&[Value::String(image_path)])?;
+            validate_attachment_paths_for_tier(app, &[Value::String(image_path)], tier)?;
         }
         if !tier.is_full_device_or_admin() {
             let previous = app.state::<crate::state::AppState>();

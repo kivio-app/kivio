@@ -249,37 +249,43 @@ pub(in crate::remote_web) fn checked_workdir(
         .canonicalize()
         .map_err(|_| ApiError::policy_denied("Workdir does not exist or cannot be resolved"))?;
     let data = data_root(app)?;
-    if !workdir.is_dir() || workdir.starts_with(&data) || data.starts_with(&workdir) {
+    if !workdir.is_dir() {
+        return Err(ApiError::policy_denied("Workdir must be a directory"));
+    }
+    let in_data = workdir.starts_with(&data) || data.starts_with(&workdir);
+    let is_bot_home = super::is_registered_bot_home_path(app, &workdir);
+    if in_data
+        && !(is_bot_home
+            && workdir != data
+            && (cmd.starts_with("dock_fs_") || cmd == "dock_capabilities"))
+    {
         return Err(ApiError::policy_denied(
             "Workdir cannot reside inside or enclose Kivio's application data directory",
         ));
     }
-    let roots: Vec<_> = storage::load_project_index(app)
-        .map_err(|_| ApiError::internal())?
-        .projects
-        .into_iter()
-        .filter_map(|p| p.root_path)
-        .filter_map(|path| Path::new(&path).canonicalize().ok())
-        .collect();
-    let allowed = roots
-        .iter()
-        .find(|root| workdir.starts_with(root))
-        .cloned()
-        .or_else(|| {
-            developer
-                .then(|| linked_checkout(&workdir, &roots))
-                .flatten()
-        })
-        .ok_or_else(|| {
-            ApiError::policy_denied("Workdir is outside registered project directories")
-        })?;
+    let conversation_id: Option<String> = opt_arg(args, "conversationId", "conversation_id")?;
+    let allowed = if is_bot_home {
+        workdir.clone()
+    } else if developer {
+        workdir.clone()
+    } else {
+        let roots = super::basic_session_workspace_roots(app, conversation_id.as_deref());
+        roots
+            .iter()
+            .find(|root| workdir.starts_with(root))
+            .cloned()
+            .or_else(|| linked_checkout(&workdir, &roots))
+            .ok_or_else(|| {
+                ApiError::policy_denied("Workdir is outside registered project directories")
+            })?
+    };
     let wd = workdir
         .to_str()
         .ok_or_else(|| ApiError::policy_denied("Workdir path is not valid UTF-8"))?;
     let git_operation =
         cmd.starts_with("dock_git_") || cmd.starts_with("dock_pr_") || cmd.starts_with("chat_");
-    // Git searches parent directories. A registered subfolder cannot confer
-    // access to its enclosing repository (notably stage/discard-all).
+    // Git searches parent directories. When operating under a scoped root,
+    // verify the discovered repository does not enclose app_data_dir().
     let mut path_base = workdir.clone();
     if git_operation && Command::parse(cmd).is_some() {
         if let Some(repo) = git::discover_repo(wd)
@@ -288,7 +294,7 @@ pub(in crate::remote_web) fn checked_workdir(
             path_base = Path::new(&repo).canonicalize().map_err(|_| {
                 ApiError::policy_denied("Git repository root could not be resolved")
             })?;
-            if !path_base.starts_with(&allowed) || data.starts_with(&path_base) {
+            if data.starts_with(&path_base) || (!developer && !path_base.starts_with(&allowed)) {
                 return Err(ApiError::policy_denied(
                     "Git repository root escapes registered project directory",
                 ));
@@ -318,6 +324,15 @@ pub(in crate::remote_web) fn checked_workdir(
                 ));
             }
             let target = path_base.join(relative);
+            if is_bot_home {
+                if let Ok(rel_data) = target.strip_prefix(&data) {
+                    if kivio_remote::remote_web::policy::private_asset(rel_data) {
+                        return Err(ApiError::policy_denied(
+                            "Path references a private application asset",
+                        ));
+                    }
+                }
+            }
             // For a new entry check its nearest existing parent as well.
             if let Some(existing) = target
                 .ancestors()
@@ -411,11 +426,22 @@ mod tests {
         );
         let args = json!({"workdir":checkout, "path":"hello.txt"});
         assert!(checked_workdir(&app, "dock_git_stage", &args, true).is_ok());
-        assert!(checked_workdir(&app, "dock_fs_list", &args, false).is_err());
+        assert!(checked_workdir(&app, "dock_fs_list", &args, false).is_ok());
         let fake = root.join("fake");
         std::fs::create_dir(&fake).unwrap();
         std::fs::copy(checkout.join(".git"), fake.join(".git")).unwrap();
-        assert!(checked_workdir(&app, "dock_fs_write", &json!({"workdir":fake}), true).is_err());
+        // Scoped / cookie sessions cannot use an unregistered directory with a copied `.git` pointer.
+        assert!(checked_workdir(&app, "dock_fs_list", &json!({"workdir":fake}), false).is_err());
+        // Full-device owners can access regular directories outside app_data_dir(),
+        // while still enforcing app_data_dir() isolation, `..` traversal, and symlink escape checks.
+        assert!(checked_workdir(&app, "dock_fs_read", &json!({"workdir":fake}), true).is_ok());
+        assert!(checked_workdir(
+            &app,
+            "dock_fs_read",
+            &json!({"workdir":root.join("data")}),
+            true
+        )
+        .is_err());
         assert!(checked_workdir(
             &app,
             "dock_fs_move",
@@ -438,9 +464,8 @@ mod tests {
         std::fs::create_dir(&child).unwrap();
         project(&app, &child);
         assert!(
-            checked_workdir(&app, "dock_git_stage_all", &json!({"workdir":child}), true).is_err()
+            checked_workdir(&app, "dock_git_stage_all", &json!({"workdir":child}), false).is_err()
         );
-        assert!(checked_workdir(&app, "dock_fs_write", &args, true).is_err());
     }
 
     #[tokio::test]

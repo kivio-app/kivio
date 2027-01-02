@@ -3,6 +3,7 @@ import { api } from '../../api/tauri'
 import { notifyError } from '../../components/appNoticeStore'
 import { isSourceCodeFile } from '../../components/fileIconVisual'
 import { requestDockPreview } from '../dock/dockPreview'
+import { isViewingRemoteEnvironment, openRemoteFileOnViewer } from '../remoteFileTransfer'
 import { ROOT_FILE_LINE_RE, stripAsciiControlChars } from './markdownUtils'
 
 export function localLinkTarget(href: string, options?: { rawPath?: boolean }) {
@@ -111,6 +112,14 @@ export function openLocalTarget(
   errorLabel: string,
 ) {
   if (localTarget.preview && requestDockPreview(localTarget.path, { line: localTarget.line, conversationId })) return
+  if (isViewingRemoteEnvironment() && !localTarget.folder) {
+    void openRemoteFileOnViewer({
+      path: localTarget.path,
+      name: localTarget.name,
+      conversationId,
+    }).catch((err) => notifyError(errorLabel + String(err)))
+    return
+  }
   const path = localTarget.line !== undefined || !/^file:\/\//i.test(cleanedHref)
     ? localTarget.path : cleanedHref
   void api

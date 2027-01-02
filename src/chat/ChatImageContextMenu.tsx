@@ -2,7 +2,7 @@ import { FolderIcon as FolderOpen } from '../components/FileIcon'
 import { notifyError } from '../components/appNoticeStore'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { save } from '../api/environmentDialog'
+import { saveLocalFileForDownload } from '../api/environmentDialog'
 import { Check, Clipboard, Download, Maximize2 } from 'lucide-react'
 import { api } from '../api/tauri'
 import { useT } from '../components/i18n'
@@ -91,7 +91,7 @@ export function ChatImageContextMenu({
     const payload = base64FromDataUrl(image)
     if (!payload) return
     const ext = imageExtension(image, name)
-    const path = await save({
+    const path = await saveLocalFileForDownload({
       defaultPath: name || `image.${ext}`,
       filters: [{ name: 'Image', extensions: [ext] }],
     })

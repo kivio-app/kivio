@@ -34,7 +34,13 @@ status: accepted
 ### 2. 分层信任边界：弱 Cookie 基础会话 vs 全权设备 DPoP 会话
 
 - **弱 Cookie（`session_basic`）与受限会话（`scoped`）**：运行在明文局域网 HTTP 或受限授权下，继续执行原有严格参数守卫——禁止修改项目根目录、改动安全敏感设置（`hooks` / `mcp` / `lsp` / `workingDirectory` / `approvalPolicy`）、编写或测试宿主命令/文件/剪贴板自动化节点、修改定时任务 Shell 预检及改动自托管 IM `serverUrl`，拒绝时返回 `requires_full_device`。
-- **全权设备（`owner_full_device`）**：完成 ES256 密钥绑定，每笔请求现签 DPoP Proof 且持有 `environment:full` 作用域（HTTPS / 桌面端优先使用原生不可导出 WebCrypto `CryptoKey`；局域网明文 HTTP 浏览器在 `crypto.subtle` 不可用时通过纯 JS P-256/SHA-256 兜底完成相同协议的 ES256 DPoP 配对与 Kivio Link 登录）。在跨档红线内开放上述 5 类宿主机开发与配置能力，使手机/平板/副机桌面端与局域网浏览器能够完整管理主力机与远程 VPS 宿主。
+- **全权设备（`owner_full_device`）**：完成 ES256 密钥绑定，每笔请求现签 DPoP Proof 且持有 `environment:full` 作用域（HTTPS / 桌面端优先使用原生不可导出 WebCrypto `CryptoKey`；局域网明文 HTTP 浏览器在 `crypto.subtle` 不可用时通过纯 JS P-256/SHA-256 兜底完成相同协议的 ES256 DPoP 配对与 Kivio Link 登录）。在跨档红线内开放上述 5 类宿主机开发与配置能力，并允许对 `app_data_dir()` 外的常规工作目录与文件直接进行 Dock 读写、附件/工作区文件拉取以及已登记 Bot 家目录内非敏感文件的浏览与读取（`private_asset` 与 `app_data_dir()` 敏感目录保持强隔离），使手机/平板/副机桌面端与局域网浏览器能够像本地一样顺畅管理主力机与远程 VPS 宿主。
+
+### 4. 2027-01 补充：跨设备文件访问与附件流转规则
+
+- **客户端采集 → 远端暂存上传**：桌面端查看远端设备时，本机剪贴板（`chat_read_clipboard` / `chat_read_clipboard_files`）、本机文件选择器与拖拽均在本机读取字节后通过 `chat_save_pasted_image` / `chat_save_pasted_attachment` 上传到远端临时目录（`<temp>/kivio-chat-paste/paste-*`），不再把客户端本机路径直接传给远端；`/api/v1/rpc` 请求体上限放宽至 `36 MiB` 以匹配 25 MB 附件 base64 编码体积。
+- **远端拉取 → 查看端本地打开**：远端视图下点击非文本文件、附件或生成产物时，不向远端发送 `LocalPhysicalOnly` 的 `open_local_file` / `chat_open_attachment`，而是通过 `chat_read_attachment`（含 `<temp>/kivio-chat-paste/` 草稿预览与工作区相对路径 `workspaceRelative`）拉取内容，在当前查看端直接打开图片查看器或经本机 `open_data_url_file` 交给当前系统默认程序打开。
+- **`app_data_dir()` 与 Bot 家目录区分**：已登记 Bot 家目录（`app_data_dir()/bots/<slug>/`）在排除 `private_asset`（`vault`、`*.sqlite`、点文件等）后允许 `dock_fs_*` 与 `chat_read_attachment` 访问；`app_data_dir()` 根目录及其他内部配置/凭据目录对所有远端档位保持严禁访问。
 
 ### 3. 前后端结构化协议契约
 

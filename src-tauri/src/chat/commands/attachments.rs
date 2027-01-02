@@ -5,12 +5,12 @@ use serde_json::Value;
 use tauri_plugin_shell::ShellExt;
 
 use crate::chat::attachments::{
-    inspect_attachment_sources, mime_type_for_attachment, read_attachment_as_data_url,
-    resolve_attachment_file_path, save_pasted_attachment, save_pasted_image, InspectedAttachment,
-    PastedAttachmentSave, PastedImageSave,
+    inspect_attachment_sources, read_attachment_as_data_url, resolve_attachment_file_path,
+    save_pasted_attachment, save_pasted_image, InspectedAttachment, PastedAttachmentSave,
+    PastedImageSave,
 };
 
-/// 读取附件为 data URL。工作目录图片则按对话解析相对路径，并返回原图的绝对路径。
+/// 读取附件为 data URL。工作目录文件则按对话解析相对路径，并返回原文件的绝对路径。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub(crate) async fn chat_read_attachment(
     app: AppHandle,
@@ -25,13 +25,16 @@ pub(crate) async fn chat_read_attachment(
             .is_none_or(|id| id.trim().is_empty())
             || path.starts_with(['/', '\\'])
             || path.contains(':')
-            || !mime_type_for_attachment(&path).starts_with("image/")
         {
-            return Err("无效的工作目录图片路径".to_string());
+            return Err("无效的工作目录文件路径".to_string());
         }
         Some(
-            crate::commands::resolve_local_file_link(app.clone(), &path, conversation_id.clone())
-                .await?,
+            crate::commands::resolve_existing_local_file_link(
+                app.clone(),
+                &path,
+                conversation_id.clone(),
+            )
+            .await?,
         )
     } else {
         None
@@ -49,7 +52,11 @@ pub(crate) async fn chat_read_attachment(
         Ok(serde_json::json!({
             "success": true,
             "data": data_url,
-            "path": workspace_path.as_ref().map(|path| path.to_string_lossy()),
+            "path": workspace_path.as_ref().map(|path| {
+                crate::utils::strip_windows_verbatim_prefix(path.clone())
+                    .to_string_lossy()
+                    .into_owned()
+            }),
         }))
     })
     .await

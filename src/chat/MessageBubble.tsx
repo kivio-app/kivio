@@ -77,6 +77,7 @@ import { hasAgentPlanText } from './subagents/agentPlan'
 import { artifactDataUrl, isImageArtifact } from './artifacts'
 import { loadAttachmentDataUrl } from './attachmentPreview'
 import { openChatImageViewer } from './imageViewer'
+import { isViewingRemoteEnvironment, openRemoteFileOnViewer } from './remoteFileTransfer'
 import { ChatInlineImage, CHAT_IMAGE_TILE_MAX_PX } from './ChatInlineImage'
 import { ReasoningBlock } from './ReasoningBlock'
 import { getSettledMarkdownOutline } from './markdown/settledMarkdownCache'
@@ -581,7 +582,10 @@ function AgentPlanAction({
           </button>
         ) : <span className="min-w-0 flex-1 truncate">{t.chatMsgPlanDraft}</span>}
         {document && <Button variant="ghost" size="sm" onClick={() => {
-          void api.openGeneratedArtifact(document.path).catch((error: unknown) => {
+          const open = isViewingRemoteEnvironment()
+            ? openRemoteFileOnViewer({ path: document.path, name: `${document.title}.md` })
+            : api.openGeneratedArtifact(document.path)
+          void open.catch((error: unknown) => {
             console.error('[chat] could not open plan document', error)
             notifyError(t.chatMsgFileOpenFailed)
           })

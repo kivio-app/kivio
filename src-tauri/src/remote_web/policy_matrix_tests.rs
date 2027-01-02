@@ -2142,7 +2142,8 @@ async fn remote_web_guards_enforce_snake_case_attachments_and_conversation_addit
         .to_owned();
 
     // 1. `chat_read_attachment` with snake_case `workspace_relative: true` & `conversation_id`
-    // must be blocked identically to camelCase `workspaceRelative: true` (403 policy_denied).
+    // succeeds for files inside the conversation workspace, while parent traversal (`../`)
+    // and reading `app_data_dir()` secrets stay blocked (403 policy_denied).
     let snake_read = h
         .rpc_cookie(
             "chat_read_attachment",
@@ -2154,9 +2155,84 @@ async fn remote_web_guards_enforce_snake_case_attachments_and_conversation_addit
             None,
         )
         .await;
+    assert_eq!(
+        snake_read.0,
+        StatusCode::OK,
+        "workspace_relative inside project should succeed: {:?}",
+        snake_read.1
+    );
+    let snake_escape = h
+        .rpc_cookie(
+            "chat_read_attachment",
+            json!({
+                "path": "../escape.txt",
+                "conversation_id": conv_id,
+                "workspace_relative": true,
+            }),
+            None,
+        )
+        .await;
     assert_policy_denied(
-        &snake_read,
-        "chat_read_attachment snake_case workspace_relative",
+        &snake_escape,
+        "chat_read_attachment snake_case workspace_relative traversal",
+    );
+
+    // 1b. Pasted temporary images/files under `<temp>/kivio-chat-paste/paste-*` are readable
+    // for composer preview immediately after upload, and OwnerFullDevice can read regular
+    // host files outside `app_data_dir()` (while `settings.json` remains 403 policy_denied).
+    let saved_paste = h
+        .rpc_dpop(
+            &h.owner_full,
+            "chat_save_pasted_attachment",
+            json!({ "name": "draft.txt", "dataBase64": "aGVsbG8=" }),
+            None,
+        )
+        .await;
+    assert_eq!(saved_paste.0, StatusCode::OK, "{:?}", saved_paste.1);
+    let paste_path = saved_paste.1["path"].as_str().expect("paste path");
+    let read_paste = h
+        .rpc_dpop(
+            &h.owner_full,
+            "chat_read_attachment",
+            json!({ "path": paste_path }),
+            None,
+        )
+        .await;
+    assert_eq!(
+        read_paste.0,
+        StatusCode::OK,
+        "pasted temp file must be readable for preview: {:?}",
+        read_paste.1
+    );
+    let host_note = h.safe_root.join("unregistered-note.txt");
+    std::fs::write(&host_note, "owner note").unwrap();
+    let owner_read_host = h
+        .rpc_dpop(
+            &h.owner_full,
+            "chat_read_attachment",
+            json!({ "path": host_note }),
+            None,
+        )
+        .await;
+    assert_eq!(
+        owner_read_host.0,
+        StatusCode::OK,
+        "owner_full_device should read ordinary host files outside app_data_dir: {:?}",
+        owner_read_host.1
+    );
+    let owner_dock_unregistered = h
+        .rpc_dpop(
+            &h.owner_full,
+            "dock_fs_read",
+            json!({ "workdir": h.safe_root, "path": "unregistered-note.txt" }),
+            None,
+        )
+        .await;
+    assert_eq!(
+        owner_dock_unregistered.0,
+        StatusCode::OK,
+        "owner_full_device dock_fs_read outside project_index should succeed: {:?}",
+        owner_dock_unregistered.1
     );
 
     // 2. `chat_send_message` with snake_case `attachment_paths` (even when shadowed by empty `attachments: []`)

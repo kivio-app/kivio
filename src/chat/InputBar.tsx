@@ -3,7 +3,8 @@ import { ErrorNotice } from '../components/AppNotice'
 import { PendingSendNotice } from './PendingSendNotice'
 import { hasTrackedSend } from './pendingSends'
 import { cloneElement, isValidElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { open } from '../api/environmentDialog'
+import { open, openLocalFilesForTransfer } from '../api/environmentDialog'
+import { isDesktopViewingRemote, uploadLocalPathsToActiveHost } from './remoteFileTransfer'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { ArrowUp, Check, ChevronDown, Layers, MessageSquarePlus, MessageSquareText, Square, Terminal, TextQuote, WandSparkles, X } from 'lucide-react'
@@ -671,6 +672,9 @@ export const InputBar = memo(function InputBar({
 
   const pendingFromPaths = useCallback(async (paths: string[]) => {
     if (paths.length === 0) return []
+    if (isDesktopViewingRemote()) {
+      return uploadLocalPathsToActiveHost(paths)
+    }
     try {
       const inspected = await api.chatInspectAttachmentPaths(paths)
       const next = inspected
@@ -1094,7 +1098,8 @@ export const InputBar = memo(function InputBar({
     setSuggestionsOpen(false)
     setScopedAttachmentError('', scope)
     try {
-      const selected = await open({
+      const picker = isDesktopViewingRemote() ? openLocalFilesForTransfer : open
+      const selected = await picker({
         multiple: true,
         directory: false,
       })
@@ -1924,6 +1929,13 @@ export const InputBar = memo(function InputBar({
         const scope = beginComposerAttachmentOperation(draftScopeRef.current.key)
         void pendingFromPaths(event.payload.paths)
           .then((attachments) => addAttachments(attachments, scope))
+          .catch((err) => {
+            console.error('Failed to add dropped chat attachment:', err)
+            setScopedAttachmentError(
+              typeof err === 'string' ? err : err instanceof Error ? err.message : t.chatAttachmentAddFailed,
+              scope,
+            )
+          })
           .finally(() => { scope.release() })
       }
     }).then((handler) => {
@@ -1941,7 +1953,7 @@ export const InputBar = memo(function InputBar({
       setDragActive(false)
       unlisten?.()
     }
-  }, [addAttachments, composerLocked, pendingFromPaths])
+  }, [addAttachments, composerLocked, pendingFromPaths, setScopedAttachmentError, t.chatAttachmentAddFailed])
 
   const canSend = (Boolean(input.trim()) || attachments.length > 0 || quotes.length > 0)
     && !suggestionsOpen

@@ -9,6 +9,7 @@ import { useT } from '../../components/i18n'
 import type { ParsedInlineFileRef } from '../composer/slashCommands'
 import { dockApi } from '../dock/api'
 import { useFileLocationMenu } from '../useFileLocationMenu'
+import { isViewingRemoteEnvironment } from '../remoteFileTransfer'
 import { FilePreview } from './SourcePreview'
 import { AnswerFilePaths, canPreviewFile, isBareFile, openLocalTarget, withAnswerPath, type LocalTarget } from './localLink'
 
@@ -81,7 +82,7 @@ export function LocalFileLink({ target, href, conversationId, variant, children 
     return select(file.path)
   }
   const { onContextMenu, menu } = useFileLocationMenu(
-    !file.folder && (conversationId || /^(?:[a-z]:[\\/]|\/)/i.test(file.path)) ? () => activate(true) : undefined,
+    !isViewingRemoteEnvironment() && !file.folder && (conversationId || /^(?:[a-z]:[\\/]|\/)/i.test(file.path)) ? () => activate(true) : undefined,
   )
   const onClick = () => { void activate() }
   return (

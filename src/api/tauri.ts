@@ -1,7 +1,7 @@
 // Tauri 前端与 Rust 后端的桥接模块
 // 所有 invoke 调用和事件监听都集中在这里，作为前后端的统一接口层
 
-import { convertFileSrc, invokeEntity, invokeLocalHost, listen } from './environmentIpc'
+import { convertFileSrc, invokeEntity, invokeLocalHost, listen, pinnedEntityInvokeFor } from './environmentIpc'
 import { Channel } from '@tauri-apps/api/core'
 import { getIdentifier, getVersion } from '@tauri-apps/api/app'
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
@@ -2150,8 +2150,8 @@ export const api = {
   openHtmlPreview: (html: string) => invokeEntity<void>('open_html_preview', { html }),
   /** 用系统默认程序打开工具生成的文件。 */
   openGeneratedArtifact: (path: string) => invokeEntity<void>('chat_open_generated_artifact', { path }),
-  /** 没有本地路径的旧产物：后端写成临时文件再交给默认程序。 */
-  openDataUrlFile: (name: string, dataUrl: string) => invokeEntity<void>('open_data_url_file', { name, dataUrl }),
+  /** 没有本地路径的旧产物或远端下载文件：本机写成临时文件再交给默认程序。 */
+  openDataUrlFile: (name: string, dataUrl: string) => invokeLocalHost<void>('open_data_url_file', { name, dataUrl }),
   openHtmlRender: (conversationId: string, attachmentId: string, themeCss: string) =>
     invokeEntity<void>('open_html_render', { conversationId, attachmentId, themeCss }),
 
@@ -2745,9 +2745,19 @@ export const api = {
       'chat_inspect_attachment_paths',
       { paths },
     ),
+  /** 从当前操作的本机磁盘读取文件为 data URL（供跨设备上传到远端宿主使用）。 */
+  chatReadLocalAttachment: (path: string) =>
+    pinnedEntityInvokeFor({ environmentId: '', primaryLocal: true, revision: 0 })<{
+      success: boolean
+      data?: string
+      error?: string
+    }>('chat_read_attachment', {
+      conversationId: null,
+      path,
+    }),
   chatReadClipboardFiles: () =>
-    invokeEntity<ChatClipboardFilesResult>('chat_read_clipboard_files'),
-  chatReadClipboard: () => invokeEntity<ChatClipboardContent>('chat_read_clipboard'),
+    invokeLocalHost<ChatClipboardFilesResult>('chat_read_clipboard_files'),
+  chatReadClipboard: () => invokeLocalHost<ChatClipboardContent>('chat_read_clipboard'),
   chatWriteClipboardText: (text: string) => invokeEntity<void>('chat_write_clipboard_text', { text }),
   // permissionMode 只有计划批准卡会传（三选一里用户选的那一档），决定批准后把 CLI 切到
   // 哪个权限模式。普通审批传 null。

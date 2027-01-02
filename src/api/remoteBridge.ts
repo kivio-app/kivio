@@ -483,7 +483,7 @@ function previewUrl(path: string) {
   return `${API}/preview?path=${encodeURIComponent(path)}`
 }
 
-const MAX_BROWSER_UPLOAD_BYTES = 10 * 1024 * 1024
+const MAX_BROWSER_UPLOAD_BYTES = 25 * 1024 * 1024
 const IMAGE_COMPRESS_THRESHOLD_BYTES = 1.5 * 1024 * 1024
 const IMAGE_COMPRESS_MAX_DIM = 2048
 const PASTED_IMAGE_MIME_TYPES = new Set([
@@ -1059,13 +1059,13 @@ export function installRemoteTauriBridge({
       for (const file of files) {
         const isPastedImage = isSupportedPastedImageMime(file.type)
         if (file.size > MAX_BROWSER_UPLOAD_BYTES && !isPastedImage) {
-          throw new Error(`文件过大（上限 10 MB）：${file.name}`)
+          throw new Error(`文件过大（上限 25 MB）：${file.name}`)
         }
         const prepared = isPastedImage
           ? await maybeCompressImage(file)
           : { blob: file, name: file.name, mimeType: file.type || 'application/octet-stream' }
         if (prepared.blob.size > MAX_BROWSER_UPLOAD_BYTES) {
-          throw new Error(`文件过大（上限 10 MB）：${file.name}`)
+          throw new Error(`文件过大（上限 25 MB）：${file.name}`)
         }
         const dataBase64 = await fileToBase64(prepared.blob)
         requireCurrentView(target)
@@ -1139,6 +1139,29 @@ export function installRemoteTauriBridge({
         if (typeof args.text === 'string') {
           await copyToClipboard(args.text)
         }
+        return null
+      }
+      case 'open_data_url_file': {
+        if (typeof args.dataUrl !== 'string') throw new Error('Invalid data URL')
+        const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : 'file'
+        const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(args.dataUrl.trim())
+        if (!match) throw new Error('Unsupported data URL')
+        const mimeType = match[1].trim().toLowerCase()
+        const binary = atob(match[2].trim())
+        const bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+        const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }))
+        if (mimeType === 'application/pdf' || mimeType.startsWith('text/') || mimeType.startsWith('image/')) {
+          window.open(url, '_blank', 'noopener,noreferrer')
+        } else {
+          const anchor = document.createElement('a')
+          anchor.href = url
+          anchor.download = name
+          document.body.appendChild(anchor)
+          anchor.click()
+          anchor.remove()
+        }
+        setTimeout(() => URL.revokeObjectURL(url), 60_000)
         return null
       }
       case 'open_external': {

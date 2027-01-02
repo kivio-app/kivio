@@ -1,4 +1,5 @@
 import { invokeEntity as invoke } from '../api/environmentIpc'
+import { isViewingRemoteEnvironment, openRemoteFileOnViewer } from './remoteFileTransfer'
 import type { Attachment, PendingAttachment } from './types'
 import { isTauriRuntime } from './utils'
 
@@ -107,6 +108,14 @@ export async function openAttachment(
   conversationId?: string | null,
 ): Promise<void> {
   if (!isTauriRuntime()) return
+  if (isViewingRemoteEnvironment()) {
+    await openRemoteFileOnViewer({
+      path: attachment.path,
+      name: attachment.name,
+      conversationId,
+    })
+    return
+  }
   await invoke('chat_open_attachment', {
     conversationId: conversationId ?? null,
     path: attachment.path,

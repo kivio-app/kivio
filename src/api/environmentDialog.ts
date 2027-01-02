@@ -11,8 +11,30 @@ export const open: typeof dialog.open = async options => {
   return view === environmentView() ? result : null
 }
 
+/**
+ * Picks files from the local desktop machine so the caller can read and upload
+ * their bytes to the currently viewed remote environment.
+ */
+export async function openLocalFilesForTransfer<T extends dialog.OpenDialogOptions>(
+  options?: T,
+): Promise<dialog.OpenDialogReturn<T>> {
+  const view = environmentView()
+  const result = await dialog.open({ ...options, directory: false } as T)
+  return (view === environmentView() ? result : null) as dialog.OpenDialogReturn<T>
+}
+
 export const save: typeof dialog.save = async options => {
   if (!canUseHostDialogs()) return null
+  const view = environmentView()
+  const result = await dialog.save(options)
+  return view === environmentView() ? result : null
+}
+
+/**
+ * Picks a destination path on the local desktop machine for saving downloaded
+ * files/images (works even while viewing a remote environment).
+ */
+export const saveLocalFileForDownload: typeof dialog.save = async options => {
   const view = environmentView()
   const result = await dialog.save(options)
   return view === environmentView() ? result : null

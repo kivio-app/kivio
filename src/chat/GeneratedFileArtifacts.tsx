@@ -4,15 +4,20 @@ import { api } from '../api/tauri'
 import { artifactDataUrl, isFileArtifact } from './artifacts'
 import { FileChip } from './fileChip'
 import { fileLocationAction } from './fileLocation'
+import { isViewingRemoteEnvironment, openRemoteFileOnViewer } from './remoteFileTransfer'
 import type { ChatToolArtifact } from './types'
 
 function artifactPath(artifact: ChatToolArtifact): string {
   return artifact.path ?? artifact.filePath ?? artifact.localPath ?? ''
 }
 
-async function openGeneratedArtifact(artifact: ChatToolArtifact) {
+async function openGeneratedArtifact(artifact: ChatToolArtifact, conversationId?: string | null) {
   const path = artifactPath(artifact)
   if (path) {
+    if (isViewingRemoteEnvironment()) {
+      await openRemoteFileOnViewer({ path, name: artifact.name, conversationId })
+      return
+    }
     await api.openGeneratedArtifact(path)
     return
   }
@@ -38,7 +43,7 @@ export function ArtifactFileChip({
   return <span className="not-prose" data-artifact-id={artifact.id ?? undefined}>
     <FileChip variant={variant} name={artifact.name} path={artifactPath(artifact)} onRevealLocation={fileLocationAction(artifactPath(artifact), conversationId)} ariaLabel={`${t.chatMsgOpenFile} ${artifact.name}`} onClick={() => {
       setError(false)
-      void openGeneratedArtifact(artifact).catch(() => setError(true))
+      void openGeneratedArtifact(artifact, conversationId).catch(() => setError(true))
     }} />
     {error && <span role="status" className="ml-1 text-xs text-neutral-500">{t.chatMsgFileOpenFailed}</span>}
   </span>
