@@ -103,6 +103,7 @@ const KNOWN_SERVER_NAMES: Record<string, string> = {
   bocha: 'Bocha',
   serper: 'Serper',
   tinyfish: 'TinyFish',
+  searchapi: 'SearchApi',
   searxng: 'SearXNG',
   sofya: 'Sofya',
   specstream: 'SpecStream',

@@ -42,6 +42,7 @@ export const BRAND_TOKEN_MAP: Record<string, ToolBrandId> = {
   serper: 'serper',
   tinyfish: 'tinyfish',
   tinyfishmcp: 'tinyfish',
+  searchapi: 'searchapi',
   searxng: 'searxng',
   sofya: 'sofya',
   specstream: 'specstream',
