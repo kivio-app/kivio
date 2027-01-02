@@ -16,14 +16,8 @@ import {
   Play,
   RotateCcw,
 } from 'lucide-react'
-import { FileIcon } from '../components/FileIcon'
 import { InlineCommand } from './composer/InlineCommand'
-import { isSourceCodeFile } from '../components/fileIconVisual'
-import {
-  findComposerFileMentions,
-  findInlineCommandOrSkillTokens,
-  type ParsedInlineFileRef,
-} from './composer/slashCommands'
+import { findComposerFileMentions, findInlineCommandOrSkillTokens } from './composer/slashCommands'
 import { Button, IconButton } from '../components/Button'
 import { useLang, useT, type I18n } from '../components/i18n'
 import { notifyError } from '../components/appNoticeStore'
@@ -104,7 +98,8 @@ import { ToolCallErrorBoundary } from './ToolCallErrorBoundary'
 import type { AgentPlanState, ChatMessage, ChatMessageSegment, ChatToolArtifact, ModelRef, ToolCallRecord } from './types'
 import { ExternalSubagentRuntimeContext, normalizeStoppedExternalSubagent } from './subagents/externalSubagentMember'
 import { asyncReplyDisplayText } from './asyncQuestionReply'
-import { FilePreview } from './markdown/SourcePreview'
+import { InlineFileEntity } from './markdown/LocalFileLink'
+import { AnswerFilePaths } from './markdown/localLink'
 import { CitationList } from './markdown/CitationList'
 import { answerSources } from './markdown/sourceRows'
 import { buildCitationMap, citationMapsEqual, type CitationKey, type CitationView } from './citations'
@@ -1681,10 +1676,12 @@ function TimelineSegments({
   return (
     <section aria-label={t.chatMsgAnswerTimeline} className="space-y-1.5">
       {showWorkHeader && renderWorkGroup(leadingGroup?.segments ?? [], `work-${ownerMessageId}`, true)}
-      <WorkTimelineWindow rows={rows} canDefer={row => deferredKeys.has(String(row.key))} rowHeight={96} />
-      {sources && sources.rows.length > 0 && (
-        <CitationList key={ownerMessageId} sources={sources.rows} conversationId={conversationId} />
-      )}
+      <AnswerFilePaths.Provider value={sources?.filePaths}>
+        <WorkTimelineWindow rows={rows} canDefer={row => deferredKeys.has(String(row.key))} rowHeight={96} />
+        {sources && sources.rows.length > 0 && (
+          <CitationList key={ownerMessageId} sources={sources.rows} conversationId={conversationId} />
+        )}
+      </AnswerFilePaths.Provider>
       {showFallbackFiles && <section aria-label={t.chatMsgDeliveredFiles} className="not-prose text-xs text-neutral-500">
         <span>{t.chatMsgFiles}</span>
         <GeneratedFileArtifacts artifacts={fallbackIds.flatMap(id => {
@@ -2012,23 +2009,6 @@ export function BotSystemTurnCard({
   )
 }
 
-const USER_INLINE_BROWSER_SUFFIX = /\.(?:html?|xhtml)$/i
-const USER_INLINE_TEXT_SUFFIX = /\.(?:md|markdown|mdx|rst|txt|log|tex|bib|jsonc?|jsonl|ya?ml|toml|ini|cfg|conf|env|properties|xml|csv|tsv|lock|diff|patch|gitignore|gitattributes|editorconfig|cs|fs|dart|lua|pl|r|scala|gradle|clj|exs?|erl|hs|ml|mm?|s|asm|zig|proto|graphql|sass|styl|sol|tf|cmake|ipynb|fish|psm1|cmd|astro)$/i
-const USER_INLINE_EXTENSIONLESS = new Set(['makefile', 'dockerfile', 'license', 'readme', 'changelog', 'procfile', 'gemfile', 'rakefile', 'justfile'])
-
-function openUserInlineFile(
-  file: ParsedInlineFileRef,
-  conversationId: string | null | undefined,
-  openLinkFailedPrefix: string,
-) {
-  const lower = file.name.toLowerCase()
-  const preview = !file.folder
-    && (file.line !== undefined || !USER_INLINE_BROWSER_SUFFIX.test(file.name))
-    && (USER_INLINE_EXTENSIONLESS.has(lower) || isSourceCodeFile(file.name) || USER_INLINE_TEXT_SUFFIX.test(file.name))
-  if (preview && requestDockPreview(file.path, { line: file.line, conversationId })) return
-  void api.openLocalFile(file.path, conversationId).catch((err) => notifyError(openLinkFailedPrefix + String(err)))
-}
-
 function renderUserTextEntities(
   part: string,
   bots: ReturnType<typeof useBotsSnapshot>['bots'],
@@ -2037,7 +2017,6 @@ function renderUserTextEntities(
   excludeBotId: string | null | undefined,
   openConversation: ((conversationId: string, messageId?: string) => void) | undefined,
   conversationId: string | null | undefined,
-  openLinkFailedPrefix: string,
 ): ReactNode {
   type Span = { start: number; end: number; node: ReactNode }
   const spans: Span[] = []
@@ -2152,21 +2131,7 @@ function renderUserTextEntities(
     spans.push({
       start: match.start,
       end: match.end,
-      node: (
-        <FilePreview key={`file-${idx}-${match.start}`} file={match.file}>
-          <button
-            type="button"
-            className="chat-inline-entity"
-            data-entity-kind="file"
-            data-file-mention={match.file.path}
-            onClick={() => openUserInlineFile(match.file, conversationId, openLinkFailedPrefix)}
-          >
-            <FileIcon name={match.file.name} folder={match.file.folder} size="1em" className="inline-block" />
-            {'\u2060'}
-            <span>{match.file.displayName}</span>
-          </button>
-        </FilePreview>
-      ),
+      node: <InlineFileEntity key={`file-${idx}-${match.start}`} file={match.file} conversationId={conversationId} />,
     })
   }
 
@@ -2276,7 +2241,6 @@ function UserMessageTextWithMentions({
   conversationId?: string | null
   externalAgentId?: string | null
 }) {
-  const t = useT()
   const { bots } = useBotsSnapshot()
   const scopeKey = composerPluginScopeKey(Boolean(externalAgentId), externalAgentId, conversationId)
   const plugins = useComposerPlugins({
@@ -2303,7 +2267,6 @@ function UserMessageTextWithMentions({
         currentBotId,
         openDelegatedConversation,
         conversationId,
-        t.chatMsgOpenLinkFailed,
       )}
     />
   )
@@ -2318,7 +2281,6 @@ function UserMessageText({
   conversationId?: string | null
   externalAgentId?: string | null
 }) {
-  const t = useT()
   const displayText = asyncReplyDisplayText(text) ?? stripScheduledUserEnvelope(text) ?? text
   if (displayText.includes('@')) {
     return (
@@ -2347,7 +2309,6 @@ function UserMessageText({
           null,
           undefined,
           conversationId,
-          t.chatMsgOpenLinkFailed,
         )
         : part)}
     />

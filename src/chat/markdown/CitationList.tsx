@@ -5,8 +5,7 @@ import { ChatDisclosureBody } from '../ChatDisclosureBody'
 import { SiteIcon } from '../linkSiteIcon'
 import { CitationSource } from './CitationChip'
 import { isWebCitation } from './citationModel'
-import { openLocalTarget } from './localLink'
-import { FilePreview } from './SourcePreview'
+import { LocalFileLink } from './LocalFileLink'
 import { sourceDate, sourceText } from './sourcePresentation'
 import type { SourceRow } from './sourceRows'
 
@@ -63,12 +62,9 @@ function SourceItem({ row, number, conversationId }: {
     </>
   )
   return row.kind === 'citation' ? <CitationSource hit={row.hit}>{content}</CitationSource> : (
-    <FilePreview file={row.target}>
-      <button type="button" className="kv-citation-row"
-        onClick={() => openLocalTarget(row.target, row.href, conversationId, t.chatMsgOpenLinkFailed)}>
-        {content}
-      </button>
-    </FilePreview>
+    <LocalFileLink variant="source" target={row.target} href={row.href} conversationId={conversationId}>
+      {content}
+    </LocalFileLink>
   )
 }
 

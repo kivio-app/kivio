@@ -1,3 +1,4 @@
+import { createContext } from 'react'
 import { api } from '../../api/tauri'
 import { notifyError } from '../../components/appNoticeStore'
 import { isSourceCodeFile } from '../../components/fileIconVisual'
@@ -62,11 +63,13 @@ export function localLinkTarget(href: string, options?: { rawPath?: boolean }) {
   const name = trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1)
   const extensionless = EXTENSIONLESS_FILES.has(name.toLowerCase())
   const looksLikeFile = /\.[^.]+$/.test(name) || extensionless
-  // HTML 页面默认交给系统浏览器打开；只有显式带行号（如 index.html:42 / #L42）时才在右侧栏查看源码。
-  const preview = !folder
-    && (line !== undefined || !BROWSER_DOCUMENT_SUFFIX.test(name))
-    && (extensionless || isSourceCodeFile(name) || TEXT_FILE_SUFFIX.test(name))
-  return { path, name, folder: folder || !looksLikeFile, preview, line }
+  return { path, name, folder: folder || !looksLikeFile, preview: !folder && canPreviewFile(name, line), line }
+}
+
+// HTML defaults to the system browser unless the link explicitly requests a source line.
+export function canPreviewFile(name: string, line?: number) {
+  return (line !== undefined || !BROWSER_DOCUMENT_SUFFIX.test(name))
+    && (EXTENSIONLESS_FILES.has(name.toLowerCase()) || isSourceCodeFile(name) || TEXT_FILE_SUFFIX.test(name))
 }
 
 export const BROWSER_DOCUMENT_SUFFIX = /\.(?:html?|xhtml)$/i
@@ -87,6 +90,19 @@ export function decodeKivioInternalUrl(value: string): string {
 }
 
 export type LocalTarget = NonNullable<ReturnType<typeof localLinkTarget>>
+
+export type FilePaths = ReadonlyMap<string, readonly string[]>
+export const AnswerFilePaths = createContext<FilePaths | undefined>(undefined)
+
+// Only bare names lack a location. Even "./name" is an explicit path.
+export function isBareFile(target: LocalTarget) {
+  return !target.folder && target.path === target.name && !/[/\\:]/.test(target.path)
+}
+
+export function withAnswerPath(target: LocalTarget, paths?: FilePaths) {
+  const matches = isBareFile(target) && paths?.get(target.name)
+  return matches && matches.length === 1 ? { ...target, path: matches[0] } : target
+}
 
 export function openLocalTarget(
   localTarget: LocalTarget,

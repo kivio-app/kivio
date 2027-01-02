@@ -2591,6 +2591,8 @@ export const en = {
   chatMsgRevealLocationFailed: 'Could not open the location. Check that the file still exists.',
   chatMsgHtmlPreview: 'HTML preview',
   chatMsgOpenLinkFailed: 'Failed to open link: ',
+  chatMsgChooseFile: 'Choose a file',
+  chatMsgFileSearchIncomplete: 'Only some results are shown. Check the file path before opening.',
   chatMsgFullscreen: 'View fullscreen',
   chatMcpAppReload: 'Reload',
   chatMsgViewSource: 'View source',

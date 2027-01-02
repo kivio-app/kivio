@@ -15,21 +15,15 @@ import remarkBreaks from 'remark-breaks'
 import { markdownMathPlugin, MARKDOWN_MATH_TAG, preloadMarkdownMathWhenIdle } from './markdown/markdownMathPlugin'
 import { MarkdownMath } from './markdown/MarkdownMath'
 import { remarkLiteralUnderscore, stripAsciiControlChars } from './markdown/markdownUtils'
-import {
-  BROWSER_DOCUMENT_SUFFIX, TEXT_FILE_SUFFIX, EXTENSIONLESS_FILES, decodeKivioInternalUrl,
-  localLinkTarget, openLocalTarget, safeDecodeURIComponent,
-} from './markdown/localLink'
+import { decodeKivioInternalUrl, localLinkTarget, safeDecodeURIComponent } from './markdown/localLink'
 import { MarkdownErrorBoundary } from './markdown/MarkdownErrorBoundary'
 import type { ChatToolArtifact } from './types'
 import { artifactDataUrl, isImageArtifact } from './artifacts'
 import { artifactReferenceId } from './artifactReferences'
 import { artifactId } from './artifactPresentation'
 import { ArtifactFileChip } from './GeneratedFileArtifacts'
-import { FilePreview } from './markdown/SourcePreview'
+import { InlineFileEntity, LocalFileLink } from './markdown/LocalFileLink'
 import { FileKindIcon } from './fileChip'
-import { useFileLocationMenu } from './useFileLocationMenu'
-import { FileIcon } from '../components/FileIcon'
-import { isSourceCodeFile } from '../components/fileIconVisual'
 import { BotAvatar } from './bots/BotAvatar'
 import { isVeryLightHex } from './bots/botAvatarUtils'
 import { normalizeBotMentionsForMarkdown, resolveBotByRef, resolveBotInkColor, useBotsSnapshot } from './bots/botsStore'
@@ -47,9 +41,8 @@ import {
 } from './composer/composerConversationMentions'
 import { PluginEntityIcon } from './PluginEntityIcon'
 import { OpenDelegatedConversation } from './subagents/delegation'
-import { parseInlineCommandOrSkill, parseInlineFileReference, type ParsedInlineFileRef } from './composer/slashCommands'
+import { parseInlineCommandOrSkill, parseInlineFileReference } from './composer/slashCommands'
 import type { BotSummary } from '../api/botContracts'
-import { requestDockPreview } from './dock/dockPreview'
 import { SiteIcon } from './linkSiteIcon'
 import { loadArtifactDataUrl, loadAttachmentDataUrl, loadWorkspaceImagePreview } from './attachmentPreview'
 import { openChatImageViewer } from './imageViewer'
@@ -1394,61 +1387,33 @@ function LinkAnchor({
   const isHashOnly = cleanedHref.startsWith('#')
   const localTarget = !isWeb && !isSystemScheme && !isHashOnly && cleanedHref ? localLinkTarget(rawDecodedHref) : null
   // 本地文件链接绝不写入原生可导航 `href`，防止中键/拖拽/远端右键绕过 onClick 导航或执行脚本。
-  const safeHref = isWeb || isSystemScheme || isHashOnly ? cleanedHref : undefined
-  const { onContextMenu, menu } = useFileLocationMenu(
-    localTarget && !localTarget.folder && (conversationId || /^(?:[a-z]:[\\/]|\/)/i.test(localTarget.path))
-      ? () => api.revealLocalFile(localTarget.path, conversationId)
-      : undefined,
-  )
-  const activateLocalTarget = () => {
-    if (!localTarget) return
-    openLocalTarget(localTarget, cleanedHref, conversationId, t.chatMsgOpenLinkFailed)
+  if (localTarget) {
+    return (
+      <LocalFileLink variant="link" target={localTarget} href={cleanedHref} conversationId={conversationId}>
+        <FileKindIcon name={localTarget.name} folder={localTarget.folder} />
+        <LocalLinkContext.Provider value="local">{children}</LocalLinkContext.Provider>
+      </LocalFileLink>
+    )
   }
-  const link = (
+  const safeHref = isWeb || isSystemScheme || isHashOnly ? cleanedHref : undefined
+  return (
     <a
-      // 不能加 target="_blank"：WRY 的 new-window 处理在 WKWebView 委托层，
-      // JS preventDefault 拦不住，会和下面的 openExternal 各开一个网页（双开）。
+      // Avoid target="_blank": WKWebView can launch the system browser twice.
       href={safeHref || undefined}
-      role={localTarget ? 'link' : undefined}
-      tabIndex={localTarget ? 0 : undefined}
       rel={safeHref ? 'noopener noreferrer' : undefined}
-      onContextMenu={onContextMenu}
-      // Tailwind preflight 会抹掉 <a> 的颜色和下划线，不加样式链接与正文无法区分。
-      className={localTarget
-        ? 'cursor-pointer font-medium text-[var(--accent)] no-underline hover:underline hover:decoration-1 hover:underline-offset-[3px]'
-        : safeHref
-          ? 'cursor-pointer text-[var(--accent)] underline decoration-[color-mix(in_srgb,var(--accent)_35%,transparent)] decoration-1 underline-offset-[3px] transition-colors hover:decoration-[var(--accent)]'
-          : 'cursor-default text-inherit no-underline'}
-      onKeyDown={localTarget ? (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          activateLocalTarget()
-        }
-      } : undefined}
+      className={safeHref
+        ? 'cursor-pointer text-[var(--accent)] underline decoration-[color-mix(in_srgb,var(--accent)_35%,transparent)] decoration-1 underline-offset-[3px] transition-colors hover:decoration-[var(--accent)]'
+        : 'cursor-default text-inherit no-underline'}
       onClick={(event) => {
-        // 除了系统 scheme 和页内锚点，**一律**掐掉默认导航。<a> 的默认行为会把 Tauri
-        // webview 自己导航走，整个聊天 UI（含未落盘的会话状态）随之消失——实测点一条 CLI
-        // 生成的本地文件链接，窗口直接白掉。此前这里只挡 http(s)，本地文件链接（绝对路径 /
-        // 相对路径）走的正是「放行默认导航」那条路。
         if (isSystemScheme || isHashOnly) return
         event.preventDefault()
-        if (isWeb) {
-          void api.openExternal(cleanedHref).catch((err) => notifyError(t.chatMsgOpenLinkFailed + String(err)))
-          return
-        }
-        activateLocalTarget()
+        if (isWeb) void api.openExternal(cleanedHref).catch((err) => notifyError(t.chatMsgOpenLinkFailed + String(err)))
       }}
     >
       {isWeb && <SiteIcon url={cleanedHref} />}
-      {localTarget && <FileKindIcon name={localTarget.name} folder={localTarget.folder} />}
-      {localTarget
-        ? <LocalLinkContext.Provider value="local">{children}</LocalLinkContext.Provider>
-        : safeHref
-          ? <LocalLinkContext.Provider value="external">{children}</LocalLinkContext.Provider>
-          : children}
+      {safeHref ? <LocalLinkContext.Provider value="external">{children}</LocalLinkContext.Provider> : children}
     </a>
   )
-  return localTarget ? <><FilePreview file={localTarget}>{link}</FilePreview>{menu}</> : link
 }
 
 function artifactPathKey(name: string): string {
@@ -1621,19 +1586,6 @@ function MarkdownArtifactReference({ url, label, image }: { url: string; label: 
 
 const PlainInlineCode = markdownComponents.code as React.ComponentType<AstElementProps<'code'>>
 
-function openMarkdownInlineFile(
-  file: ParsedInlineFileRef,
-  conversationId: string | null | undefined,
-  openLinkFailedPrefix: string,
-) {
-  const lower = file.name.toLowerCase()
-  const preview = !file.folder
-    && (file.line !== undefined || !BROWSER_DOCUMENT_SUFFIX.test(file.name))
-    && (EXTENSIONLESS_FILES.has(lower) || isSourceCodeFile(file.name) || TEXT_FILE_SUFFIX.test(file.name))
-  if (preview && requestDockPreview(file.path, { line: file.line, conversationId })) return
-  void api.openLocalFile(file.path, conversationId).catch((err) => notifyError(openLinkFailedPrefix + String(err)))
-}
-
 function InlineBotEntity({ bot }: { bot: BotSummary }) {
   const openConversation = useContext(OpenDelegatedConversation)
   const ink = resolveBotInkColor(bot.color, bot.avatar.kind === 'mascot' ? bot.avatar.id : null)
@@ -1666,34 +1618,6 @@ function InlineBotEntity({ bot }: { bot: BotSummary }) {
     <span className="chat-inline-entity" data-entity-kind="bot" data-bot-mention={bot.id} style={style} title={title}>
       {inner}
     </span>
-  )
-}
-
-function InlineFileEntity({ file, conversationId }: { file: ParsedInlineFileRef; conversationId?: string | null }) {
-  const t = useT()
-  const { onContextMenu, menu } = useFileLocationMenu(
-    !file.folder && (conversationId || /^(?:[a-z]:[\\/]|\/)/i.test(file.path))
-      ? () => api.revealLocalFile(file.path, conversationId)
-      : undefined,
-  )
-  return (
-    <>
-      <FilePreview file={file}>
-        <button
-          type="button"
-          className="chat-inline-entity"
-          data-entity-kind="file"
-          data-file-mention={file.path}
-          onContextMenu={onContextMenu}
-          onClick={() => openMarkdownInlineFile(file, conversationId, t.chatMsgOpenLinkFailed)}
-        >
-          <FileIcon name={file.name} folder={file.folder} size="1em" className="inline-block" />
-          {'\u2060'}
-          <span>{file.displayName}</span>
-        </button>
-      </FilePreview>
-      {menu}
-    </>
   )
 }
 

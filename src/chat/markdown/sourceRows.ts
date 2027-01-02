@@ -7,7 +7,7 @@ import { canonicalToolName, toolCallPathList, type TimelineGroupItem } from '../
 import { normalizeToolCallStatus } from '../toolStatus'
 import type { ToolCallRecord } from '../types'
 import { citationKey, hostOf, isWebCitation, remarkCitations, type CitationKey, type CitationView, type WebCitationRef } from './citationModel'
-import { decodeKivioInternalUrl, localLinkTarget, type LocalTarget } from './localLink'
+import { decodeKivioInternalUrl, localLinkTarget, withAnswerPath, type LocalTarget } from './localLink'
 
 export type SourceInput = {
   citations?: ReadonlyMap<CitationKey, CitationView>
@@ -21,6 +21,7 @@ type FileRow = { kind: 'file'; key: string; target: LocalTarget; href: string; r
 export type SourceRow = DocumentRow | FileRow
 const parser = unified().use(remarkParse)
 const fileReads = new Set(['read', 'read_file', 'view_file', 'read_text_file', 'read_many_files', 'read_multiple_files'])
+const fileWrites = new Set(['write', 'write_file', 'write_to_file', 'edit', 'edit_file'])
 
 function webKey(url: string) {
   if (!/^https?:\/\//i.test(url)) return null
@@ -145,14 +146,33 @@ function sourceFooterOffset(tree: Root, citations: SourceInput['citations'], use
 // A successful read is evidence of access. A link alone is only a reference.
 export function answerSources({ citations, items, text, toolCalls }: SourceInput) {
   const files = new Map<string, FileRow>()
+  // Build the name index once for this reply. Writes can resolve a mention,
+  // but only reads contribute a source on their own.
+  const filePaths = new Map<string, string[]>()
+  const reads: string[] = []
+  for (const call of toolCalls) {
+    if (call.sensitive || normalizeToolCallStatus(call.status) !== 'completed') continue
+    const name = canonicalToolName(call)
+    const read = fileReads.has(name)
+    if (!read && !fileWrites.has(name)) continue
+    for (const path of toolCallPathList(call)) {
+      const target = localLinkTarget(path, { rawPath: true })
+      if (!target || target.folder || !target.name) continue
+      if (read) reads.push(path)
+      const matches = filePaths.get(target.name) ?? []
+      if (!matches.some(item => fileKey(item) === fileKey(target.path))) matches.push(target.path)
+      filePaths.set(target.name, matches)
+    }
+  }
   const links = new Map<string, WebCitationRef>()
   const used = new Set<CitationKey>()
   const collectMarkers = remarkCitations(undefined, key => used.add(key))()
   let targets: Map<number, string> | undefined
 
   function addFile(href: string, read: boolean, rawPath = false) {
-    const target = localLinkTarget(href, rawPath ? { rawPath: true } : undefined)
-    if (!target || target.folder || !target.name) return
+    const parsed = localLinkTarget(href, rawPath ? { rawPath: true } : undefined)
+    if (!parsed || parsed.folder || !parsed.name) return
+    const target = withAnswerPath(parsed, filePaths)
     const key = fileKey(target.path)
     const previous = files.get(key)
     if (previous) {
@@ -217,10 +237,7 @@ export function answerSources({ citations, items, text, toolCalls }: SourceInput
       else items.splice(index, 1)
     }
   }
-  for (const call of toolCalls) {
-    if (call.sensitive || normalizeToolCallStatus(call.status) !== 'completed' || !fileReads.has(canonicalToolName(call))) continue
-    for (const path of toolCallPathList(call)) addFile(path, true, true)
-  }
+  for (const path of reads) addFile(path, true, true)
 
   const indexed = new Map<string, DocumentRow>()
   const display = new Map<CitationKey, CitationView>()
@@ -244,7 +261,7 @@ export function answerSources({ citations, items, text, toolCalls }: SourceInput
   for (const [key, hit] of links) {
     if (!indexed.has(key)) indexed.set(key, { kind: 'citation', key, hit, numbers: [] })
   }
-  return { rows: [...indexed.values(), ...files.values()], citations: display, items, text }
+  return { rows: [...indexed.values(), ...files.values()], citations: display, items, text, filePaths }
 }
 
 export function sourceRows(input: SourceInput) {

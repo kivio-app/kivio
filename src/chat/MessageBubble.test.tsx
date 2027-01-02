@@ -6,11 +6,38 @@ import { api } from '../api/tauri'
 import { dismissNotice, getNotices } from '../components/appNoticeStore'
 import { LangContext, type Lang } from '../components/i18n'
 import { MessageBubble } from './MessageBubble'
+import { onDockPreviewRequest } from './dock/dockPreview'
 import type { ChatMessage } from './types'
 
 function openActivity(container: HTMLElement) {
   fireEvent.click(container.querySelector<HTMLButtonElement>('[data-tool-call-cluster] > button')!)
 }
+
+it('opens the same file from a code mention, Markdown link and source row', () => {
+  const text = '请看 `示例项目_说明.md:7` 和 [交接单](示例项目_说明.md#L7)'
+  const path = 'C:\\任务 甲\\资料\\示例项目_说明.md'
+  const preview = vi.fn(() => true)
+  const off = onDockPreviewRequest(preview)
+  try {
+    const { container } = render(<MessageBubble conversationId="conv" message={{
+      id: 'reply', role: 'assistant', timestamp: 1, content: text,
+      segments: [
+        { id: 't', kind: 'tool', phase: 'tool_loop', order: 1, tool_call_id: 'read' },
+        { id: 'a', kind: 'text', phase: 'plain', order: 2, text },
+      ],
+      tool_calls: [{ id: 'read', name: 'read_file', status: 'completed', arguments: JSON.stringify({ path }) }],
+    }} />)
+    fireEvent.click(container.querySelector('[data-file-mention]')!)
+    fireEvent.click(screen.getByRole('link', { name: /交接单/ }))
+    fireEvent.click(container.querySelector('.kv-citation-toggle')!)
+    expect(container.querySelectorAll('.kv-citation-row')).toHaveLength(1)
+    fireEvent.click(container.querySelector('.kv-citation-row')!)
+    expect(preview).toHaveBeenCalledTimes(3)
+    for (const call of preview.mock.calls) expect(call).toEqual([path, { conversationId: 'conv', line: 7 }])
+  } finally {
+    off()
+  }
+})
 
 describe('long user messages', () => {
   const userMessage = (content: string): ChatMessage => ({ id: 'long-user', role: 'user', timestamp: 1, content })

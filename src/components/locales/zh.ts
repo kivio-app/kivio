@@ -2584,6 +2584,8 @@ export const zh = {
   chatMsgRevealLocationFailed: '无法打开所在位置，请检查文件是否仍存在。',
   chatMsgHtmlPreview: 'HTML 预览',
   chatMsgOpenLinkFailed: '打开链接失败：',
+  chatMsgChooseFile: '选择文件',
+  chatMsgFileSearchIncomplete: '仅列出部分结果，请确认文件路径。',
   chatMsgFullscreen: '全屏查看',
   chatMcpAppReload: '重新加载',
   chatMsgViewSource: '查看源码',

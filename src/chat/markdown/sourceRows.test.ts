@@ -8,6 +8,18 @@ function tool(path: string, status: ToolCallRecord['status'] = 'completed', name
 }
 
 describe('answer sources', () => {
+  it('associates a filename with one completed operation without marking writes as reads', () => {
+    const rows = sourceRows({
+      text: '`示例项目_说明.md:7` [报告](summary.pdf) [指定路径](other/summary.pdf)',
+      toolCalls: [tool('资料/示例项目_说明.md'), tool('C:\\work dir\\summary.pdf', 'completed', 'write_file'),
+        tool('failed/summary.pdf', 'error'), { ...tool('private/summary.pdf'), sensitive: true }],
+    })
+    expect(rows).toMatchObject([
+      { kind: 'file', read: true, target: { path: '资料/示例项目_说明.md', line: 7 } },
+      { kind: 'file', read: false, target: { path: 'C:\\work dir\\summary.pdf' } },
+      { kind: 'file', read: false, target: { path: 'other/summary.pdf' } },
+    ])
+  })
   it('distinguishes files actually read from links and inline mentions, preserving line numbers', () => {
     const rows = sourceRows({
       text: '[指南](file:///C:/Mods/使用说明.txt#L9) 和 `meta.ini`、[整合包](<Docs/注意事项 (1).docx>)。',
