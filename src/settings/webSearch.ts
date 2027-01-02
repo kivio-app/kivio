@@ -67,6 +67,9 @@ export function isProviderConfigured(
       return (webSearch.specstreamApiKey ?? '').trim() !== ''
     case 'sofya':
       return (webSearch.sofyaApiKey ?? '').trim() !== ''
+    case 'webrouter':
+      // Keyless; runs through uvx, so it only needs uv installed.
+      return true
     default:
       return false
   }
@@ -129,6 +132,7 @@ export function webSearchKeyField(
     case 'exa_mcp':
     case 'tinyfish_mcp':
     case 'searxng':
+    case 'webrouter':
       return null
   }
 }

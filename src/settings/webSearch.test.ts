@@ -54,6 +54,10 @@ describe('isWebSearchConfigured', () => {
     }))).toBe(true)
     expect(isWebSearchConfigured(config({ provider: 'searxng' }))).toBe(false)
   })
+
+  it('treats WebRouter as configured without a key', () => {
+    expect(isWebSearchConfigured(config({ provider: 'webrouter' }))).toBe(true)
+  })
 })
 
 describe('webSearchKeyField', () => {
@@ -61,6 +65,7 @@ describe('webSearchKeyField', () => {
     expect(webSearchKeyField('exa_mcp')).toBeNull()
     expect(webSearchKeyField('tinyfish_mcp')).toBeNull()
     expect(webSearchKeyField('searxng')).toBeNull()
+    expect(webSearchKeyField('webrouter')).toBeNull()
     expect(webSearchKeyField('bocha')).toBe('bochaApiKey')
     expect(webSearchKeyField('tinyfish')).toBe('tinyfishApiKey')
     expect(webSearchKeyField('deepseek')).toBe('deepseekApiKey')

@@ -1301,6 +1301,7 @@ export type WebSearchProviderId =
   | 'keenable'
   | 'specstream'
   | 'sofya'
+  | 'webrouter'
 
 export type WebSearchMcpAuth = NonNullable<ChatMcpServer['auth']>
 

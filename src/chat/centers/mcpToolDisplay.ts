@@ -107,6 +107,7 @@ const KNOWN_SERVER_NAMES: Record<string, string> = {
   sofya: 'Sofya',
   specstream: 'SpecStream',
   keenable: 'Keenable',
+  webrouter: 'WebRouter',
 }
 
 const WRAPPER_SERVERS = new Set([
